@@ -15,6 +15,7 @@
 
 #include "SharedWeightGroup.hh"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,8 @@
 #ifdef MODULE_CUDA
 #include <cuda_runtime.h>
 #endif
+
+#include <Core/MurmurHash.hh>
 
 namespace {
 
@@ -535,21 +538,13 @@ bool isShareable(ParsedInitializer const& initializer, bool onCuda) {
 
 // Only used to find candidates, equality is always confirmed by comparing the data
 uint64_t hashData(MappedData const& data) {
-    // FNV-1a over 64 bit words with a final mixing step, much faster than byte-wise hashing of multi-GB models
-    constexpr uint64_t prime = 1099511628211ull;
-    uint64_t           hash  = 1469598103934665603ull ^ data.size;
-    size_t             i     = 0ul;
-    for (; i + sizeof(uint64_t) <= data.size; i += sizeof(uint64_t)) {
-        uint64_t word;
-        std::memcpy(&word, data.data + i, sizeof(word));
-        hash = (hash ^ word) * prime;
+    // Core::MurmurHash3_x64_64 takes an int length, so hash in chunks and chain them via the seed
+    constexpr size_t chunkSize = 1ul << 30;
+    uint64_t         hash      = data.size;
+    for (size_t offset = 0ul; offset < data.size; offset += chunkSize) {
+        int length = static_cast<int>(std::min(chunkSize, data.size - offset));
+        hash       = Core::MurmurHash3_x64_64(data.data + offset, length, static_cast<uint32_t>(hash ^ (hash >> 32)));
     }
-    for (; i < data.size; ++i) {
-        hash = (hash ^ data.data[i]) * prime;
-    }
-    hash ^= hash >> 33;
-    hash *= 0xff51afd7ed558ccdull;
-    hash ^= hash >> 33;
     return hash;
 }
 

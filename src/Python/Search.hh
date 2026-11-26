@@ -42,22 +42,32 @@ class SearchAlgorithm : public Core::Component {
 public:
     SearchAlgorithm(const Core::Configuration& c);
 
+    // Closes a segment that is still open so the log stays well-formed.
+    ~SearchAlgorithm();
+
     // Return the model combination used by the search.
     Speech::ModelCombination& modelCombination();
 
+    // Status of the last call. After a non-OK status, the current segment can't be continued:
+    // until the next `enterSegment`, all other calls return this status (or an empty result) without running the search.
+    Core::Status status() const;
+
     // Call at the beginning of a new segment.
-    void enterSegment();
+    // Opens a `segment` element in the log that groups everything logged until `finishSegment`.
+    // `name` only identifies the segment in the log and may be empty.
+    Core::Status enterSegment(std::string const& name = "");
 
     // Call after all features of the current segment have been passed
-    void finishSegment();
+    Core::Status finishSegment();
 
     // Pass a feature array of shape [F] or [1, F]
-    void putFeature(py::array_t<f32> const& feature);
+    Core::Status putFeature(py::array_t<f32> const& feature);
 
     // Pass an array of features of shape [T, F] or [1, T, F]
-    void putFeatures(py::array_t<f32> const& features);
+    Core::Status putFeatures(py::array_t<f32> const& features);
 
     // Return the current best result. May contain unstable results.
+    // The getters below decode first. If that fails, they return an empty result and set `status`.
     Traceback getCurrentBestTraceback();
 
     // Return the current stable result, i.e. common prefix of all current search hypotheses.
@@ -68,19 +78,27 @@ public:
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns the recognition result
-    Traceback recognizeSegment(py::array_t<f32> const& features);
+    Traceback recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns a n-best list of recognition results
-    std::vector<Traceback> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize);
+    std::vector<Traceback> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
 
 private:
-    Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
-
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;
     std::unique_ptr<Search::SearchAlgorithmV2> searchAlgorithm_;
     Flf::LexiconRef                            lexicon_;
     Speech::ModelCombination                   modelCombination_;
+
+    Core::Status status_;
+
+    bool   segmentOpen_  = false;  // Whether a `segment` log element is currently open
+    size_t segmentIndex_ = 0ul;    // Running index of the current segment, used to identify it in the log
+
+    Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
+
+    // Close the currently open `segment` log element, if there is one
+    void closeSegmentLog();
 };
 
 #endif  // _PYTHON_SEARCH_HH

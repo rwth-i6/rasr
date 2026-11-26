@@ -46,6 +46,34 @@ typedef Core::Ref<SeqStepScoringContext const> SeqStepScoringContextRef;
  * A common use case would be a neural transducer model with a fixed-size history.
  */
 class FixedContextOnnxLabelScorer : public BufferedLabelScorer {
+public:
+    FixedContextOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
+    virtual ~FixedContextOnnxLabelScorer() = default;
+
+    // Initial scoring context contains step 0 and a history vector filled with the start label index
+    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+
+    // May increment the step by 1 (except for vertical transitions) and may append the next token to the
+    // history label sequence depending on the transition type and whether loops/blanks update the history
+    // or not
+    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+
+    // Clean up input buffer as well as cached score vectors that are no longer needed
+    void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) override;
+
+protected:
+    // Clear feature buffer and cached scores
+    void resetInternal() override;
+
+    // If scores for the given scoring contexts are not yet cached, prepare and run an ONNX session to
+    // compute the scores and cache them
+    Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
+
+    // Uses `computeScoreAccessors` internally with some wrapping for vector packing/expansion
+    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    size_t       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+
+private:
     using Precursor = BufferedLabelScorer;
 
     static const Core::ParameterInt  paramStartLabelIndex;
@@ -55,39 +83,6 @@ class FixedContextOnnxLabelScorer : public BufferedLabelScorer {
     static const Core::ParameterBool paramLoopUpdatesHistory;
     static const Core::ParameterBool paramVerticalLabelTransition;
     static const Core::ParameterInt  paramMaxBatchSize;
-
-public:
-    FixedContextOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
-    virtual ~FixedContextOnnxLabelScorer() = default;
-
-    // Clear feature buffer and cached scores
-    void reset() override;
-
-    // Initial scoring context contains step 0 and a history vector filled with the start label index
-    ScoringContextRef getInitialScoringContext() override;
-
-    // May increment the step by 1 (except for vertical transitions) and may append the next token to the
-    // history label sequence depending on the transition type and whether loops/blanks update the history
-    // or not
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
-
-    // Clean up input buffer as well as cached score vectors that are no longer needed
-    void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) override;
-
-    // If scores for the given scoring contexts are not yet cached, prepare and run an ONNX session to
-    // compute the scores and cache them
-    std::vector<std::optional<ScoreAccessorRef>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
-
-    // Uses `getScoreAccessors` internally with some wrapping for vector packing/expansion
-    std::optional<ScoreAccessorRef> getScoreAccessor(ScoringContextRef scoringContext) override;
-
-protected:
-    size_t getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
-
-private:
-    // Forward a batch of histories through the ONNX model and put the resulting scores into the score cache
-    // Assumes that all histories in the batch are based on the same timestep
-    void forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch);
 
     size_t startLabelIndex_;
     size_t historyLength_;
@@ -103,7 +98,18 @@ private:
     std::string historyName_;
     std::string scoresName_;
 
+    Core::StopWatch onnxSessionTime_;
+    // Building the batched session inputs and copying the resulting scores into the cache
+    Core::StopWatch tensorMarshallingTime_;
+    Core::StopWatch contextPreparationTime_;
+
     std::unordered_map<SeqStepScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
+
+    // Forward a batch of histories through the ONNX model and put the resulting scores into the score cache
+    // Assumes that all histories in the batch are based on the same timestep
+    Core::Status forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch);
+
+    void logScoringBreakdown() const override;
 };
 
 }  // namespace Nn

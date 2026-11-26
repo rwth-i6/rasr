@@ -15,6 +15,8 @@
 
 #include "LabelScorer.hh"
 
+#include <Core/XmlStream.hh>
+
 namespace Nn {
 
 /*
@@ -27,24 +29,83 @@ LabelScorer::LabelScorer(Core::Configuration const& config, TransitionPresetType
           enabledTransitions_(config, defaultPreset) {
 }
 
-void LabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
+Core::Status LabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
     auto featureSize = input.size() / nTimesteps;
     for (size_t t = 0ul; t < nTimesteps; ++t) {
-        addInput({input, featureSize, t * featureSize});
+        auto status = addInput({input, featureSize, t * featureSize});
+        if (not status.ok()) {
+            return status;
+        }
     }
-}
-
-std::vector<std::optional<ScoreAccessorRef>> LabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
-    std::vector<std::optional<ScoreAccessorRef>> result;
-    result.reserve(scoringContexts.size());
-    for (auto const& scoringContext : scoringContexts) {
-        result.push_back(getScoreAccessor(scoringContext));
-    }
-    return result;
+    return Core::Status();
 }
 
 TransitionSet LabelScorer::enabledTransitions() const {
     return enabledTransitions_;
+}
+
+/*
+ * =============================
+ * === StatTrackingLabelScorer =
+ * =============================
+ */
+StatTrackingLabelScorer::StatTrackingLabelScorer(Core::Configuration const& config, TransitionPresetType defaultPreset)
+        : Core::Component(config),
+          LabelScorer(config, defaultPreset),
+          statisticsChannel_(config, "statistics") {
+}
+
+void StatTrackingLabelScorer::reset() {
+    scoringTime_.reset();
+    numScoreAccessorsRequested_ = 0ul;
+    numScoreAccessorsComputed_  = 0ul;
+    resetInternal();
+}
+
+void StatTrackingLabelScorer::logStatistics() const {
+    if (not statisticsChannel_.isOpen()) {
+        return;
+    }
+
+    statisticsChannel_ << Core::XmlOpen("label-scorer-statistics") + Core::XmlAttribute("component", fullName());
+    statisticsChannel_ << Core::XmlOpen("scoring-time") + Core::XmlAttribute("unit", "milliseconds") + Core::XmlAttribute("total", scoringTime_.elapsedMilliseconds());
+    logScoringBreakdown();
+    statisticsChannel_ << Core::XmlClose("scoring-time");
+    logAdditionalStatistics();
+    statisticsChannel_ << Core::XmlFull("num-score-accessors-requested", numScoreAccessorsRequested_);
+    statisticsChannel_ << Core::XmlFull("num-score-accessors-computed", numScoreAccessorsComputed_);
+    statisticsChannel_ << Core::XmlClose("label-scorer-statistics");
+}
+
+Core::Status StatTrackingLabelScorer::getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+    ++numScoreAccessorsRequested_;
+    ++numScoreAccessorsComputed_;
+    Core::StopWatch::Scope timer(scoringTime_);
+    return computeScoreAccessor(scoringContext, scoreAccessor);
+}
+
+Core::Status StatTrackingLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+    numScoreAccessorsRequested_ += scoringContexts.size();
+    numScoreAccessorsComputed_ += scoringContexts.size();
+    Core::StopWatch::Scope timer(scoringTime_);
+    return computeScoreAccessors(scoringContexts, scoreAccessors);
+}
+
+Core::Status StatTrackingLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+    scoreAccessors.clear();
+    scoreAccessors.reserve(scoringContexts.size());
+    for (auto const& scoringContext : scoringContexts) {
+        auto status = computeScoreAccessor(scoringContext, scoreAccessors.emplace_back());
+        if (not status.ok()) {
+            return status;
+        }
+    }
+    return Core::Status();
+}
+
+void StatTrackingLabelScorer::countUncomputedAccessors(size_t num) const {
+    verify(num <= numScoreAccessorsComputed_);
+    numScoreAccessorsComputed_ -= num;
 }
 
 }  // namespace Nn

@@ -14,6 +14,9 @@
  */
 
 #include "FixedContextOnnxLabelScorer.hh"
+
+#include <Core/XmlStream.hh>
+
 #include "ScoreAccessor.hh"
 
 namespace Nn {
@@ -123,43 +126,14 @@ FixedContextOnnxLabelScorer::FixedContextOnnxLabelScorer(Core::Configuration con
     scoresName_             = onnxModel_->mapping.getOnnxName("scores");
 }
 
-void FixedContextOnnxLabelScorer::reset() {
-    Precursor::reset();
-    scoreCache_.clear();
-}
-
-ScoringContextRef FixedContextOnnxLabelScorer::getInitialScoringContext() {
+Core::Status FixedContextOnnxLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
     auto hist = Core::ref(new SeqStepScoringContext());
     hist->labelSeq.resize(historyLength_, startLabelIndex_);
-    return hist;
+    initialScoringContext = hist;
+    return Core::Status();
 }
 
-size_t FixedContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
-    auto minTimeIndex = Core::Type<Speech::TimeframeIndex>::max;
-    for (auto const& context : activeContexts.internalData()) {
-        SeqStepScoringContextRef stepHistory(dynamic_cast<SeqStepScoringContext const*>(context.get()));
-        minTimeIndex = std::min(minTimeIndex, stepHistory->currentStep);
-    }
-
-    return minTimeIndex;
-}
-
-void FixedContextOnnxLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
-    Precursor::cleanupCaches(activeContexts);
-
-    std::unordered_set<ScoringContextRef, ScoringContextHash, ScoringContextEq> activeContextSet(activeContexts.internalData().begin(), activeContexts.internalData().end());
-
-    for (auto it = scoreCache_.begin(); it != scoreCache_.end();) {
-        if (activeContextSet.find(it->first) == activeContextSet.end()) {
-            it = scoreCache_.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-}
-
-ScoringContextRef FixedContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Status FixedContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
     bool   pushToken     = false;
     size_t timeIncrement = 0ul;
     switch (transitionType) {
@@ -199,7 +173,8 @@ ScoringContextRef FixedContextOnnxLabelScorer::extendedScoringContext(ScoringCon
 
     // If context is not going to be modified, return the original one to avoid copying
     if (not pushToken and timeIncrement == 0ul) {
-        return scoringContext;
+        extendedContext = scoringContext;
+        return Core::Status();
     }
 
     SeqStepScoringContextRef seqStepScoringContext(dynamic_cast<SeqStepScoringContext const*>(scoringContext.get()));
@@ -214,13 +189,40 @@ ScoringContextRef FixedContextOnnxLabelScorer::extendedScoringContext(ScoringCon
         newLabelSeq = seqStepScoringContext->labelSeq;
     }
 
-    return Core::ref(new SeqStepScoringContext(std::move(newLabelSeq), seqStepScoringContext->currentStep + timeIncrement));
+    extendedContext = Core::ref(new SeqStepScoringContext(std::move(newLabelSeq), seqStepScoringContext->currentStep + timeIncrement));
+    return Core::Status();
 }
 
-std::vector<std::optional<ScoreAccessorRef>> FixedContextOnnxLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
-    if (scoringContexts.empty()) {
-        return {};
+void FixedContextOnnxLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
+    Precursor::cleanupCaches(activeContexts);
+
+    std::unordered_set<ScoringContextRef, ScoringContextHash, ScoringContextEq> activeContextSet(activeContexts.internalData().begin(), activeContexts.internalData().end());
+
+    for (auto it = scoreCache_.begin(); it != scoreCache_.end();) {
+        if (activeContextSet.find(it->first) == activeContextSet.end()) {
+            it = scoreCache_.erase(it);
+        }
+        else {
+            ++it;
+        }
     }
+}
+
+void FixedContextOnnxLabelScorer::resetInternal() {
+    Precursor::resetInternal();
+    onnxSessionTime_.reset();
+    tensorMarshallingTime_.reset();
+    contextPreparationTime_.reset();
+    scoreCache_.clear();
+}
+
+Core::Status FixedContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+    scoreAccessors.assign(scoringContexts.size(), std::nullopt);
+    if (scoringContexts.empty()) {
+        return Core::Status();
+    }
+
+    contextPreparationTime_.start();
 
     // Cast scoring contexts to concrete types
     std::vector<SeqStepScoringContextRef> seqStepScoringContexts;
@@ -249,7 +251,9 @@ std::vector<std::optional<ScoreAccessorRef>> FixedContextOnnxLabelScorer::getSco
         it->second.push_back(contextIndex);
     }
 
-    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
+    contextPreparationTime_.stop();
+
+    size_t numComputed = 0ul;
 
     /*
      * Iterate over distinct timesteps
@@ -258,6 +262,7 @@ std::vector<std::optional<ScoreAccessorRef>> FixedContextOnnxLabelScorer::getSco
         /*
          * Identify unique histories that still need session runs
          */
+        contextPreparationTime_.start();
         std::unordered_set<SeqStepScoringContextRef, ScoringContextHash, ScoringContextEq> uniqueUncachedContexts;
 
         for (auto contextIndex : contextIndices) {
@@ -266,41 +271,69 @@ std::vector<std::optional<ScoreAccessorRef>> FixedContextOnnxLabelScorer::getSco
                 uniqueUncachedContexts.emplace(seqStepScoringContexts[contextIndex]);
             }
         }
+        contextPreparationTime_.stop();
+
+        numComputed += uniqueUncachedContexts.size();
 
         std::vector<SeqStepScoringContextRef> contextBatch;
         contextBatch.reserve(std::min(uniqueUncachedContexts.size(), maxBatchSize_));
         for (auto context : uniqueUncachedContexts) {
             contextBatch.push_back(context);
             if (contextBatch.size() == maxBatchSize_) {  // Batch is full -> forward now
-                forwardBatch(contextBatch);
+                auto status = forwardBatch(contextBatch);
+                if (not status.ok()) {
+                    return status;
+                }
                 contextBatch.clear();
             }
         }
 
-        forwardBatch(contextBatch);  // Forward remaining histories
+        auto status = forwardBatch(contextBatch);  // Forward remaining histories
+        if (not status.ok()) {
+            return status;
+        }
 
         // Create score accessors from cache
+        contextPreparationTime_.start();
         for (auto const& contextIndex : contextIndices) {
             auto const& scoreVec         = scoreCache_.at(seqStepScoringContexts[contextIndex]);
             scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, timestep));
         }
+        contextPreparationTime_.stop();
     }
 
-    return scoreAccessors;
+    countUncomputedAccessors(scoringContexts.size() - numComputed);
+
+    return Core::Status();
 }
 
-std::optional<ScoreAccessorRef> FixedContextOnnxLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
-    return getScoreAccessors({scoringContext})[0];
+Core::Status FixedContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
+    auto                                         status = computeScoreAccessors({scoringContext}, scoreAccessors);
+    scoreAccessor                                       = scoreAccessors.front();
+    return status;
 }
 
-void FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch) {
+size_t FixedContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
+    auto minTimeIndex = Core::Type<Speech::TimeframeIndex>::max;
+    for (auto const& context : activeContexts.internalData()) {
+        SeqStepScoringContextRef stepHistory(dynamic_cast<SeqStepScoringContext const*>(context.get()));
+        minTimeIndex = std::min(minTimeIndex, stepHistory->currentStep);
+    }
+
+    return minTimeIndex;
+}
+
+Core::Status FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch) {
     if (scoringContextBatch.empty()) {
-        return;
+        return Core::Status();
     }
 
     /*
      * Create session inputs
      */
+
+    tensorMarshallingTime_.start();
 
     // All requests in this iteration share the same input feature which is set up here
     auto                 inputFeatureDataView = getInput(scoringContextBatch.front()->currentStep);
@@ -318,20 +351,35 @@ void FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContext
     sessionInputs.emplace_back(inputFeatureName_, Onnx::Value::create(inputFeatureData, inputFeatureShape));
     sessionInputs.emplace_back(historyName_, Onnx::Value::create(historyMat, true));
 
+    tensorMarshallingTime_.stop();
+
     /*
      * Run session
      */
     std::vector<Onnx::Value> sessionOutputs;
-    onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    onnxSessionTime_.start();
+    auto status = onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    onnxSessionTime_.stop();
+    if (not status.ok()) {
+        return status;
+    }
 
     /*
      * Put resulting scores into cache map
      */
+    Core::StopWatch::Scope marshallingTimer(tensorMarshallingTime_);
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         auto scoreVec = std::make_shared<std::vector<Score>>();
         sessionOutputs.front().get(b, *scoreVec);
         scoreCache_.emplace(scoringContextBatch[b], scoreVec);
     }
+    return Core::Status();
+}
+
+void FixedContextOnnxLabelScorer::logScoringBreakdown() const {
+    statisticsChannel_ << Core::XmlFull("onnx-session-time", onnxSessionTime_.elapsedMilliseconds());
+    statisticsChannel_ << Core::XmlFull("tensor-marshalling-time", tensorMarshallingTime_.elapsedMilliseconds());
+    statisticsChannel_ << Core::XmlFull("context-preparation-time", contextPreparationTime_.elapsedMilliseconds());
 }
 
 }  // namespace Nn

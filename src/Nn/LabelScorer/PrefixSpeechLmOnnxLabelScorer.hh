@@ -94,6 +94,7 @@ class PrefixSpeechLmOnnxLabelScorer : public BufferedLabelScorer {
     static const Core::ParameterInt       paramInputFeatureOffset;
     static const Core::ParameterInt       paramInputFeatureSize;
     static const Core::ParameterFloat     paramPlausibilityThreshold;
+    static const Core::ParameterString    paramPromptGroup;
 
 public:
     PrefixSpeechLmOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
@@ -107,9 +108,12 @@ public:
 
     // Override the initial or suffix prompt of the config for the given segment (default: the segment of single-segment search).
     // Call after the segment was started (`enterSegment` / `addSegment`) and before its features are passed.
-    void              setInitialPrompt(std::vector<s32> const& prompt, SegmentId segment = defaultSegmentId);
-    void              setSuffixPrompt(std::vector<s32> const& prompt, SegmentId segment = defaultSegmentId);
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    void setInitialPrompt(std::vector<s32> const& prompt, SegmentId segment = defaultSegmentId);
+    void setSuffixPrompt(std::vector<s32> const& prompt, SegmentId segment = defaultSegmentId);
+
+    // Name of the prompt group (`prompt-group`, empty: the default group), see `paramPromptGroup`
+    std::string const& promptGroup() const;
+    ScoringContextRef  extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
     void resetInternal() override;
@@ -186,6 +190,7 @@ private:
     size_t           inputFeatureOffset_;
     size_t           inputFeatureSize_;         // 0: all features from the offset on
     Score            plausibilityScoreMargin_;  // -log(plausibility-threshold), infinite if off
+    std::string      promptGroup_;
 
     std::shared_ptr<Onnx::Model> initializerOnnxModel_;
     std::shared_ptr<Onnx::Model> stepOnnxModel_;

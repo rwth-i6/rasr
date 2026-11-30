@@ -323,6 +323,13 @@ const Core::ParameterFloat PrefixSpeechLmOnnxLabelScorer::paramPlausibilityThres
         0.0,
         1.0);
 
+const Core::ParameterString PrefixSpeechLmOnnxLabelScorer::paramPromptGroup(
+        "prompt-group",
+        "Prompt group of this label scorer for the prompts passed per segment (e.g. from Python): label scorers of a named "
+        "group get the prompts given for this group, if any, instead of the default prompts (e.g. a second label scorer "
+        "that scores with a different instruction). Empty: the default group.",
+        "");
+
 PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache)
         : Core::Component(config),
           Precursor(config, TransitionPresetType::LM),
@@ -336,6 +343,7 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
           inputFeatureOffset_(paramInputFeatureOffset(config)),
           inputFeatureSize_(paramInputFeatureSize(config)),
           plausibilityScoreMargin_(paramPlausibilityThreshold(config) > 0.0 ? -std::log(paramPlausibilityThreshold(config)) : Core::Type<Score>::max),
+          promptGroup_(paramPromptGroup(config)),
           stateManager_(Module::instance().createStateManager(
                   select("state-manager"),
                   Onnx::Session::executionProviderType(Core::Configuration(Core::Configuration(config, "step-model"), "session")))),
@@ -471,6 +479,10 @@ void PrefixSpeechLmOnnxLabelScorer::setInitialPrompt(std::vector<s32> const& pro
     // The prefill may have been computed with the previous prompt
     data.scoreCache.clear();
     data.stateCache.clear();
+}
+
+std::string const& PrefixSpeechLmOnnxLabelScorer::promptGroup() const {
+    return promptGroup_;
 }
 
 void PrefixSpeechLmOnnxLabelScorer::setSuffixPrompt(std::vector<s32> const& prompt, SegmentId segment) {

@@ -15,6 +15,8 @@
 
 #include "Search.hh"
 
+#include <algorithm>
+
 #include <Flf/Map.hh>
 #include <Flf/Module.hh>
 #include <Flf/NBest.hh>
@@ -183,13 +185,18 @@ void findPrefixSpeechLms(Nn::LabelScorer* labelScorer, std::vector<Nn::PrefixSpe
 }
 #endif
 
-// Override the prompts of all prefix speech LM label scorers of the model combination for the segment, if prompts are given
+typedef std::map<std::string, std::vector<s32>> GroupPrompts;  // prompt group (`prompt-group`) -> prompt
+
+// Override the prompts of all prefix speech LM label scorers of the model combination for the segment, if prompts are given.
+// Label scorers of a named prompt group get the prompts given for their group, if any, instead of the default ones.
 void setPrompts(Core::Component const&                 component,
                 Speech::ModelCombination const&        modelCombination,
                 std::optional<std::vector<s32>> const& initialPrompt,
                 std::optional<std::vector<s32>> const& suffixPrompt,
-                Nn::SegmentId                          segment) {
-    if (not initialPrompt and not suffixPrompt) {
+                Nn::SegmentId                          segment,
+                GroupPrompts const&                    groupInitialPrompts = {},
+                GroupPrompts const&                    groupSuffixPrompts  = {}) {
+    if (not initialPrompt and not suffixPrompt and groupInitialPrompts.empty() and groupSuffixPrompts.empty()) {
         return;
     }
 
@@ -199,11 +206,26 @@ void setPrompts(Core::Component const&                 component,
     for (auto const& labelScorer : modelCombination.labelScorers()) {
         findPrefixSpeechLms(labelScorer.get(), prefixSpeechLms);
     }
+    for (auto const* groupPrompts : {&groupInitialPrompts, &groupSuffixPrompts}) {
+        for (auto const& [group, prompt] : *groupPrompts) {
+            if (std::none_of(prefixSpeechLms.begin(), prefixSpeechLms.end(), [&group](auto* lm) { return lm->promptGroup() == group; })) {
+                component.error() << "Prompts were given for the prompt group \"" << group << "\" but no prefix-speech-lm-onnx label scorer has this prompt-group";
+            }
+        }
+    }
     for (auto* prefixSpeechLm : prefixSpeechLms) {
-        if (initialPrompt) {
+        auto groupInitial = groupInitialPrompts.find(prefixSpeechLm->promptGroup());
+        auto groupSuffix  = groupSuffixPrompts.find(prefixSpeechLm->promptGroup());
+        if (groupInitial != groupInitialPrompts.end()) {
+            prefixSpeechLm->setInitialPrompt(groupInitial->second, segment);
+        }
+        else if (initialPrompt) {
             prefixSpeechLm->setInitialPrompt(*initialPrompt, segment);
         }
-        if (suffixPrompt) {
+        if (groupSuffix != groupSuffixPrompts.end()) {
+            prefixSpeechLm->setSuffixPrompt(groupSuffix->second, segment);
+        }
+        else if (suffixPrompt) {
             prefixSpeechLm->setSuffixPrompt(*suffixPrompt, segment);
         }
     }
@@ -253,6 +275,15 @@ void setTargetSequence(Core::Component const&                 component,
     for (auto* forcedSequenceScorer : forcedSequenceScorers) {
         forcedSequenceScorer->setTargetSequence(labels, segment);
     }
+}
+
+// The prompt of each group for the segment with the given input index
+GroupPrompts promptsOfSegment(std::map<std::string, std::vector<std::vector<s32>>> const& groupPrompts, size_t index) {
+    GroupPrompts result;
+    for (auto const& [group, prompts] : groupPrompts) {
+        result.emplace(group, prompts[index]);
+    }
+    return result;
 }
 
 }  // namespace
@@ -326,18 +357,18 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
     return searchLatticeToNBestList(searchAlgorithm_->getCurrentBestWordLattice(), lexicon_, latticeHandler_.get(), modelCombination_, nBestSize);
 }
 
-Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence) {
+Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts) {
     enterSegment(name);
-    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId);
+    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
     setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
     putFeatures(features);
     finishSegment();
     return getCurrentBestTraceback();
 }
 
-std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence) {
+std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts) {
     enterSegment(name);
-    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId);
+    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
     setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
     putFeatures(features);
     finishSegment();
@@ -424,17 +455,17 @@ std::vector<Traceback> BatchedSearchAlgorithm::getCurrentNBestList(SegmentHandle
     return searchLatticeToNBestList(searchAlgorithm_->getCurrentBestWordLattice(segment), lexicon_, latticeHandler_.get(), modelCombination_, nBestSize);
 }
 
-std::vector<Traceback> BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const& features, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences) {
+std::vector<Traceback> BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const& features, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts) {
     std::vector<Traceback> results(features.size());
-    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, [this, &results](size_t index, SegmentHandle segment) {
+    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, [this, &results](size_t index, SegmentHandle segment) {
         results[index] = getCurrentBestTraceback(segment);
     });
     return results;
 }
 
-std::vector<std::vector<Traceback>> BatchedSearchAlgorithm::recognizeSegmentsNBest(std::vector<py::array_t<f32>> const& features, size_t nBestSize, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences) {
+std::vector<std::vector<Traceback>> BatchedSearchAlgorithm::recognizeSegmentsNBest(std::vector<py::array_t<f32>> const& features, size_t nBestSize, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts) {
     std::vector<std::vector<Traceback>> results(features.size());
-    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, [this, &results, nBestSize](size_t index, SegmentHandle segment) {
+    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, [this, &results, nBestSize](size_t index, SegmentHandle segment) {
         results[index] = getCurrentNBestList(segment, nBestSize);
     });
     return results;
@@ -445,6 +476,8 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
                                                Prompts const&                                    initialPrompts,
                                                Prompts const&                                    suffixPrompts,
                                                Prompts const&                                    targetSequences,
+                                               GroupPrompts const&                               groupInitialPrompts,
+                                               GroupPrompts const&                               groupSuffixPrompts,
                                                std::function<void(size_t, SegmentHandle)> const& storeResult) {
     if (not searchAlgorithm_->segments().empty()) {
         error() << "recognize_segments can only be used if no other segments are present in the search";
@@ -460,6 +493,13 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
     if (targetSequences and targetSequences->size() != features.size()) {
         error() << "Got " << targetSequences->size() << " target sequences for " << features.size() << " segments";
     }
+    for (auto const* groupPrompts : {&groupInitialPrompts, &groupSuffixPrompts}) {
+        for (auto const& [group, prompts] : *groupPrompts) {
+            if (prompts.size() != features.size()) {
+                error() << "Got " << prompts.size() << " prompts of prompt group \"" << group << "\" for " << features.size() << " segments";
+            }
+        }
+    }
 
     size_t batchSize = searchAlgorithm_->maxActiveSegments();
 
@@ -473,7 +513,9 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
                        modelCombination_,
                        initialPrompts ? std::optional((*initialPrompts)[nextInput]) : std::nullopt,
                        suffixPrompts ? std::optional((*suffixPrompts)[nextInput]) : std::nullopt,
-                       segment);
+                       segment,
+                       promptsOfSegment(groupInitialPrompts, nextInput),
+                       promptsOfSegment(groupSuffixPrompts, nextInput));
             setTargetSequence(*this, modelCombination_, targetSequences ? std::optional((*targetSequences)[nextInput]) : std::nullopt, segment);
             putFeatures(segment, features[nextInput]);
             searchAlgorithm_->signalNoMoreFeatures(segment);

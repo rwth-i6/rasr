@@ -177,32 +177,40 @@ void bindSearchAlgorithm(py::module_& module) {
             "recognize_segment",
             &SearchAlgorithm::recognizeSegment,
             py::arg("features"),
-            py::arg("name")            = "",
-            py::arg("initial_prompt")  = py::none(),
-            py::arg("suffix_prompt")   = py::none(),
-            py::arg("target_sequence") = py::none(),
+            py::arg("name")                  = "",
+            py::arg("initial_prompt")        = py::none(),
+            py::arg("suffix_prompt")         = py::none(),
+            py::arg("target_sequence")       = py::none(),
+            py::arg("group_initial_prompts") = SearchAlgorithm::GroupPrompts(),
+            py::arg("group_suffix_prompts")  = SearchAlgorithm::GroupPrompts(),
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return the recognition result.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.\n"
             "The optional `initial_prompt` / `suffix_prompt` (lists of token ids) override the prompts of\n"
             "`prefix-speech-lm-onnx` label scorers for this segment.\n"
-            "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.");
+            "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.\n"
+            "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> list of token ids) override\n"
+            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
             &SearchAlgorithm::recognizeSegmentNBest,
             py::arg("features"),
             py::arg("n"),
-            py::arg("name")            = "",
-            py::arg("initial_prompt")  = py::none(),
-            py::arg("suffix_prompt")   = py::none(),
-            py::arg("target_sequence") = py::none(),
+            py::arg("name")                  = "",
+            py::arg("initial_prompt")        = py::none(),
+            py::arg("suffix_prompt")         = py::none(),
+            py::arg("target_sequence")       = py::none(),
+            py::arg("group_initial_prompts") = SearchAlgorithm::GroupPrompts(),
+            py::arg("group_suffix_prompts")  = SearchAlgorithm::GroupPrompts(),
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return a n-best list of results.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.\n"
             "The optional `initial_prompt` / `suffix_prompt` (lists of token ids) override the prompts of\n"
             "`prefix-speech-lm-onnx` label scorers for this segment.\n"
-            "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.");
+            "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.\n"
+            "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> list of token ids) override\n"
+            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
 
     pySearchAlgorithm.def(
             "model_combination",
@@ -317,19 +325,23 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pyBatchedSearchAlgorithm.def(
             "recognize_segments",
-            [](BatchedSearchAlgorithm&                self,
-               std::vector<py::array_t<f32>> const&   features,
-               std::vector<std::string> const&        names,
-               BatchedSearchAlgorithm::Prompts const& initialPrompts,
-               BatchedSearchAlgorithm::Prompts const& suffixPrompts,
-               BatchedSearchAlgorithm::Prompts const& targetSequences) {
-                return self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences);
+            [](BatchedSearchAlgorithm&                     self,
+               std::vector<py::array_t<f32>> const&        features,
+               std::vector<std::string> const&             names,
+               BatchedSearchAlgorithm::Prompts const&      initialPrompts,
+               BatchedSearchAlgorithm::Prompts const&      suffixPrompts,
+               BatchedSearchAlgorithm::Prompts const&      targetSequences,
+               BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
+               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts) {
+                return self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts);
             },
             py::arg("features"),
-            py::arg("names")            = std::vector<std::string>(),
-            py::arg("initial_prompts")  = py::none(),
-            py::arg("suffix_prompts")   = py::none(),
-            py::arg("target_sequences") = py::none(),
+            py::arg("names")                 = std::vector<std::string>(),
+            py::arg("initial_prompts")       = py::none(),
+            py::arg("suffix_prompts")        = py::none(),
+            py::arg("target_sequences")      = py::none(),
+            py::arg("group_initial_prompts") = BatchedSearchAlgorithm::GroupPrompts(),
+            py::arg("group_suffix_prompts")  = BatchedSearchAlgorithm::GroupPrompts(),
             "Convenience function to recognize a list of segments given their features as numpy arrays of shape [T, F] or [1, T, F].\n"
             "Decodes up to `max_active_segments()` segments at the same time (configured in the search) with continuous\n"
             "batching and returns the recognition results in the order of the inputs.\n"
@@ -337,25 +349,31 @@ void bindSearchAlgorithm(py::module_& module) {
             "The optional `initial_prompts` / `suffix_prompts` (one list of token ids per segment) override the prompts of\n"
             "`prefix-speech-lm-onnx` label scorers per segment.\n"
             "The optional `target_sequences` (one list of label ids per segment) set the target sequences of `forced-sequence`\n"
-            "label scorers per segment.");
+            "label scorers per segment.\n"
+            "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> one list of token ids per\n"
+            "segment) override the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
 
     pyBatchedSearchAlgorithm.def(
             "recognize_segments_n_best",
-            [](BatchedSearchAlgorithm&                self,
-               std::vector<py::array_t<f32>> const&   features,
-               size_t                                 nBestSize,
-               std::vector<std::string> const&        names,
-               BatchedSearchAlgorithm::Prompts const& initialPrompts,
-               BatchedSearchAlgorithm::Prompts const& suffixPrompts,
-               BatchedSearchAlgorithm::Prompts const& targetSequences) {
-                return self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences);
+            [](BatchedSearchAlgorithm&                     self,
+               std::vector<py::array_t<f32>> const&        features,
+               size_t                                      nBestSize,
+               std::vector<std::string> const&             names,
+               BatchedSearchAlgorithm::Prompts const&      initialPrompts,
+               BatchedSearchAlgorithm::Prompts const&      suffixPrompts,
+               BatchedSearchAlgorithm::Prompts const&      targetSequences,
+               BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
+               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts) {
+                return self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts);
             },
             py::arg("features"),
             py::arg("n"),
-            py::arg("names")            = std::vector<std::string>(),
-            py::arg("initial_prompts")  = py::none(),
-            py::arg("suffix_prompts")   = py::none(),
-            py::arg("target_sequences") = py::none(),
+            py::arg("names")                 = std::vector<std::string>(),
+            py::arg("initial_prompts")       = py::none(),
+            py::arg("suffix_prompts")        = py::none(),
+            py::arg("target_sequences")      = py::none(),
+            py::arg("group_initial_prompts") = BatchedSearchAlgorithm::GroupPrompts(),
+            py::arg("group_suffix_prompts")  = BatchedSearchAlgorithm::GroupPrompts(),
             "Same as `recognize_segments` but returns a n-best list of recognition results for each segment.");
 
     pyBatchedSearchAlgorithm.def(

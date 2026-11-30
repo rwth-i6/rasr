@@ -35,7 +35,7 @@ Core::Expected<ReturnnVocabulary> loadContent(std::string const& content) {
 
 // As written by create-py-vocab.py of rwth-i6/subword-nmt
 TEST(Bliss, ReturnnVocabulary, Load) {
-    ReturnnVocabulary vocabulary = Test::expectValue(ReturnnVocabulary::load(::Test::dataFile("tokenizer/bpe.vocab.py")));
+    ReturnnVocabulary vocabulary = ::Test::expectValue(ReturnnVocabulary::load(::Test::dataFile("tokenizer/bpe.vocab.py")));
     EXPECT_EQ(vocabulary.size(), 34u);
     EXPECT_EQ(vocabulary.id("tower"), 3u);
     EXPECT_EQ(vocabulary.token(3u), std::string("tower"));
@@ -44,7 +44,7 @@ TEST(Bliss, ReturnnVocabulary, Load) {
 
 // Of several tokens with the same id, the one that sorts last is used for the id
 TEST(Bliss, ReturnnVocabulary, SharedIds) {
-    ReturnnVocabulary vocabulary = Test::expectValue(loadContent("{'</s>': 0, '<s>': 0, 'a': 1, 'c': 1, 'b': 1}"));
+    ReturnnVocabulary vocabulary = ::Test::expectValue(loadContent("{'</s>': 0, '<s>': 0, 'a': 1, 'c': 1, 'b': 1}"));
     EXPECT_EQ(vocabulary.size(), 2u);
     EXPECT_EQ(vocabulary.id("</s>"), 0u);
     EXPECT_EQ(vocabulary.id("a"), 1u);
@@ -54,7 +54,7 @@ TEST(Bliss, ReturnnVocabulary, SharedIds) {
 
 // As in a python dict literal, the last entry of a token counts
 TEST(Bliss, ReturnnVocabulary, DuplicateTokens) {
-    ReturnnVocabulary vocabulary = Test::expectValue(loadContent("{'a': 0, 'b': 0, 'a': 1}"));
+    ReturnnVocabulary vocabulary = ::Test::expectValue(loadContent("{'a': 0, 'b': 0, 'a': 1}"));
     EXPECT_EQ(vocabulary.id("a"), 1u);
     EXPECT_EQ(vocabulary.token(0u), std::string("b"));
     EXPECT_EQ(vocabulary.token(1u), std::string("a"));
@@ -62,7 +62,7 @@ TEST(Bliss, ReturnnVocabulary, DuplicateTokens) {
 
 // Quotes and escape sequences as written by python's `repr`
 TEST(Bliss, ReturnnVocabulary, Escapes) {
-    ReturnnVocabulary vocabulary = Test::expectValue(loadContent("{'<s>': 0, \"it's\": 1, 'a\\'b\\\\': 2, '\\u200b@@': 3, '\\xad': 4, 'ß': 5, '\\U0001f642': 6}\n"));
+    ReturnnVocabulary vocabulary = ::Test::expectValue(loadContent("{'<s>': 0, \"it's\": 1, 'a\\'b\\\\': 2, '\\u200b@@': 3, '\\xad': 4, 'ß': 5, '\\U0001f642': 6}\n"));
     EXPECT_EQ(vocabulary.size(), 7u);
     EXPECT_EQ(vocabulary.id("it's"), 1u);
     EXPECT_EQ(vocabulary.id("a'b\\"), 2u);
@@ -73,13 +73,13 @@ TEST(Bliss, ReturnnVocabulary, Escapes) {
 }
 
 TEST(Bliss, ReturnnVocabulary, MissingFile) {
-    EXPECT_EQ(Test::errorCode(ReturnnVocabulary::load("does-not-exist.py")), Core::StatusCode::NotFound);
+    EXPECT_EQ(::Test::errorCode(ReturnnVocabulary::load("does-not-exist.py")), Core::StatusCode::NotFound);
 }
 
 // Including unused ids, which RETURNN rejects as well
 TEST(Bliss, ReturnnVocabulary, Malformed) {
     for (std::string content : {"", "{}", "['a']", "{'a': 0", "{'a' 0}", "{'a': -1}", "{'a': 1}", "{'a': 0, 'b': 2}", "{'a': 0, 'b': 1, 'a': 2}", "{'\\x4': 0}"}) {
-        EXPECT_EQ(Test::errorCode(loadContent(content)), Core::StatusCode::InvalidFileFormat);
+        EXPECT_EQ(::Test::errorCode(loadContent(content)), Core::StatusCode::InvalidFileFormat);
     }
 }
 

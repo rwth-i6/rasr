@@ -82,12 +82,12 @@ TEST_F(Tokenizer, BpeTokenizerTest, Separator) {
 // Vocabulary as written by create-py-vocab.py of rwth-i6/subword-nmt
 TEST_F(Tokenizer, BpeTokenizerTest, Vocabulary) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(tokenizer->vocabularySize(), 34u);
-    EXPECT_EQ(tokenizer->tokenStrToId("tower"), 3u);
-    EXPECT_EQ(tokenizer->tokenStrToId("x@@"), AbstractTokenizer::invalidTokenId);
+    EXPECT_EQ(vocabularySize(*tokenizer), 34u);
+    EXPECT_EQ(tokenStrToId(*tokenizer, "tower"), 3u);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenStrToId("x@@")), Core::StatusCode::NotFound);
     EXPECT_EQ(tokenIdToStr(*tokenizer, 3u), std::string("tower"));
-    // "<s>" and "</s>" share an id, the first one is used for decoding
-    EXPECT_EQ(tokenizer->tokenStrToId("</s>"), 0u);
+    // "<s>" and "</s>" share an id, "<s>" is used for decoding
+    EXPECT_EQ(tokenStrToId(*tokenizer, "</s>"), 0u);
     EXPECT_EQ(tokenIdToStr(*tokenizer, 0u), std::string("<s>"));
 
     std::string inVocabulary = "the newest lower tower is wider than straße";
@@ -105,7 +105,7 @@ TEST_F(Tokenizer, BpeTokenizerTest, UnknownToken) {
 
 TEST_F(Tokenizer, BpeTokenizerTest, OutOfVocabulary) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(errorCode(tokenizer->encode("the xy")), Core::StatusCode::NotFound);
+    EXPECT_EQ(Test::errorCode(tokenizer->encode("the xy")), Core::StatusCode::NotFound);
 }
 
 // As RETURNN does, subwords that are not in the vocabulary are split by reversing their merges, e.g. "owe" into "o"
@@ -130,52 +130,31 @@ TEST_F(Tokenizer, BpeTokenizerTest, VocabularySplitCodesVersion01) {
 
 TEST_F(Tokenizer, BpeTokenizerTest, InvalidTokenId) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(errorCode(tokenizer->tokenIdToStr(34u)), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->decode({2u, 34u})), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->wordBoundaryMarks(34u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenIdToStr(34u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->decode({2u, 34u})), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->wordBoundaryMarks(34u)), Core::StatusCode::OutOfRange);
 }
 
 TEST_F(Tokenizer, BpeTokenizerTest, MissingFile) {
     setTokenizerParameter("codes-file", "does-not-exist.codes");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
     setTokenizerParameter("codes-file", Test::dataFile("tokenizer/bpe.codes"));
     setTokenizerParameter("vocab-file", "does-not-exist.py");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
-}
-
-TEST_F(Tokenizer, BpeTokenizerTest, MalformedVocabulary) {
-    Test::Directory dir;
-    for (std::string vocabulary : {"['a']", "{'a': 0", "{'a' 0}", "{'a': -1}", "{'a': 1}", "{'\\x4': 0}"}) {
-        setTokenizerParameter("vocab-file", writeFile(dir, "vocab.py", vocabulary));
-        EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidFileFormat);
-    }
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
 }
 
 TEST_F(Tokenizer, BpeTokenizerTest, InvalidParameter) {
     setTokenizerParameter("separator", "");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
     setTokenizerParameter("separator", "@@");
     setTokenizerParameter("unknown-token", "<not-in-vocabulary>");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
 }
 
 // All subwords except the last one of a word end with the separator, so only boundaries after tokens are marked
 TEST_F(Tokenizer, BpeTokenizerTest, WordBoundaryMarks) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "wider tower")), std::string("wide@@:-- r:-A tower:-A"));
-}
-
-// Quotes and escape sequences as written by python's `repr`
-TEST_F(Tokenizer, BpeTokenizerTest, VocabularyEscapes) {
-    Test::Directory dir;
-    setTokenizerParameter("vocab-file", writeFile(dir, "vocab.py", "{'<s>': 0, \"it's\": 1, 'a\\'b\\\\': 2, '\\u200b@@': 3, '\\xad': 4, 'ß': 5}\n"));
-    auto tokenizer = createTokenizer();
-    EXPECT_EQ(tokenizer->vocabularySize(), 6u);
-    EXPECT_EQ(tokenizer->tokenStrToId("it's"), 1u);
-    EXPECT_EQ(tokenizer->tokenStrToId("a'b\\"), 2u);
-    EXPECT_EQ(tokenizer->tokenStrToId("\u200b@@"), 3u);
-    EXPECT_EQ(tokenizer->tokenStrToId("\u00ad"), 4u);
-    EXPECT_EQ(tokenizer->tokenStrToId("ß"), 5u);
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "wider tower")), std::string("wide@@:--- r:-A- tower:-A-"));
 }
 
 // Codes without version header are interpreted as version 0.1, i.e. the end-of-word marker is a separate symbol

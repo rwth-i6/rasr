@@ -37,8 +37,8 @@ public:
     Core::Expected<std::vector<TokenId>> encode(std::string const& text) const override;
     Core::Expected<std::string>          decode(std::vector<TokenId> const& ids) const override;
 
-    u32                         vocabularySize() const override;
-    TokenId                     tokenStrToId(std::string const& token) const override;
+    Core::Expected<u32>         vocabularySize() const override;
+    Core::Expected<TokenId>     tokenStrToId(std::string const& token) const override;
     Core::Expected<std::string> tokenIdToStr(TokenId id) const override;
 
     // SentencePiece represents blanks by "▁" at the start of pieces, or at their end for models trained with
@@ -57,6 +57,7 @@ private:
     // Read from the model, as the SentencePiece API does not provide them
     bool              whitespaceAsSuffix_;
     std::vector<bool> standalonePieces_;  // Indexed by id, pieces that are words of their own
+    std::vector<bool> whitespacePieces_;  // Indexed by id, see `WordBoundaryMarks::whitespace`
 
     SentencePieceTokenizer(Core::Configuration const& config);
 

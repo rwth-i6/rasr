@@ -37,7 +37,7 @@ protected:
     static std::string minimalTokenizer(std::string const& decoder) {
         return R"({"version": "1.0", "truncation": null, "padding": null, "normalizer": null, "pre_tokenizer": null, "post_processor": null,
                    "added_tokens": [{"id": 4, "content": "[S]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true}],
-                   "model": {"type": "WordLevel", "vocab": {"▁a": 0, "b": 1, "##c": 2, "d</w>": 3, "[S]": 4}, "unk_token": "b"},
+                   "model": {"type": "WordLevel", "vocab": {"▁a": 0, "b": 1, "##c": 2, "d</w>": 3, "[S]": 4, "▁": 5, "</w>": 6}, "unk_token": "b"},
                    "decoder": )" +
                decoder + "}";
     }
@@ -78,10 +78,10 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, Vocabulary) {
         return;
     }
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(tokenizer->vocabularySize(), 300u);
-    EXPECT_EQ(tokenizer->tokenStrToId("<s>"), 0u);
-    EXPECT_EQ(tokenizer->tokenStrToId("Ġtower"), 266u);
-    EXPECT_EQ(tokenizer->tokenStrToId("xy"), AbstractTokenizer::invalidTokenId);
+    EXPECT_EQ(vocabularySize(*tokenizer), 300u);
+    EXPECT_EQ(tokenStrToId(*tokenizer, "<s>"), 0u);
+    EXPECT_EQ(tokenStrToId(*tokenizer, "Ġtower"), 266u);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenStrToId("xy")), Core::StatusCode::NotFound);
     EXPECT_EQ(tokenIdToStr(*tokenizer, 266u), std::string("Ġtower"));
 }
 
@@ -173,6 +173,7 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, InvalidUtf8) {
     }
     auto tokenizer = createTokenizer();
     EXPECT_FALSE(tokenizer->encode("\xff\xfelow").has_value());
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenStrToId("\xff")), Core::StatusCode::NotFound);
 }
 
 TEST_F(Tokenizer, HuggingFaceTokenizerTest, InvalidTokenId) {
@@ -180,9 +181,9 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, InvalidTokenId) {
         return;
     }
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(errorCode(tokenizer->tokenIdToStr(300u)), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->decode({277u, 300u})), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->wordBoundaryMarks(300u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenIdToStr(300u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->decode({277u, 300u})), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->wordBoundaryMarks(300u)), Core::StatusCode::OutOfRange);
 }
 
 TEST_F(Tokenizer, HuggingFaceTokenizerTest, InvalidTokenizerFile) {
@@ -191,9 +192,9 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, InvalidTokenizerFile) {
     }
     Test::Directory dir;
     setTokenizerParameter("tokenizer-file", "does-not-exist.json");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
     setTokenizerParameter("tokenizer-file", writeFile(dir, "tokenizer.json", "{"));
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidFileFormat);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidFileFormat);
 }
 
 // Byte-level BPE marks word starts with "Ġ", whitespace such as newlines and special tokens are words of their own
@@ -203,24 +204,26 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, WordBoundaryMarks) {
     }
     setTokenizerParameter("add-special-tokens-on-encode", "true");
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "the tower,\nlow")), std::string("<s>:BA the:-- Ġtower:B- ,:-- Ċ:BA lo:-- w:--"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "the tower,\nlow")), std::string("<s>:BA- the:--- Ġtower:B-- ,:--- Ċ:BAW lo:--- w:---"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "lower  tower")), std::string("<s>:BA- l:--- ower:--- Ġ:BAW Ġtower:B--"));
 }
 
-// The marking is determined from the decoder, here tested with minimal tokenizers
+// The marking is determined from the decoder, here tested with minimal tokenizers. Tokens that the decoder turns into
+// whitespace or nothing are whitespace.
 TEST_F(Tokenizer, HuggingFaceTokenizerTest, WordBoundaryDecoders) {
     if (not tokenizersAvailable()) {
         return;
     }
     std::vector<std::pair<std::string, std::string>> decoders = {
-            {R"({"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true})", "▁a:B- b:-- ##c:-- d</w>:-- [S]:BA"},
-            {R"({"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "▁"}, "content": " "}, {"type": "Fuse"}]})", "▁a:B- b:-- ##c:-- d</w>:-- [S]:BA"},
-            {R"({"type": "WordPiece", "prefix": "##", "cleanup": true})", "▁a:B- b:B- ##c:-- d</w>:B- [S]:BA"},
-            {R"({"type": "BPEDecoder", "suffix": "</w>"})", "▁a:-- b:-- ##c:-- d</w>:-A [S]:BA"},
+            {R"({"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true})", "▁a:B-- b:--- ##c:--- d</w>:--- [S]:BA- ▁:B-W </w>:---"},
+            {R"({"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "▁"}, "content": " "}, {"type": "Fuse"}]})", "▁a:B-- b:--- ##c:--- d</w>:--- [S]:BA- ▁:B-W </w>:---"},
+            {R"({"type": "WordPiece", "prefix": "##", "cleanup": true})", "▁a:B-- b:B-- ##c:--- d</w>:B-- [S]:BA- ▁:B-- </w>:B--"},
+            {R"({"type": "BPEDecoder", "suffix": "</w>"})", "▁a:--- b:--- ##c:--- d</w>:-A- [S]:BA- ▁:--- </w>:-AW"},
     };
     Test::Directory dir;
     for (auto const& [decoder, expected] : decoders) {
         setTokenizerParameter("tokenizer-file", writeFile(dir, "tokenizer.json", minimalTokenizer(decoder)));
-        EXPECT_EQ(formatWordBoundaryMarks(*createTokenizer(), {0u, 1u, 2u, 3u, 4u}), expected);
+        EXPECT_EQ(formatWordBoundaryMarks(*createTokenizer(), {0u, 1u, 2u, 3u, 4u, 5u, 6u}), expected);
     }
 }
 
@@ -231,8 +234,8 @@ TEST_F(Tokenizer, HuggingFaceTokenizerTest, WordBoundaryMarksUnknownDecoder) {
     Test::Directory dir;
     setTokenizerParameter("tokenizer-file", writeFile(dir, "tokenizer.json", minimalTokenizer("null")));
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {4u}), std::string("[S]:BA"));  // Special tokens do not depend on the decoder
-    EXPECT_EQ(errorCode(tokenizer->wordBoundaryMarks(0u)), Core::StatusCode::Unimplemented);
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {4u}), std::string("[S]:BA-"));  // Special tokens do not depend on the decoder
+    EXPECT_EQ(Test::errorCode(tokenizer->wordBoundaryMarks(0u)), Core::StatusCode::Unimplemented);
 }
 
 }  // namespace Tokenizer

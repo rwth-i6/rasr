@@ -15,16 +15,13 @@
 
 #include "BpeTokenizer.hh"
 
-#include <algorithm>
-#include <cctype>
-#include <cstdlib>
-#include <iterator>
-#include <unordered_set>
 #include <utility>
 
 #include <Core/CompressedStream.hh>
 #include <Core/StringUtilities.hh>
 #include <Core/Unicode.hh>
+
+#include "Text.hh"
 
 namespace {
 
@@ -34,32 +31,11 @@ bool endsWith(std::string const& text, std::string const& suffix) {
     return text.size() >= suffix.size() and text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-std::vector<std::string> splitUtf8Characters(std::string const& text) {
-    std::vector<std::string> characters;
-    for (size_t i = 0; i < text.size();) {
-        size_t length = 1;
-        while (i + length < text.size() and utf8::byteType(text[i + length]) == utf8::multiByteTail) {
-            ++length;
-        }
-        characters.push_back(text.substr(i, length));
-        i += length;
-    }
-    return characters;
-}
-
-// Whitespace characters of python's `str.split()`, which rwth-i6/subword-nmt uses to split text into words
-bool isWhitespace(std::string const& character) {
-    static std::unordered_set<std::string> const whitespace = {
-            "\t", "\n", "\v", "\f", "\r", "\x1c", "\x1d", "\x1e", "\x1f", " ", "\u0085", "\u00a0", "\u1680",
-            "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
-            "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"};
-    return whitespace.count(character) > 0ul;
-}
-
+// Splits text into words at whitespace like python's `str.split()`, which rwth-i6/subword-nmt uses
 std::vector<std::string> splitWords(std::string const& text) {
     std::vector<std::string> words(1);
-    for (auto const& character : splitUtf8Characters(text)) {
-        if (not isWhitespace(character)) {
+    for (auto const& character : Tokenizer::splitUtf8Characters(text)) {
+        if (not Tokenizer::isWhitespace(character)) {
             words.back() += character;
         }
         else if (not words.back().empty()) {
@@ -70,88 +46,6 @@ std::vector<std::string> splitWords(std::string const& text) {
         words.pop_back();
     }
     return words;
-}
-
-typedef std::vector<std::pair<std::string, u32>> VocabularyEntries;
-
-// Parses `digits` hex digits at `position` as unicode code point and appends it as UTF-8
-bool appendCodePoint(std::string const& content, size_t& position, size_t digits, std::string& result) {
-    std::string hexDigits = content.substr(position, digits);
-    if (hexDigits.size() != digits or not std::all_of(hexDigits.begin(), hexDigits.end(), [](unsigned char character) { return std::isxdigit(character); })) {
-        return false;
-    }
-    result += narrow(std::wstring(1, static_cast<wchar_t>(std::strtoul(hexDigits.c_str(), nullptr, 16))));
-    position += digits;
-    return true;
-}
-
-// Parses the python string literal whose opening quote is at `position` and moves `position` behind the closing quote.
-// Handles the escape sequences written by python's `repr`.
-bool parsePythonString(std::string const& content, size_t& position, std::string& result) {
-    char const quote = content[position++];
-    result.clear();
-    while (position < content.size() and content[position] != quote) {
-        char character = content[position++];
-        if (character != '\\' or position == content.size()) {
-            result += character;
-            continue;
-        }
-        char escaped = content[position++];
-        switch (escaped) {
-            case 'n': result += '\n'; break;
-            case 't': result += '\t'; break;
-            case 'r': result += '\r'; break;
-            case 'x':
-            case 'u':
-            case 'U': {
-                size_t digits = escaped == 'x' ? 2ul : (escaped == 'u' ? 4ul : 8ul);
-                if (not appendCodePoint(content, position, digits, result)) {
-                    return false;
-                }
-                break;
-            }
-            default: result += escaped;  // \\, \' and \"
-        }
-    }
-    if (position == content.size()) {
-        return false;
-    }
-    ++position;
-    return true;
-}
-
-// Parses a python dict literal {'token': id, ...} as written by create-py-vocab.py of rwth-i6/subword-nmt
-bool parsePythonDict(std::string const& content, VocabularyEntries& entries) {
-    size_t position = content.find_first_not_of(utf8::whitespace);
-    if (position == std::string::npos or content[position] != '{') {
-        return false;
-    }
-    ++position;
-    while (true) {
-        position = content.find_first_not_of(" \t\n\r,", position);
-        if (position == std::string::npos) {
-            return false;
-        }
-        if (content[position] == '}') {
-            return true;
-        }
-        std::string token;
-        if ((content[position] != '\'' and content[position] != '"') or not parsePythonString(content, position, token)) {
-            return false;
-        }
-        position = content.find_first_not_of(" \t\n\r", position);
-        if (position == std::string::npos or content[position] != ':') {
-            return false;
-        }
-        char const* begin = content.c_str() + position + 1;
-        char*       end   = nullptr;
-        long        id    = std::strtol(begin, &end, 10);
-        if (end == begin or id < 0 or id >= static_cast<long>(Tokenizer::AbstractTokenizer::invalidTokenId)) {
-            return false;
-        }
-        entries.emplace_back(token, id);
-        position = end - content.c_str();
-    }
 }
 
 }  // namespace
@@ -189,11 +83,11 @@ Core::Expected<std::vector<AbstractTokenizer::TokenId>> BpeTokenizer::encode(std
     std::vector<TokenId>     ids;
     ids.reserve(tokens.size());
     for (auto const& token : tokens) {
-        TokenId id = tokenStrToId(token);
-        if (id == invalidTokenId) {
+        TokenId id = vocabulary_.id(token);
+        if (id == Bliss::ReturnnVocabulary::invalidId) {
             id = unknownTokenId_;
         }
-        if (id == invalidTokenId) {
+        if (id == Bliss::ReturnnVocabulary::invalidId) {
             return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
         }
         ids.push_back(id);
@@ -206,28 +100,31 @@ Core::Expected<std::string> BpeTokenizer::decode(std::vector<TokenId> const& ids
     tokens.reserve(ids.size());
     for (auto id : ids) {
         TRY(checkTokenId(id));
-        tokens.push_back(tokens_[id]);
+        tokens.push_back(vocabulary_.token(id));
     }
     return detokenize(tokens);
 }
 
-u32 BpeTokenizer::vocabularySize() const {
-    return tokens_.size();
+Core::Expected<u32> BpeTokenizer::vocabularySize() const {
+    return vocabulary_.size();
 }
 
-AbstractTokenizer::TokenId BpeTokenizer::tokenStrToId(std::string const& token) const {
-    auto it = tokenIds_.find(token);
-    return it == tokenIds_.end() ? invalidTokenId : it->second;
+Core::Expected<AbstractTokenizer::TokenId> BpeTokenizer::tokenStrToId(std::string const& token) const {
+    TokenId id = vocabulary_.id(token);
+    if (id == Bliss::ReturnnVocabulary::invalidId) {
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
+    }
+    return id;
 }
 
 Core::Expected<std::string> BpeTokenizer::tokenIdToStr(TokenId id) const {
     TRY(checkTokenId(id));
-    return tokens_[id];
+    return vocabulary_.token(id);
 }
 
 Core::Expected<AbstractTokenizer::WordBoundaryMarks> BpeTokenizer::wordBoundaryMarks(TokenId id) const {
     TRY(checkTokenId(id));
-    return WordBoundaryMarks{false, not endsWith(tokens_[id], separator_)};
+    return WordBoundaryMarks{false, not endsWith(vocabulary_.token(id), separator_)};
 }
 
 Core::Expected<std::vector<std::string>> BpeTokenizer::tokenize(std::string const& text) const {
@@ -260,18 +157,20 @@ BpeTokenizer::BpeTokenizer(Core::Configuration const& config)
           Precursor(config),
           separator_(paramSeparator(config)),
           endOfWordAttached_(false),
-          unknownTokenId_(invalidTokenId) {}
+          unknownTokenId_(Bliss::ReturnnVocabulary::invalidId) {}
 
 Core::Status BpeTokenizer::load() {
     if (separator_.empty()) {
         return Core::Status(Core::StatusCode::InvalidArgument, "BPE separator must not be empty");
     }
     TRY(loadCodes(paramCodesFile(config)));
-    TRY(loadVocabulary(paramVocabFile(config)));
+    std::string vocabFile = paramVocabFile(config);
+    vocabulary_           = TRY(Bliss::ReturnnVocabulary::load(vocabFile));
+    log("Loaded BPE vocabulary of size %u from '%s'", vocabulary_.size(), vocabFile.c_str());
     std::string unknownToken = paramUnknownToken(config);
     if (not unknownToken.empty()) {
-        unknownTokenId_ = tokenStrToId(unknownToken);
-        if (unknownTokenId_ == invalidTokenId) {
+        unknownTokenId_ = vocabulary_.id(unknownToken);
+        if (unknownTokenId_ == Bliss::ReturnnVocabulary::invalidId) {
             return Core::Status(Core::StatusCode::InvalidArgument, "Unknown token '" + unknownToken + "' is not part of the vocabulary");
         }
     }
@@ -308,41 +207,6 @@ Core::Status BpeTokenizer::loadCodes(std::string const& filename) {
     }
     log("Loaded %zu BPE merge operations from '%s'", mergeRanks_.size(), filename.c_str());
     return {};
-}
-
-Core::Status BpeTokenizer::loadVocabulary(std::string const& filename) {
-    Core::CompressedInputStream in(filename.c_str());
-    if (not in) {
-        return Core::Status(Core::StatusCode::NotFound, "Failed to open BPE vocabulary file '" + filename + "'");
-    }
-    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-
-    VocabularyEntries entries;
-    if (not parsePythonDict(content, entries)) {
-        return Core::Status(Core::StatusCode::InvalidFileFormat, "Malformed python dict in BPE vocabulary file '" + filename + "'");
-    }
-
-    for (auto const& [token, id] : entries) {
-        // Ids are expected to be dense, which also bounds the size of `tokens_`
-        if (id >= entries.size()) {
-            return Core::Status(Core::StatusCode::InvalidFileFormat,
-                                Core::form("Id %u of token '%s' in BPE vocabulary file '%s' exceeds the number of entries", id, token.c_str(), filename.c_str()));
-        }
-        addToken(token, id);
-    }
-    log("Loaded BPE vocabulary of size %u from '%s'", vocabularySize(), filename.c_str());
-    return {};
-}
-
-void BpeTokenizer::addToken(std::string const& token, TokenId id) {
-    tokenIds_.emplace(token, id);
-    if (id >= tokens_.size()) {
-        tokens_.resize(id + 1);
-    }
-    // If several tokens share an id (e.g. '<s>' and '</s>' in RETURNN vocabularies), the first one is used for decoding
-    if (tokens_[id].empty()) {
-        tokens_[id] = token;
-    }
 }
 
 std::vector<std::string> BpeTokenizer::segmentWord(std::string const& word) const {
@@ -405,7 +269,7 @@ std::vector<std::string> BpeTokenizer::segmentWord(std::string const& word) cons
 }
 
 void BpeTokenizer::splitIntoVocabulary(std::string const& subword, bool final, std::vector<std::string>& result) const {
-    if (tokenIds_.count(final ? subword : subword + separator_) > 0ul) {
+    if (vocabulary_.id(final ? subword : subword + separator_) != Bliss::ReturnnVocabulary::invalidId) {
         result.push_back(subword);
         return;
     }

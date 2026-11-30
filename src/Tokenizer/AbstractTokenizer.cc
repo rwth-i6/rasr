@@ -36,17 +36,15 @@ Core::Expected<std::string> AbstractTokenizer::detokenize(std::vector<std::strin
     std::vector<TokenId> ids;
     ids.reserve(tokens.size());
     for (auto const& token : tokens) {
-        ids.push_back(tokenStrToId(token));
-        if (ids.back() == invalidTokenId) {
-            return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
-        }
+        ids.push_back(TRY(tokenStrToId(token)));
     }
     return decode(ids);
 }
 
 Core::Status AbstractTokenizer::checkTokenId(TokenId id) const {
-    if (id >= vocabularySize()) {
-        return Core::Status(Core::StatusCode::OutOfRange, Core::form("Invalid token id %u for vocabulary size %u", id, vocabularySize()));
+    u32 size = TRY(vocabularySize());
+    if (id >= size) {
+        return Core::Status(Core::StatusCode::OutOfRange, Core::form("Invalid token id %u for vocabulary size %u", id, size));
     }
     return {};
 }

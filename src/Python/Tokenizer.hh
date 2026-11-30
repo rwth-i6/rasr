@@ -30,6 +30,7 @@ namespace Python {
  * See https://pybind11.readthedocs.io/en/stable/advanced/classes.html for the "trampoline" pattern.
  *
  * The python methods return their results and raise exceptions, which are turned into an error with code `Unknown`.
+ * `token_str_to_id` returns `None` for tokens that are not part of the vocabulary, which gives `NotFound`.
  *
  * Hidden like its base `py::trampoline_self_life_support`, which `py::smart_holder` requires.
  */
@@ -44,8 +45,8 @@ public:
     // Must be overridden in python by the snake_case names of these methods
     Core::Expected<std::vector<TokenId>> encode(std::string const& text) const override;
     Core::Expected<std::string>          decode(std::vector<TokenId> const& ids) const override;
-    u32                                  vocabularySize() const override;
-    TokenId                              tokenStrToId(std::string const& token) const override;
+    Core::Expected<u32>                  vocabularySize() const override;
+    Core::Expected<TokenId>              tokenStrToId(std::string const& token) const override;
     Core::Expected<std::string>          tokenIdToStr(TokenId id) const override;
     Core::Expected<WordBoundaryMarks>    wordBoundaryMarks(TokenId id) const override;
 

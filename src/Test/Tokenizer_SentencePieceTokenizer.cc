@@ -35,10 +35,10 @@ TEST_F(Tokenizer, SentencePieceTokenizerTest, Tokenize) {
 
 TEST_F(Tokenizer, SentencePieceTokenizerTest, Vocabulary) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(tokenizer->vocabularySize(), 32u);
-    EXPECT_EQ(tokenizer->tokenStrToId("<unk>"), 0u);
-    EXPECT_EQ(tokenizer->tokenStrToId("▁tower"), 6u);
-    EXPECT_EQ(tokenizer->tokenStrToId("xy"), AbstractTokenizer::invalidTokenId);
+    EXPECT_EQ(vocabularySize(*tokenizer), 32u);
+    EXPECT_EQ(tokenStrToId(*tokenizer, "<unk>"), 0u);
+    EXPECT_EQ(tokenStrToId(*tokenizer, "▁tower"), 6u);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenStrToId("xy")), Core::StatusCode::NotFound);
     EXPECT_EQ(tokenIdToStr(*tokenizer, 6u), std::string("▁tower"));
 }
 
@@ -84,44 +84,47 @@ TEST_F(Tokenizer, SentencePieceTokenizerTest, RareCharacters) {
 
 TEST_F(Tokenizer, SentencePieceTokenizerTest, InvalidTokenId) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(errorCode(tokenizer->tokenIdToStr(32u)), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->decode({3u, 32u})), Core::StatusCode::OutOfRange);
-    EXPECT_EQ(errorCode(tokenizer->wordBoundaryMarks(32u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->tokenIdToStr(32u)), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->decode({3u, 32u})), Core::StatusCode::OutOfRange);
+    EXPECT_EQ(Test::errorCode(tokenizer->wordBoundaryMarks(32u)), Core::StatusCode::OutOfRange);
 }
 
 TEST_F(Tokenizer, SentencePieceTokenizerTest, InvalidModel) {
     Test::Directory dir;
     setTokenizerParameter("model-file", "does-not-exist.model");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::NotFound);
     setTokenizerParameter("model-file", writeFile(dir, "malformed.model", "not a model"));
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidFileFormat);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidFileFormat);
 }
 
-// Pieces that start a word begin with "▁", control pieces and the unknown piece are words of their own
+// Pieces that start a word begin with "▁", control pieces and the unknown piece are words of their own. A lone "▁" before
+// characters without a piece of their own is whitespace.
 TEST_F(Tokenizer, SentencePieceTokenizerTest, WordBoundaryMarks) {
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "the lower tower")), std::string("▁th:B- e:-- ▁low:B- er:-- ▁tower:B-"));
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {0u, 1u, 2u}), std::string("<unk>:BA <s>:BA </s>:BA"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "the lower tower")), std::string("▁th:B-- e:--- ▁low:B-- er:--- ▁tower:B--"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {0u, 1u, 2u}), std::string("<unk>:BA- <s>:BA- </s>:BA-"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "tower ß")), std::string("▁tower:B-- ▁:B-W ß:---"));
 }
 
 // Models trained with `treat_whitespace_as_suffix` have the blank at the end of pieces instead
 TEST_F(Tokenizer, SentencePieceTokenizerTest, WordBoundaryMarksSuffix) {
     setTokenizerParameter("model-file", Test::dataFile("tokenizer/sentencepiece_suffix.model"));
     auto tokenizer = createTokenizer();
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "wider newest")), std::string("w:-- i:-- d:-- er▁:-A newest▁:-A"));
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {0u, 1u}), std::string("<unk>:BA <s>:BA"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "wider newest")), std::string("w:--- i:--- d:--- er▁:-A- newest▁:-A-"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, {0u, 1u}), std::string("<unk>:BA- <s>:BA-"));
 }
 
 // User-defined symbols are words of their own, also in id sequences that do not come from `encode`, e.g. a recognition
-// result. `encode` puts a separate "▁" after them instead.
+// result. `encode` puts a separate "▁" next to them, which is whitespace.
 TEST_F(Tokenizer, SentencePieceTokenizerTest, WordBoundaryMarksUserDefinedSymbols) {
     setTokenizerParameter("model-file", Test::dataFile("tokenizer/sentencepiece_symbols.model"));
     auto                                    tokenizer = createTokenizer();
     std::vector<AbstractTokenizer::TokenId> ids;
     for (auto token : {"tower▁", "[NOISE]", "lower▁"}) {
-        ids.push_back(tokenizer->tokenStrToId(token));
+        ids.push_back(tokenStrToId(*tokenizer, token));
     }
-    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, ids), std::string("tower▁:-A [NOISE]:BA lower▁:-A"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, ids), std::string("tower▁:-A- [NOISE]:BA- lower▁:-A-"));
+    EXPECT_EQ(formatWordBoundaryMarks(*tokenizer, encode(*tokenizer, "[NOISE] lower")), std::string("[NOISE]:BA- ▁:-AW lower▁:-A-"));
 }
 
 }  // namespace Tokenizer

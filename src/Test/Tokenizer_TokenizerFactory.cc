@@ -20,7 +20,7 @@ class TokenizerFactoryTest : public Test::TokenizerFixture {};
 
 TEST_F(Tokenizer, TokenizerFactoryTest, UnknownType) {
     setTokenizerParameter("type", "does-not-exist");
-    EXPECT_EQ(errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
+    EXPECT_EQ(Test::errorCode(tryCreateTokenizer()), Core::StatusCode::InvalidArgument);
 }
 
 }  // namespace Tokenizer

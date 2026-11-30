@@ -32,6 +32,12 @@ does not mean that there is none:
   mark a boundary before themselves, tokens with the ``</w>`` suffix of a ``BPEDecoder`` one after themselves. Special
   tokens are words of their own. Other decoders are not supported.
 
+Tokens that decode to only whitespace or nothing on their own, e.g. ``Ġ`` and ``Ċ`` of byte-level BPE or a lone ``▁``
+of SentencePiece, are marked as whitespace. They can form words of their own that have no text, e.g. SentencePiece puts
+a separate ``▁`` next to user-defined symbols (``[NOISE] lower`` becomes ``[NOISE] ▁ lower▁`` with
+``treat_whitespace_as_suffix``) and byte-level BPE tokenizes repeated blanks as ``Ġ``. Special tokens are never
+whitespace. BPE tokens never contain whitespace.
+
 With byte-level BPE, a word on its own is tokenized differently than inside a text, e.g. ``the`` and ``Ġthe``.
 
 BPE
@@ -50,8 +56,9 @@ codes-file (string):
     merge operations as written by ``learn_bpe.py`` (versions 0.1 and 0.2)
 vocab-file (string):
     RETURNN-style vocabulary defining the token ids, i.e. a python dict literal ``{'<s>': 0, 'lo@@': 1, ...}``
-    as written by ``create-py-vocab.py``. As in RETURNN and ``apply_bpe.py --vocabulary``, subwords that are not in the
-    vocabulary are split by reversing their merges until they are in the vocabulary or cannot be split further.
+    as written by ``create-py-vocab.py``, with ids from 0 to N-1 without gaps. As in RETURNN and
+    ``apply_bpe.py --vocabulary``, subwords that are not in the vocabulary are split by reversing their merges until
+    they are in the vocabulary or cannot be split further.
 separator (string):
     suffix of non-final subwords, default ``@@``
 unknown-token (string):
@@ -124,8 +131,8 @@ Usage from python
 * ``librasr.create_tokenizer(config)`` : create the tokenizer configured under ``lib-rasr.tokenizer``.
 * ``librasr.Tokenizer`` methods: ``tokenize(text)`` / ``detokenize(tokens)`` convert between text and token strings,
   ``encode(text)`` / ``decode(ids)`` between text and token ids. Further ``vocabulary_size()``, ``token_str_to_id(token)``
-  (``librasr.Tokenizer.INVALID_TOKEN_ID`` if not in the vocabulary), ``token_id_to_str(id)`` and ``word_boundary_marks(id)``,
-  which returns a ``librasr.Tokenizer.WordBoundaryMarks`` with the attributes ``before`` and ``after``.
+  (``None`` if not in the vocabulary), ``token_id_to_str(id)`` and ``word_boundary_marks(id)``,
+  which returns a ``librasr.Tokenizer.WordBoundaryMarks`` with the attributes ``before``, ``after`` and ``whitespace``.
 
 To implement a tokenizer in python, subclass ``librasr.Tokenizer`` and register it under a type name. It can then be
 configured like the built-in types, also for components that create their tokenizer in C++:
@@ -148,15 +155,15 @@ configured like the built-in types, also for components that create their tokeni
         def vocabulary_size(self) -> int:
             return len(self.vocab)
 
-        def token_str_to_id(self, token: str) -> int:
-            return self.vocab.index(token) if token in self.vocab else librasr.Tokenizer.INVALID_TOKEN_ID
+        def token_str_to_id(self, token: str) -> int | None:
+            return self.vocab.index(token) if token in self.vocab else None
 
         def token_id_to_str(self, id: int) -> str:
             return self.vocab[id]
 
         def word_boundary_marks(self, id: int) -> librasr.Tokenizer.WordBoundaryMarks:
             blank = self.vocab[id] == " "  # blanks are words of their own
-            return librasr.Tokenizer.WordBoundaryMarks(before=blank, after=blank)
+            return librasr.Tokenizer.WordBoundaryMarks(before=blank, after=blank, whitespace=blank)
 
     librasr.register_tokenizer_type("chars", CharTokenizer)
 

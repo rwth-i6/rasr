@@ -20,9 +20,9 @@
 #include <string>
 #include <vector>
 
-#include <Core/Expected.hh>
 #include <Tokenizer/Module.hh>
 
+#include <Test/Expected.hh>
 #include <Test/File.hh>
 #include <Test/UnitTest.hh>
 
@@ -59,18 +59,6 @@ protected:
         return path;
     }
 
-    // `Ok` if `result` holds a value
-    template<typename T>
-    static Core::StatusCode errorCode(Core::Expected<T> const& result) {
-        return result ? Core::StatusCode::Ok : result.error().code();
-    }
-
-    template<typename T>
-    static T expectValue(Core::Expected<T> result) {
-        CPPUNIT_ASSERT_MESSAGE(result ? std::string() : result.error().message(), result.has_value());
-        return std::move(*result);
-    }
-
     // The following expect the creation or the call of the tokenizer to succeed, so that tests can compare the results
     Tokenizer::TokenizerRef createTokenizer() const {
         return expectValue(tryCreateTokenizer());
@@ -92,16 +80,25 @@ protected:
         return expectValue(tokenizer.detokenize(tokens));
     }
 
+    static u32 vocabularySize(Tokenizer::AbstractTokenizer const& tokenizer) {
+        return expectValue(tokenizer.vocabularySize());
+    }
+
+    static TokenId tokenStrToId(Tokenizer::AbstractTokenizer const& tokenizer, std::string const& token) {
+        return expectValue(tokenizer.tokenStrToId(token));
+    }
+
     static std::string tokenIdToStr(Tokenizer::AbstractTokenizer const& tokenizer, TokenId id) {
         return expectValue(tokenizer.tokenIdToStr(id));
     }
 
-    // Word boundaries marked before ("B") and after ("A") the tokens, e.g. "lo@@:-- wer:-A"
+    // Word boundaries marked before ("B") and after ("A") the tokens and whether they are whitespace ("W"), e.g.
+    // "lo@@:--- wer:-A-"
     static std::string formatWordBoundaryMarks(Tokenizer::AbstractTokenizer const& tokenizer, std::vector<TokenId> const& ids) {
         std::vector<std::string> formatted;
         for (auto id : ids) {
             auto marks = expectValue(tokenizer.wordBoundaryMarks(id));
-            formatted.push_back(tokenIdToStr(tokenizer, id) + ":" + (marks.before ? "B" : "-") + (marks.after ? "A" : "-"));
+            formatted.push_back(tokenIdToStr(tokenizer, id) + ":" + (marks.before ? "B" : "-") + (marks.after ? "A" : "-") + (marks.whitespace ? "W" : "-"));
         }
         return join(formatted);
     }

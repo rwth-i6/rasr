@@ -36,8 +36,7 @@ namespace Tokenizer {
  */
 class AbstractTokenizer : public virtual Core::Component {
 public:
-    typedef u32              TokenId;
-    static constexpr TokenId invalidTokenId = Core::Type<TokenId>::max;
+    typedef u32 TokenId;
 
     /*
      * Word boundaries that a token marks before and after itself. A word boundary lies between two consecutive tokens
@@ -47,10 +46,15 @@ public:
      * Most tokenizers mark only one side, so false means that the token does not mark a boundary, not that there is
      * none. E.g. the BPE token "wer" in "lo@@ wer" marks a boundary after itself but not whether a word starts before
      * it, which is only shown by the previous token.
+     *
+     * `whitespace` is set for tokens that decode to only whitespace or nothing on their own, e.g. "Ġ" of byte-level BPE
+     * or a lone "▁" of SentencePiece, which `encode` puts next to user-defined symbols. Such tokens can form words of
+     * their own that have no text. Special tokens are never whitespace.
      */
     struct WordBoundaryMarks {
         bool before;
         bool after;
+        bool whitespace = false;
     };
 
     AbstractTokenizer(Core::Configuration const& config);
@@ -59,11 +63,11 @@ public:
     virtual Core::Expected<std::vector<TokenId>> encode(std::string const& text) const         = 0;
     virtual Core::Expected<std::string>          decode(std::vector<TokenId> const& ids) const = 0;
 
-    // Valid ids are in [0, vocabularySize())
-    virtual u32 vocabularySize() const = 0;
+    // Valid ids are in [0, vocabularySize)
+    virtual Core::Expected<u32> vocabularySize() const = 0;
 
-    // Returns `invalidTokenId` if `token` is not part of the vocabulary
-    virtual TokenId tokenStrToId(std::string const& token) const = 0;
+    // `NotFound` if `token` is not part of the vocabulary
+    virtual Core::Expected<TokenId> tokenStrToId(std::string const& token) const = 0;
 
     virtual Core::Expected<std::string>       tokenIdToStr(TokenId id) const      = 0;
     virtual Core::Expected<WordBoundaryMarks> wordBoundaryMarks(TokenId id) const = 0;
@@ -71,11 +75,11 @@ public:
     // Default: `encode` then `tokenIdToStr` for each id
     virtual Core::Expected<std::vector<std::string>> tokenize(std::string const& text) const;
 
-    // Default: `tokenStrToId` for each token then `decode`. Tokens that are not part of the vocabulary result in `NotFound`.
+    // Default: `tokenStrToId` for each token then `decode`
     virtual Core::Expected<std::string> detokenize(std::vector<std::string> const& tokens) const;
 
 protected:
-    // `OutOfRange` if `id` is not in [0, vocabularySize())
+    // `OutOfRange` if `id` is not below the vocabulary size
     Core::Status checkTokenId(TokenId id) const;
 };
 

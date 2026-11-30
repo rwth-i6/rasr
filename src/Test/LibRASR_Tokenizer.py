@@ -41,8 +41,8 @@ class CharTokenizer(librasr.Tokenizer):
     def vocabulary_size(self) -> int:
         return len(self.vocab)
 
-    def token_str_to_id(self, token: str) -> int:
-        return self.vocab.index(token) if token in self.vocab else librasr.Tokenizer.INVALID_TOKEN_ID
+    def token_str_to_id(self, token: str) -> int | None:
+        return self.vocab.index(token) if token in self.vocab else None
 
     def token_id_to_str(self, id: int) -> str:
         return self.vocab[id]
@@ -50,7 +50,7 @@ class CharTokenizer(librasr.Tokenizer):
     # Blanks are words of their own
     def word_boundary_marks(self, id: int) -> librasr.Tokenizer.WordBoundaryMarks:
         blank = self.vocab[id] == " "
-        return librasr.Tokenizer.WordBoundaryMarks(before=blank, after=blank)
+        return librasr.Tokenizer.WordBoundaryMarks(before=blank, after=blank, whitespace=blank)
 
 
 class UpperCaseTokenizer(CharTokenizer):
@@ -60,8 +60,18 @@ class UpperCaseTokenizer(CharTokenizer):
         return super().detokenize(tokens).upper()
 
 
+class RaisingTokenizer(CharTokenizer):
+    """Raises in the methods that return their result without a status in C++."""
+
+    def vocabulary_size(self) -> int:
+        raise KeyError("size")
+
+    def token_str_to_id(self, token: str) -> int:
+        raise KeyError(token)
+
+
 class IncompleteTokenizer(librasr.Tokenizer):
-    """Does not implement `encode`."""
+    """Does not implement `encode` and `token_str_to_id`."""
 
     def vocabulary_size(self) -> int:
         return 0
@@ -89,7 +99,7 @@ class ConfiguredTokenizerTest(unittest.TestCase):
         self.assertEqual(tokenizer.detokenize(tokens), TEXT)
         self.assertEqual(tokenizer.vocabulary_size(), 34)
         self.assertEqual(tokenizer.token_str_to_id("tower"), 3)
-        self.assertEqual(tokenizer.token_str_to_id("x@@"), librasr.Tokenizer.INVALID_TOKEN_ID)
+        self.assertIsNone(tokenizer.token_str_to_id("x@@"))
         self.assertEqual(tokenizer.token_id_to_str(3), "tower")
         self.assertEqual(tokenizer.encode(TEXT), [2, 8, 7, 3, 4, 30, 5, 9, 15, 29, 28, 19, 31, 24, 1, 1])
         boundaries = tokenizer.word_boundary_marks(tokenizer.token_str_to_id("wide@@"))
@@ -182,7 +192,15 @@ class PythonTokenizerTest(unittest.TestCase):
         self.assertEqual(tokenizer.detokenize(tokens), "hello world")
         # Calling the C++ method goes through RASR to the python implementation
         boundaries = librasr.Tokenizer.word_boundary_marks(tokenizer, tokenizer.token_str_to_id(" "))
-        self.assertEqual(repr(boundaries), "WordBoundaryMarks(before=True, after=True)")
+        self.assertEqual(repr(boundaries), "WordBoundaryMarks(before=True, after=True, whitespace=True)")
+        # Tokens are not whitespace by default
+        self.assertFalse(librasr.Tokenizer.WordBoundaryMarks(before=True, after=True).whitespace)
+        # `None` of the python implementation is passed on, the default `detokenize` fails on it
+        self.assertIsNone(librasr.Tokenizer.token_str_to_id(tokenizer, "A"))
+        with self.assertRaisesRegex(RuntimeError, "not part of the vocabulary"):
+            tokenizer.detokenize(["A"])
+        # Id 0 is a valid id, not a missing token
+        self.assertEqual(librasr.Tokenizer.token_str_to_id(tokenizer, "a"), 0)
 
     def test_override_default_method(self) -> None:
         self.config.set("lib-rasr.tokenizer.type", "test-upper-case")
@@ -196,11 +214,20 @@ class PythonTokenizerTest(unittest.TestCase):
         tokenizer = CharTokenizer(self.config)
         with self.assertRaisesRegex(RuntimeError, "ValueError"):
             tokenizer.tokenize("Hello")
+        tokenizer = RaisingTokenizer(self.config)
+        with self.assertRaisesRegex(RuntimeError, "KeyError"):
+            librasr.Tokenizer.vocabulary_size(tokenizer)
+        with self.assertRaisesRegex(RuntimeError, "KeyError"):
+            librasr.Tokenizer.token_str_to_id(tokenizer, "a")
+        with self.assertRaisesRegex(RuntimeError, "KeyError"):
+            tokenizer.detokenize(["a"])
 
     def test_missing_method(self) -> None:
         tokenizer = IncompleteTokenizer(self.config)
         with self.assertRaisesRegex(RuntimeError, "encode"):
             tokenizer.tokenize("a")
+        with self.assertRaisesRegex(RuntimeError, "not implement `token_str_to_id`"):
+            librasr.Tokenizer.token_str_to_id(tokenizer, "a")
 
     def test_register_again(self) -> None:
         self.config.set("lib-rasr.tokenizer.type", "test-replaced")

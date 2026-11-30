@@ -19,6 +19,8 @@
 
 #include <Core/StringUtilities.hh>
 
+#include "Text.hh"
+
 namespace {
 
 // SentencePiece represents blanks by this character
@@ -134,14 +136,17 @@ Core::Expected<std::string> SentencePieceTokenizer::decode(std::vector<TokenId> 
     return text;
 }
 
-u32 SentencePieceTokenizer::vocabularySize() const {
+Core::Expected<u32> SentencePieceTokenizer::vocabularySize() const {
     return processor_.GetPieceSize();
 }
 
-AbstractTokenizer::TokenId SentencePieceTokenizer::tokenStrToId(std::string const& token) const {
+Core::Expected<AbstractTokenizer::TokenId> SentencePieceTokenizer::tokenStrToId(std::string const& token) const {
     // `PieceToId` returns the unknown id for unknown pieces
-    int id = processor_.PieceToId(token);
-    return (processor_.IsUnknown(id) and processor_.IdToPiece(id) != token) ? invalidTokenId : id;
+    int pieceId = processor_.PieceToId(token);
+    if (processor_.IsUnknown(pieceId) and processor_.IdToPiece(pieceId) != token) {
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
+    }
+    return pieceId;
 }
 
 Core::Expected<std::string> SentencePieceTokenizer::tokenIdToStr(TokenId id) const {
@@ -157,9 +162,9 @@ Core::Expected<AbstractTokenizer::WordBoundaryMarks> SentencePieceTokenizer::wor
         return WordBoundaryMarks{true, true};
     }
     if (whitespaceAsSuffix_) {
-        return WordBoundaryMarks{false, endsWith(piece, whitespace)};
+        return WordBoundaryMarks{false, endsWith(piece, whitespace), whitespacePieces_[id]};
     }
-    return WordBoundaryMarks{Core::startsWith(piece, whitespace), false};
+    return WordBoundaryMarks{Core::startsWith(piece, whitespace), false, whitespacePieces_[id]};
 }
 
 Core::Expected<std::vector<std::string>> SentencePieceTokenizer::tokenize(std::string const& text) const {
@@ -209,11 +214,20 @@ Core::Status SentencePieceTokenizer::load() {
             });
         }
     });
-    if (not valid or not nestedValid or standalonePieces_.size() != vocabularySize()) {
+    if (not valid or not nestedValid or standalonePieces_.size() != static_cast<size_t>(processor_.GetPieceSize())) {
         return Core::Status(Core::StatusCode::InvalidFileFormat, "Failed to read the pieces of SentencePiece model '" + modelFile + "'");
     }
 
-    log("Loaded SentencePiece model with vocabulary size %u from '%s'", vocabularySize(), modelFile.c_str());
+    whitespacePieces_.assign(standalonePieces_.size(), false);
+    for (size_t id = 0ul; id < standalonePieces_.size(); ++id) {
+        std::string text;
+        if (not standalonePieces_[id]) {
+            TRY(convertStatus(processor_.Decode(std::vector<int>{static_cast<int>(id)}, &text)));
+            whitespacePieces_[id] = isWhitespace(text);
+        }
+    }
+
+    log("Loaded SentencePiece model with vocabulary size %d from '%s'", processor_.GetPieceSize(), modelFile.c_str());
     return {};
 }
 

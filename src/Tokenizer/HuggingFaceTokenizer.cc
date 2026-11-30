@@ -16,6 +16,7 @@
 #include "HuggingFaceTokenizer.hh"
 
 #include <fstream>
+#include <optional>
 
 #include <pybind11/gil.h>
 #include <pybind11/stl.h>
@@ -23,6 +24,8 @@
 #include <Core/Application.hh>
 #include <Core/StringUtilities.hh>
 #include <Python/Init.hh>
+
+#include "Text.hh"
 
 namespace py = pybind11;
 
@@ -127,19 +130,28 @@ Core::Expected<std::string> HuggingFaceTokenizer::decode(std::vector<TokenId> co
     });
 }
 
-u32 HuggingFaceTokenizer::vocabularySize() const {
+Core::Expected<u32> HuggingFaceTokenizer::vocabularySize() const {
     return vocabularySize_;
 }
 
-AbstractTokenizer::TokenId HuggingFaceTokenizer::tokenStrToId(std::string const& token) const {
-    py::gil_scoped_acquire gil;
-    try {
-        py::object id = py::handle(tokenizer_).attr("token_to_id")(token);
-        return id.is_none() ? invalidTokenId : id.cast<TokenId>();
+Core::Expected<AbstractTokenizer::TokenId> HuggingFaceTokenizer::tokenStrToId(std::string const& token) const {
+    auto lookup = [&]() -> std::optional<TokenId> {
+        py::object pyToken = py::reinterpret_steal<py::object>(PyUnicode_DecodeUTF8(token.data(), token.size(), nullptr));
+        if (not pyToken) {  // Invalid UTF-8 cannot be part of the vocabulary
+            PyErr_Clear();
+            return std::nullopt;
+        }
+        py::object result = py::handle(tokenizer_).attr("token_to_id")(pyToken);
+        if (result.is_none()) {
+            return std::nullopt;
+        }
+        return result.cast<TokenId>();
+    };
+    std::optional<TokenId> id = TRY(callPython(lookup));
+    if (not id) {
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
     }
-    catch (py::error_already_set const&) {  // E.g. for invalid UTF-8, which cannot be part of the vocabulary
-        return invalidTokenId;
-    }
+    return *id;
 }
 
 Core::Expected<std::string> HuggingFaceTokenizer::tokenIdToStr(TokenId id) const {
@@ -154,16 +166,17 @@ Core::Expected<AbstractTokenizer::WordBoundaryMarks> HuggingFaceTokenizer::wordB
     if (specialTokenIds_.count(id) > 0ul) {
         return WordBoundaryMarks{true, true};
     }
-    std::string const& marker = wordBoundaryMarking_.marker;
+    std::string const& marker     = wordBoundaryMarking_.marker;
+    bool               whitespace = whitespaceTokens_[id];
     switch (wordBoundaryMarking_.type) {
         case WordBoundaryMarking::Type::ByteLevel:
-            return WordBoundaryMarks{startsWithByteLevelWhitespace(token), endsWithByteLevelWhitespace(token)};
+            return WordBoundaryMarks{startsWithByteLevelWhitespace(token), endsWithByteLevelWhitespace(token), whitespace};
         case WordBoundaryMarking::Type::Prefix:
-            return WordBoundaryMarks{Core::startsWith(token, marker), false};
+            return WordBoundaryMarks{Core::startsWith(token, marker), false, whitespace};
         case WordBoundaryMarking::Type::ContinuationPrefix:
-            return WordBoundaryMarks{not Core::startsWith(token, marker), false};
+            return WordBoundaryMarks{not Core::startsWith(token, marker), false, whitespace};
         case WordBoundaryMarking::Type::Suffix:
-            return WordBoundaryMarks{false, token.size() >= marker.size() and token.compare(token.size() - marker.size(), marker.size(), marker) == 0};
+            return WordBoundaryMarks{false, token.size() >= marker.size() and token.compare(token.size() - marker.size(), marker.size(), marker) == 0, whitespace};
         case WordBoundaryMarking::Type::Unknown:
             break;
     }
@@ -207,6 +220,15 @@ Core::Status HuggingFaceTokenizer::load() {
             if (item.second.attr("special").cast<bool>()) {
                 specialTokenIds_.insert(item.first.cast<TokenId>());
             }
+        }
+        // Each token decoded on its own, in a single call
+        py::list singleTokens;
+        for (TokenId id = 0u; id < vocabularySize_; ++id) {
+            singleTokens.append(py::make_tuple(id));
+        }
+        auto decoded = tokenizer.attr("decode_batch")(singleTokens, py::arg("skip_special_tokens") = false).cast<std::vector<std::string>>();
+        for (auto const& text : decoded) {
+            whitespaceTokens_.push_back(isWhitespace(text));
         }
         tokenizer_.takeOver(tokenizer.release().ptr());
     }

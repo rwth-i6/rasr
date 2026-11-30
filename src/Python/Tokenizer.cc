@@ -15,6 +15,8 @@
 
 #include "Tokenizer.hh"
 
+#include <optional>
+
 #include <pybind11/stl.h>
 
 namespace Python {
@@ -32,12 +34,16 @@ Core::Expected<std::string> PythonTokenizer::decode(std::vector<TokenId> const& 
     return callOverride<std::string>("decode", ids);
 }
 
-u32 PythonTokenizer::vocabularySize() const {
-    PYBIND11_OVERRIDE_PURE_NAME(u32, Precursor, "vocabulary_size", vocabularySize);
+Core::Expected<u32> PythonTokenizer::vocabularySize() const {
+    return callOverride<u32>("vocabulary_size");
 }
 
-PythonTokenizer::TokenId PythonTokenizer::tokenStrToId(std::string const& token) const {
-    PYBIND11_OVERRIDE_PURE_NAME(TokenId, Precursor, "token_str_to_id", tokenStrToId, token);
+Core::Expected<PythonTokenizer::TokenId> PythonTokenizer::tokenStrToId(std::string const& token) const {
+    std::optional<TokenId> id = TRY(callOverride<std::optional<TokenId>>("token_str_to_id", token));
+    if (not id) {
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
+    }
+    return *id;
 }
 
 Core::Expected<std::string> PythonTokenizer::tokenIdToStr(TokenId id) const {

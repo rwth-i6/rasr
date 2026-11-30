@@ -50,8 +50,8 @@ public:
     Core::Expected<std::vector<TokenId>> encode(std::string const& text) const override;
     Core::Expected<std::string>          decode(std::vector<TokenId> const& ids) const override;
 
-    u32                         vocabularySize() const override;
-    TokenId                     tokenStrToId(std::string const& token) const override;
+    Core::Expected<u32>         vocabularySize() const override;
+    Core::Expected<TokenId>     tokenStrToId(std::string const& token) const override;
     Core::Expected<std::string> tokenIdToStr(TokenId id) const override;
 
     // Determined from the decoder in tokenizer.json, special tokens are words of their own. Unsupported decoders result
@@ -81,6 +81,7 @@ private:
     u32                         vocabularySize_;
     WordBoundaryMarking         wordBoundaryMarking_;
     std::unordered_set<TokenId> specialTokenIds_;
+    std::vector<bool>           whitespaceTokens_;  // Indexed by id, see `WordBoundaryMarks::whitespace`
 
     HuggingFaceTokenizer(Core::Configuration const& config);
 

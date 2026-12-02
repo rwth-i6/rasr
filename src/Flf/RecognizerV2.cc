@@ -142,10 +142,10 @@ ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Se
     if (latticeAdaptor->empty()) {
         return ConstLatticeRef();
     }
-    ::Lattice::ConstWordLatticeRef             lattice    = latticeAdaptor->wordLattice(handler);
-    Core::Ref<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
-    Fsa::ConstAutomatonRef                     amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
-    Fsa::ConstAutomatonRef                     lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
+    ::Lattice::ConstWordLatticeRef                   lattice    = latticeAdaptor->wordLattice(handler);
+    std::shared_ptr<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
+    Fsa::ConstAutomatonRef                           amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
+    Fsa::ConstAutomatonRef                           lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
     require_(Fsa::isAcyclic(amFsa) && Fsa::isAcyclic(lmFsa));
 
     StaticBoundariesRef flfBoundaries = StaticBoundariesRef(new StaticBoundaries);

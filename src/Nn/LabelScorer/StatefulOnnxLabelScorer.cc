@@ -207,7 +207,11 @@ Core::Status StatefulOnnxLabelScorer::extendedScoringContext(ScoringContextRef s
 }
 
 Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
-    auto status = Precursor::addInput(input);
+    // Without encoder states the inputs are never read, and the buffer is only cleared at the segment end
+    Core::Status status;
+    if (usesEncoderStates()) {
+        status = Precursor::addInput(input);
+    }
 
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 
@@ -216,6 +220,10 @@ Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
         encoderStatesSizeValue_ = Onnx::Value();
     }
     return status;
+}
+
+bool StatefulOnnxLabelScorer::usesEncoderStates() const {
+    return initializerEncoderStatesName_ != "" or initializerEncoderStatesSizeName_ != "" or updaterEncoderStatesName_ != "" or updaterEncoderStatesSizeName_ != "";
 }
 
 void StatefulOnnxLabelScorer::resetInternal() {
@@ -240,7 +248,7 @@ Core::Status StatefulOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringC
         return Core::Status();
     }
 
-    if ((initializerEncoderStatesName_ != "" or initializerEncoderStatesSizeName_ != "" or updaterEncoderStatesName_ != "" or updaterEncoderStatesSizeName_ != "") and (expectMoreFeatures_ or bufferSize() == 0)) {
+    if (usesEncoderStates() and (expectMoreFeatures_ or bufferSize() == 0)) {
         // Only allow scoring once all encoder states have been passed
         countUncomputedAccessors(scoringContexts.size());
         return Core::Status();

@@ -144,6 +144,9 @@ private:
     // encounter this sentinel value they call `computeInitialHiddenState` instead to get a usable hidden-state.
     Core::Status computeInitialHiddenState(Onnx::OnnxNamedValuesRef& hiddenState);
 
+    // Whether the ONNX models take the encoder states as input
+    bool usesEncoderStates() const;
+
     void setupEncoderStatesValue();
     void setupEncoderStatesSizeValue();
 

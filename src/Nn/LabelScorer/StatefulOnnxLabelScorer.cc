@@ -207,7 +207,7 @@ Core::Status StatefulOnnxLabelScorer::extendedScoringContext(ScoringContextRef s
 }
 
 Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
-    // Without encoder states the inputs are never read, and the buffer is only cleared at the segment end
+    // Without encoder states the inputs are never read
     Core::Status status;
     if (usesEncoderStates()) {
         status = Precursor::addInput(input);

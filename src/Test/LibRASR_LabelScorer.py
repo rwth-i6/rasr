@@ -140,6 +140,7 @@ def error_of(call) -> str | None:
 # Scenarios run in a subprocess each, since there can only be one `SearchAlgorithm` per process. They return a JSON
 # serializable result, which is printed on a line of its own since RASR writes to stdout as well.
 RESULT_PREFIX = "result: "
+SCENARIO_FLAG = "--scenario"
 
 
 def recognize_timesync(directory: str) -> object:
@@ -168,7 +169,7 @@ def fail(directory: str, method: str) -> object:
 
 
 def run_scenario(name: str, *args: str) -> object:
-    process = subprocess.run([sys.executable, __file__, name, *args], capture_output=True, text=True, timeout=60)
+    process = subprocess.run([sys.executable, __file__, SCENARIO_FLAG, name, *args], capture_output=True, text=True, timeout=60)
     if process.returncode != 0:
         raise AssertionError(f"Scenario {name} failed:\n{process.stderr}")
     return json.loads(next(line for line in process.stdout.splitlines() if line.startswith(RESULT_PREFIX))[len(RESULT_PREFIX) :])
@@ -203,8 +204,8 @@ class PythonLabelScorerSearchTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
+    if sys.argv[1:2] == [SCENARIO_FLAG]:
         with tempfile.TemporaryDirectory() as directory:
-            print(RESULT_PREFIX + json.dumps(globals()[sys.argv[1]](directory, *sys.argv[2:])))
+            print(RESULT_PREFIX + json.dumps(globals()[sys.argv[2]](directory, *sys.argv[3:])))
     else:
         unittest.main()

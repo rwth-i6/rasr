@@ -76,7 +76,7 @@ namespace Nn {
  *    it is ready to receive features for the next segment.
  *
  * Methods that may run a model return a `Core::Status`, or a `Core::Expected` if they produce a result.
- * After a non-OK status, the segment can't be continued and `reset` has to be called.
+ * After an error, the segment can't be continued and `reset` has to be called.
  *
  * Each concrete subclass internally implements a concrete type of scoring context which the outside
  * search algorithm is agnostic to. Depending on the model, this scoring context can consist of things like

@@ -30,7 +30,8 @@ namespace Python {
  * It mainly specifies the signatures of abstract methods that need to be implemented in python
  * and performs conversion between "C++ types" such as `DataView` and `ScoringContext`
  * and "Python types" such as `py::array` and `py::object`.
- * Exceptions raised by the python methods are turned into an error with code `Unknown`.
+ * Exceptions raised by the python methods, except `reset` and `allowed_transition_types`, are turned into an error
+ * with code `Unknown`.
  *
  * See https://pybind11.readthedocs.io/en/stable/advanced/classes.html for official documentation
  * on the "trampoline" pattern.

@@ -157,6 +157,7 @@ StateManagedOnnxLabelScorer::StateManagedOnnxLabelScorer(Core::Configuration con
     scoresName_             = onnxModel_->mapping.getOnnxName("scores");
     encoderStatesName_      = onnxModel_->mapping.getOnnxName("encoder-states");
     encoderStatesSizeName_  = onnxModel_->mapping.getOnnxName("encoder-states-size");
+    scoresOnDevice_         = Onnx::Session::paramExecutionProviderType(Core::Configuration(modelConfig, "session")) == Onnx::ExecutionProviderType::cuda;
 
     stateVariables_ = onnxModel_->session.getStateVariablesMetadata();
 
@@ -385,10 +386,21 @@ void StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedO
 
     targets.emplace(targets.begin(), scoresName_);
 
+    std::vector<Onnx::MemoryLocation> locations(targets.size(), Onnx::MemoryLocation::DEFAULT);
+    if (scoresOnDevice_) {
+        locations.front() = Onnx::MemoryLocation::DEVICE;
+    }
+
     std::vector<Onnx::Value> outputs;
     onnxRunTime_.start();
-    onnxModel_->session.run(std::move(inputs), targets, outputs);
+    onnxModel_->session.run(std::move(inputs), targets, outputs, locations);
     onnxRunTime_.stop();
+
+    if (scoresOnDevice_) {
+        scoresCopyTime_.start();
+        outputs.front() = outputs.front().toHost();
+        scoresCopyTime_.stop();
+    }
 
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         auto scores = std::make_shared<std::vector<Score>>();
@@ -414,6 +426,7 @@ void StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedO
 void StateManagedOnnxLabelScorer::logTimingStatistics(Core::XmlWriter& os) const {
     os << Core::XmlOpen("onnx-run-time") << onnxRunTime_.elapsedMilliseconds() << Core::XmlClose("onnx-run-time");
     os << Core::XmlOpen("state-management-time") << stateManagementTime_.elapsedMilliseconds() << Core::XmlClose("state-management-time");
+    os << Core::XmlOpen("scores-copy-time") << scoresCopyTime_.elapsedMilliseconds() << Core::XmlClose("scores-copy-time");
 }
 
 }  // namespace Nn

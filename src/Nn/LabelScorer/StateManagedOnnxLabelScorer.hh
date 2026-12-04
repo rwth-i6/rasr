@@ -113,14 +113,17 @@ private:
     std::string encoderStatesName_;
     std::string encoderStatesSizeName_;
 
+    bool scoresOnDevice_;  // Keep the scores on the device in the run, so their copy to the host can be timed separately
+
     Onnx::Value encoderStatesValue_;
     Onnx::Value encoderStatesSizeValue_;
 
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq>       stateCache_;
 
-    Core::StopWatch onnxRunTime_;        // Time spent in the ONNX session run that computes scores (and updated states)
+    Core::StopWatch onnxRunTime_;          // Time spent in the ONNX session run that computes scores (and updated states)
     Core::StopWatch stateManagementTime_;  // Time spent merging/splitting recurrent states around the session run
+    Core::StopWatch scoresCopyTime_;       // Time spent copying the scores from the device to the host
 };
 
 }  // namespace Nn

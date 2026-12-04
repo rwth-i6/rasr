@@ -73,13 +73,20 @@ OnnxRecurrentLanguageModel::OnnxRecurrentLanguageModel(Core::Configuration const
           ioSpec_(getIOSpec(-2)),
           mapping_(select("io-map"), ioSpec_),
           validator_(select("validator")),
-          softmax_adapter_(createOnnxSoftmaxAdapter(select("softmax-adapter"))) {
+          softmax_adapter_(createOnnxSoftmaxAdapter(select("softmax-adapter"))),
+          nn_output_on_device_(Onnx::Session::paramExecutionProviderType(select("session")) == Onnx::ExecutionProviderType::cuda),
+          nn_output_copy_time_(),
+          statistics_(c, "statistics") {
     state_variables_ = session_.getStateVariablesMetadata();
 
     setEmptyHistory();
 
     softmax_adapter_->init(session_, mapping_);
     validator_.validate(ioSpec_, mapping_, session_);
+}
+
+OnnxRecurrentLanguageModel::~OnnxRecurrentLanguageModel() {
+    statistics_ << Core::XmlOpen("nn-output-copy-time") + Core::XmlAttribute("unit", "milliseconds") << nn_output_copy_time_.elapsedMilliseconds() << Core::XmlClose("nn-output-copy-time");
 }
 
 void OnnxRecurrentLanguageModel::setState(std::vector<std::pair<std::string, Onnx::Value>> const& inputs,
@@ -104,7 +111,17 @@ void OnnxRecurrentLanguageModel::extendTargets(std::vector<std::string>& targets
 void OnnxRecurrentLanguageModel::getOutputs(std::vector<std::pair<std::string, Onnx::Value>>& inputs,
                                             std::vector<Onnx::Value>&                         outputs,
                                             std::vector<std::string> const&                   targets) const {
-    session_.run(std::move(inputs), targets, outputs);
+    std::vector<Onnx::MemoryLocation> locations(targets.size(), Onnx::MemoryLocation::DEFAULT);
+    if (nn_output_on_device_) {
+        locations.front() = Onnx::MemoryLocation::DEVICE;
+    }
+    session_.run(std::move(inputs), targets, outputs, locations);
+
+    if (nn_output_on_device_) {
+        nn_output_copy_time_.start();
+        outputs.front() = outputs.front().toHost();
+        nn_output_copy_time_.stop();
+    }
 }
 
 std::vector<Onnx::Value> OnnxRecurrentLanguageModel::fetchStates(std::vector<Onnx::Value>& outputs) const {

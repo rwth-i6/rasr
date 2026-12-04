@@ -516,6 +516,8 @@ Core::Status TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* se
         labelScorer->reset();
     }
 
+    commonPrefixCache_.reset();
+
     // Reset beam to a single empty hypothesis
     beam_.clear();
     beam_.push_back(LabelHypothesis());
@@ -610,7 +612,7 @@ Core::Status TreeTimesyncBeamSearch::putFeatures(Nn::DataView const& features, s
 }
 
 Core::Ref<const Traceback> TreeTimesyncBeamSearch::getCurrentBestTraceback() const {
-    return getBestHypothesis().trace->performTraceback();
+    return commonPrefixCache_.traceback(getBestHypothesis().trace);
 }
 
 Core::Ref<const LatticeAdaptor> TreeTimesyncBeamSearch::getCurrentBestWordLattice() const {
@@ -640,12 +642,12 @@ Core::Ref<const LatticeTrace> TreeTimesyncBeamSearch::getCommonPrefix() const {
     }
 
     // The head trace of a hypothesis is its last word end, which is never replaced
-    RootTraceSearcher searcher(traces, true);
-    if (not searcher.rootTrace()) {
+    auto prefix = commonPrefixCache_.commonPrefix(traces, true);
+    if (not prefix) {
         warning("Common prefix of all traces is a sentinel value");
     }
 
-    return Core::Ref<const LatticeTrace>(searcher.rootTrace());
+    return prefix;
 }
 
 Core::Status TreeTimesyncBeamSearch::decodeStep(bool& stepMade) {

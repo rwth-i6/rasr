@@ -507,6 +507,8 @@ Core::Status TreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment const* s
         labelScorer->reset();
     }
 
+    commonPrefixCache_.reset();
+
     // Reset beam to a single empty hypothesis
     beam_.clear();
     beam_.push_back(LabelHypothesis());
@@ -591,7 +593,7 @@ Core::Status TreeLabelsyncBeamSearch::putFeatures(Nn::DataView const& features, 
 }
 
 Core::Ref<const Traceback> TreeLabelsyncBeamSearch::getCurrentBestTraceback() const {
-    return getOutputHypothesis(beam_).trace->performTraceback();
+    return commonPrefixCache_.traceback(getOutputHypothesis(beam_).trace);
 }
 
 Core::Ref<const LatticeAdaptor> TreeLabelsyncBeamSearch::getCurrentBestWordLattice() const {
@@ -620,12 +622,12 @@ Core::Ref<const LatticeTrace> TreeLabelsyncBeamSearch::getCommonPrefix() const {
         traces[hypIndex] = beam_[hypIndex].trace;
     }
 
-    RootTraceSearcher searcher(traces);
-    if (not searcher.rootTrace()) {
+    auto prefix = commonPrefixCache_.commonPrefix(traces);
+    if (not prefix) {
         warning("Common prefix of all traces is a sentinel value");
     }
 
-    return Core::Ref<const LatticeTrace>(searcher.rootTrace());
+    return prefix;
 }
 
 Core::Status TreeLabelsyncBeamSearch::decodeStep(bool& stepMade) {

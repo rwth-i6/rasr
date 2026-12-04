@@ -20,7 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <Core/Status.hh>
+#include <Core/Expected.hh>
 #include <Core/Types.hh>
 
 namespace Bliss {
@@ -36,8 +36,8 @@ public:
     typedef u32         Id;
     static constexpr Id invalidId = Core::Type<Id>::max;
 
-    // `NotFound` if the file cannot be opened, `InvalidFileFormat` if it is malformed. `vocabulary` is only changed on success.
-    static Core::Status load(std::string const& filename, ReturnnVocabulary& vocabulary);
+    // `NotFound` if the file cannot be opened, `InvalidFileFormat` if it is malformed
+    static Core::Expected<ReturnnVocabulary> load(std::string const& filename);
 
     // Number of ids
     u32 size() const;

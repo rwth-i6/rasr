@@ -70,7 +70,7 @@ public:
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
-    Core::Status                    decodeStep(bool& stepMade) override;
+    Core::Expected<bool>            decodeStep() override;
 
 protected:
     /*
@@ -228,9 +228,9 @@ private:
     /*
      * Run the multi-scorer loop: create extensions from the first scorer, update scores with
      * subsequent scorers, apply intermediate pruning after each scorer.
-     * Populates `extensions_`. `hasExtensions` is false if no extensions survive (decode step should abort).
+     * Populates `extensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    Core::Status scoreAndPruneExtensions(bool& hasExtensions);
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and

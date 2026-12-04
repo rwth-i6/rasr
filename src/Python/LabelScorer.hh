@@ -30,6 +30,8 @@ namespace Python {
  * It mainly specifies the signatures of abstract methods that need to be implemented in python
  * and performs conversion between "C++ types" such as `DataView` and `ScoringContext`
  * and "Python types" such as `py::array` and `py::object`.
+ * Exceptions raised by the python methods, except `reset` and `allowed_transition_types`, are turned into an error
+ * with code `Unknown`.
  *
  * See https://pybind11.readthedocs.io/en/stable/advanced/classes.html for official documentation
  * on the "trampoline" pattern.
@@ -45,8 +47,8 @@ public:
     virtual Core::Status signalNoMoreFeatures() override;
 
     // Must be overridden in python by name "get_initial_scoring_context"
-    virtual Core::Status                        getInitialScoringContext(Nn::ScoringContextRef& initialScoringContext) override;
-    virtual std::pair<Core::Status, py::object> getInitialPythonScoringContext();
+    virtual Core::Expected<Nn::ScoringContextRef> getInitialScoringContext() override;
+    virtual Core::Expected<py::object>            getInitialPythonScoringContext();
 
     // Calls batched version with `nTimesteps = 1`
     virtual Core::Status addInput(Nn::DataView const& input) override;
@@ -64,12 +66,12 @@ public:
     // the following methods are protected in the base class
 
     // Must be overridden in python by name "extended_scoring_context"
-    virtual Core::Status                        extendedScoringContext(Nn::ScoringContextRef scoringContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType, Nn::ScoringContextRef& extendedContext) override;
-    virtual std::pair<Core::Status, py::object> extendedPythonScoringContext(py::object const& pythonContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType);
+    virtual Core::Expected<Nn::ScoringContextRef> extendedScoringContext(Nn::ScoringContextRef scoringContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType) override;
+    virtual Core::Expected<py::object>            extendedPythonScoringContext(py::object const& pythonContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType);
 
     // Must be overridden in python by name "compute_scores_with_times"
     using PythonScoresWithTimes = std::vector<std::optional<std::pair<std::vector<Nn::Score>, Nn::TimeframeIndex>>>;
-    virtual std::pair<Core::Status, PythonScoresWithTimes> getPythonScoresWithTimes(std::vector<py::object> const& pythonContexts);
+    virtual Core::Expected<PythonScoresWithTimes> getPythonScoresWithTimes(std::vector<py::object> const& pythonContexts);
 
 protected:
     py::object pyInstance_;  // Hold the Python wrapper
@@ -78,10 +80,10 @@ protected:
     virtual void resetInternal() override;
 
     // Calls batched version
-    virtual Core::Status computeScoreAccessor(Nn::ScoringContextRef scoringContext, std::optional<Nn::ScoreAccessorRef>& scoreAccessor) override;
+    virtual Core::Expected<std::optional<Nn::ScoreAccessorRef>> computeScoreAccessor(Nn::ScoringContextRef scoringContext) override;
 
     // Forwards to `getPythonScoresWithTimes`
-    virtual Core::Status computeScoreAccessors(std::vector<Nn::ScoringContextRef> const& scoringContexts, std::vector<std::optional<Nn::ScoreAccessorRef>>& scoreAccessors) override;
+    virtual Core::Expected<std::vector<std::optional<Nn::ScoreAccessorRef>>> computeScoreAccessors(std::vector<Nn::ScoringContextRef> const& scoringContexts) override;
 };
 
 }  // namespace Python

@@ -17,7 +17,6 @@
 
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 
 #include <pybind11/stl.h>
@@ -25,16 +24,12 @@
 #include <Python/Tokenizer.hh>
 #include <Tokenizer/Module.hh>
 
+#include "Errors.hh"
+
 namespace {
 
 using Tokenizer::AbstractTokenizer;
 using TokenId = AbstractTokenizer::TokenId;
-
-void throwOnError(Core::Status const& status) {
-    if (not status.ok()) {
-        throw std::runtime_error(status.message());
-    }
-}
 
 }  // namespace
 
@@ -49,15 +44,14 @@ void registerPythonTokenizer(std::string const& name, py::object const& pyTokeni
     });
     Tokenizer::Module::instance().tokenizerFactory().registerTokenizer(
             name.c_str(),
-            [callable](Core::Configuration const& config, Tokenizer::TokenizerRef& tokenizer) {
+            [callable](Core::Configuration const& config) -> Core::Expected<Tokenizer::TokenizerRef> {
                 py::gil_scoped_acquire gil;
                 try {
                     // Call constructor of `pyTokenizerClass`. The returned pointer keeps the python object alive.
-                    tokenizer = (*callable)(config).cast<Tokenizer::TokenizerRef>();
-                    return Core::Status();
+                    return (*callable)(config).cast<Tokenizer::TokenizerRef>();
                 }
                 catch (std::exception const& exception) {  // Python exceptions and pybind11 cast errors
-                    return Core::Status(Core::StatusCode::Unknown, std::string("Failed to create python tokenizer: ") + exception.what());
+                    return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Failed to create python tokenizer: ") + exception.what()));
                 }
             });
 }
@@ -78,9 +72,7 @@ void bindTokenizer(py::module_& module) {
     module.def(
             "create_tokenizer",
             [](Core::Configuration const& config) {
-                Tokenizer::TokenizerRef tokenizer;
-                throwOnError(Tokenizer::Module::instance().tokenizerFactory().createTokenizer(Core::Configuration(config, "tokenizer"), tokenizer));
-                return tokenizer;
+                return valueOrThrow(Tokenizer::Module::instance().tokenizerFactory().createTokenizer(Core::Configuration(config, "tokenizer")));
             },
             py::arg("config"),
             "Create the tokenizer configured via `*.tokenizer.*`, e.g. `*.tokenizer.type`. Works for native as well as registered python tokenizer types.");
@@ -127,9 +119,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "encode",
             [](AbstractTokenizer const& self, std::string const& text) {
-                std::vector<TokenId> ids;
-                throwOnError(self.encode(text, ids));
-                return ids;
+                return valueOrThrow(self.encode(text));
             },
             py::arg("text"),
             "Convert text into a list of token ids.");
@@ -137,9 +127,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "decode",
             [](AbstractTokenizer const& self, std::vector<TokenId> const& ids) {
-                std::string text;
-                throwOnError(self.decode(ids, text));
-                return text;
+                return valueOrThrow(self.decode(ids));
             },
             py::arg("ids"),
             "Convert a list of token ids back to text.");
@@ -147,22 +135,18 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "vocabulary_size",
             [](AbstractTokenizer const& self) {
-                u32 size;
-                throwOnError(self.vocabularySize(size));
-                return size;
+                return valueOrThrow(self.vocabularySize());
             },
             "Return the number of token ids.");
 
     pyTokenizer.def(
             "token_str_to_id",
             [](AbstractTokenizer const& self, std::string const& token) -> std::optional<TokenId> {
-                TokenId      id;
-                Core::Status status = self.tokenStrToId(token, id);
-                if (status.code() == Core::StatusCode::NotFound) {
+                Core::Expected<TokenId> id = self.tokenStrToId(token);
+                if (not id and id.error().code() == Core::StatusCode::NotFound) {
                     return std::nullopt;
                 }
-                throwOnError(status);
-                return id;
+                return valueOrThrow(std::move(id));
             },
             py::arg("token"),
             "Return the id of a token string or `None` if it is not part of the vocabulary.");
@@ -170,9 +154,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "token_id_to_str",
             [](AbstractTokenizer const& self, TokenId id) {
-                std::string token;
-                throwOnError(self.tokenIdToStr(id, token));
-                return token;
+                return valueOrThrow(self.tokenIdToStr(id));
             },
             py::arg("id"),
             "Return the token string of an id.");
@@ -180,9 +162,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "word_boundary_marks",
             [](AbstractTokenizer const& self, TokenId id) {
-                WordBoundaryMarks marks;
-                throwOnError(self.wordBoundaryMarks(id, marks));
-                return marks;
+                return valueOrThrow(self.wordBoundaryMarks(id));
             },
             py::arg("id"),
             "Return the word boundaries that a token marks before and after itself. A word boundary lies between two consecutive\n"
@@ -194,9 +174,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "tokenize",
             [](AbstractTokenizer const& self, std::string const& text) {
-                std::vector<std::string> tokens;
-                throwOnError(self.tokenize(text, tokens));
-                return tokens;
+                return valueOrThrow(self.tokenize(text));
             },
             py::arg("text"),
             "Split text into a list of token strings.");
@@ -204,9 +182,7 @@ void bindTokenizer(py::module_& module) {
     pyTokenizer.def(
             "detokenize",
             [](AbstractTokenizer const& self, std::vector<std::string> const& tokens) {
-                std::string text;
-                throwOnError(self.detokenize(tokens, text));
-                return text;
+                return valueOrThrow(self.detokenize(tokens));
             },
             py::arg("tokens"),
             "Convert a list of token strings back to text.");

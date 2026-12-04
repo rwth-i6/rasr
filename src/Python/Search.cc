@@ -42,10 +42,6 @@ Speech::ModelCombination& SearchAlgorithm::modelCombination() {
     return modelCombination_;
 }
 
-Core::Status SearchAlgorithm::status() const {
-    return status_;
-}
-
 Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
     if (segmentOpen_) {
         warning() << "enter_segment was called while segment " << segmentIndex_ << " is still open; closing it implicitly";
@@ -130,39 +126,18 @@ Core::Status SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
     return status_;
 }
 
-Traceback SearchAlgorithm::getCurrentBestTraceback() {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<Traceback> SearchAlgorithm::getCurrentBestTraceback() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback());
 }
 
-Traceback SearchAlgorithm::getCommonPrefix() {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix()->performTraceback());
 }
 
-std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
+    TRY(decode());
 
     auto lattice = searchAlgorithm_->getCurrentBestWordLattice();
 
@@ -228,20 +203,31 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
     return result;
 }
 
-Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
+Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
-        return {};
+        return std::unexpected(status_);
     }
     return getCurrentBestTraceback();
 }
 
-std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
-        return {};
+        return std::unexpected(status_);
     }
     return getCurrentNBestList(nBestSize);
+}
+
+Core::Status SearchAlgorithm::decode() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    Core::Expected<unsigned> numSteps = searchAlgorithm_->decodeManySteps();
+    if (not numSteps) {
+        status_ = numSteps.error();
+    }
+    return status_;
 }
 
 Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {

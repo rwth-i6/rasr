@@ -167,10 +167,18 @@ StateManagedOnnxLabelScorer::StateManagedOnnxLabelScorer(Core::Configuration con
 }
 
 Core::Status StateManagedOnnxLabelScorer::addInput(DataView const& input) {
-    auto status             = Precursor::addInput(input);
+    // Without encoder states the inputs are never read
+    Core::Status status;
+    if (usesEncoderStates()) {
+        status = Precursor::addInput(input);
+    }
     encoderStatesValue_     = Onnx::Value();
     encoderStatesSizeValue_ = Onnx::Value();
     return status;
+}
+
+bool StateManagedOnnxLabelScorer::usesEncoderStates() const {
+    return encoderStatesName_ != "" or encoderStatesSizeName_ != "";
 }
 
 Core::Status StateManagedOnnxLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
@@ -262,7 +270,7 @@ Core::Status StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<Scor
         return Core::Status();
     }
 
-    if ((encoderStatesName_ != "" or encoderStatesSizeName_ != "") and (expectMoreFeatures_ or bufferSize() == 0)) {
+    if (usesEncoderStates() and (expectMoreFeatures_ or bufferSize() == 0)) {
         countUncomputedAccessors(scoringContexts.size());
         return Core::Status();
     }
@@ -355,7 +363,7 @@ Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<State
     }
 
     // Can't score before any encoder features are buffered; defer (mirrors the guard in computeScoreAccessors()).
-    if ((not encoderStatesName_.empty() or not encoderStatesSizeName_.empty()) and bufferSize() == 0ul) {
+    if (usesEncoderStates() and bufferSize() == 0ul) {
         return Core::Status();
     }
 

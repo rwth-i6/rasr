@@ -200,8 +200,8 @@ std::string FsaArchiveWriter::filename(const std::string& id, const std::string&
 }
 
 bool writeWordBoundariesBinary(
-        Core::Ref<const WordBoundaries> wordBoundaries,
-        Core::BinaryOutputStream&       bo) {
+        std::shared_ptr<const WordBoundaries> wordBoundaries,
+        Core::BinaryOutputStream&             bo) {
     return wordBoundaries->writeBinary(bo);
 }
 
@@ -353,22 +353,22 @@ std::string FsaArchiveReader::filename(const std::string& id, const std::string&
         return id + "-" + name + suffix();
 }
 
-bool readWordBoundariesBinary(Core::Ref<WordBoundaries> wordBoundaries,
-                              Core::BinaryInputStream&  bi) {
+bool readWordBoundariesBinary(std::shared_ptr<WordBoundaries> wordBoundaries,
+                              Core::BinaryInputStream&        bi) {
     verify(wordBoundaries);
     return wordBoundaries->readBinary(bi);
 }
 
 ConstWordLatticeRef FsaArchiveReader::get(
         const std::string& id, const std::vector<std::string>& names) {
-    Core::Ref<WordLattice>    wordLattice;
-    Core::Ref<WordBoundaries> wordBoundaries;
-    std::string               wordBoundariesName(id + wordBoundarySuffix);
+    std::shared_ptr<WordLattice>    wordLattice;
+    std::shared_ptr<WordBoundaries> wordBoundaries;
+    std::string                     wordBoundariesName(id + wordBoundarySuffix);
     if (fsaArchiveReader_->archive()->hasFile(wordBoundariesName)) {
         Core::ArchiveReader i(*fsaArchiveReader_->archive(), wordBoundariesName);
         if (i) {
             Core::BinaryInputStream bi(i);
-            wordBoundaries = Core::ref(new WordBoundaries);
+            wordBoundaries = std::make_shared<WordBoundaries>();
             if (!readWordBoundariesBinary(wordBoundaries, bi)) {
                 error("Failed to read word boundaries \"%s\"", id.c_str());
                 wordBoundaries.reset();
@@ -382,7 +382,7 @@ ConstWordLatticeRef FsaArchiveReader::get(
         error("Could not find word boundaries \"%s\"", id.c_str());
     }
 
-    wordLattice = Core::ref(new WordLattice);
+    wordLattice = std::make_shared<WordLattice>();
     wordLattice->setWordBoundaries(wordBoundaries);
     for (size_t i = 0; i < names.size(); ++i) {
         wordLattice->setFsa(fsaArchiveReader_->get(filename(id, names[i])), names[i]);

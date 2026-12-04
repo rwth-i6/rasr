@@ -15,10 +15,11 @@
 #ifndef _MC_COMPONENT_HH
 #define _MC_COMPONENT_HH
 
+#include <memory>
+
 #include <Core/Component.hh>
 #include <Core/Dependency.hh>
 #include <Core/Hash.hh>
-#include <Core/ReferenceCounting.hh>
 #include "Types.hh"
 
 namespace Mc {
@@ -26,14 +27,14 @@ namespace Mc {
 /** Object passed to each Component during configuration update */
 class ScaleUpdate {
 private:
-    class ScaleMap : public Core::StringHashMap<Scale>, public Core::ReferenceCounted {};
+    class ScaleMap : public Core::StringHashMap<Scale> {};
 
 public:
     static const Core::ParameterString paramMapFilename;
 
 private:
     /** contains name of objects and the corresponding scale */
-    Core::Ref<const ScaleMap> map_;
+    std::shared_ptr<const ScaleMap> map_;
     /** scale of the parent object
      *  Updated at each scaled node
      */
@@ -47,7 +48,7 @@ public:
      *  @return is false if no file has been loaded.
      */
     bool setMap(const Core::Configuration& c);
-    void setMap(Core::Ref<const ScaleMap> map) {
+    void setMap(std::shared_ptr<const ScaleMap> map) {
         map_ = map;
     }
     bool findScale(const std::string name, Scale& scale) const;

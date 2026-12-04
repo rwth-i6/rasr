@@ -1,6 +1,7 @@
 add_executable(
     unit-test
     Bliss_Orthography.cc
+    Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
     Core_StringUtilities.cc
     Core_Thread.cc
@@ -21,6 +22,7 @@ add_executable(
     Test_File.cc
     Test_Lexicon.cc
     Tokenizer_BpeTokenizer.cc
+    Tokenizer_TokenizerFactory.cc
     UnitTester.cc
 )
 add_install_executable(unit-test)

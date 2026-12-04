@@ -17,8 +17,8 @@
 using namespace Math;
 
 PiecewiseLinearFunction::PiecewiseLinearFunction()
-        : a_(new PiecewiseConstantFunction),
-          b_(new PiecewiseConstantFunction) {}
+        : a_(std::make_shared<PiecewiseConstantFunction>()),
+          b_(std::make_shared<PiecewiseConstantFunction>()) {}
 
 void PiecewiseLinearFunction::add(Argument limit, Argument a) {
     if (empty())

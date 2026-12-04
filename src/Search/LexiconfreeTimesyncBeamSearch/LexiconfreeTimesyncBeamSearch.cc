@@ -640,9 +640,7 @@ void LexiconfreeTimesyncBeamSearch::scorePruning(std::vector<Element>& hypothese
             std::remove_if(
                     hypotheses.begin(),
                     hypotheses.end(),
-                    [](auto const& hyp) {
-                        return Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max;
-                    }),
+                    [](auto const& hyp) { return isInfinite(hyp.score); }),
             hypotheses.end());
 
     if (hypotheses.empty()) {

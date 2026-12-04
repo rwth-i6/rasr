@@ -4,9 +4,174 @@ Tests for the label scorer bindings of librasr. Requires librasr to be importabl
 Run with: python3 src/Test/LibRASR_LabelScorer.py
 """
 
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+
+import librasr
+
+BLANK_VOCAB = ["<blank>", "A", "B"]
+SENTENCE_END_VOCAB = ["A", "B", "</s>"]
+FAILING_METHODS = [
+    "add_inputs",
+    "get_initial_scoring_context",
+    "extended_scoring_context",
+    "compute_scores_with_times",
+    "signal_no_more_features",
+]
+
+
+def frame_scores(vocab: list[str], labels: list[str]) -> list[list[float]]:
+    """Features whose row t holds the scores of all labels in frame t, preferring `labels[t]`."""
+    return [[0.0 if token == label else 10.0 for token in vocab] for label in labels]
+
+
+class FrameScorer(librasr.LabelScorer):
+    """The scoring context is the frame index and the features of a frame are the scores of all labels."""
+
+    def __init__(self, config: librasr._BaseConfig) -> None:
+        super().__init__(config)
+        self.frames: list[list[float]] = []
+
+    def reset(self) -> None:
+        self.frames = []
+
+    def signal_no_more_features(self) -> None:
+        pass
+
+    def get_initial_scoring_context(self) -> object:
+        return 0
+
+    def allowed_transition_types(self) -> list[librasr.TransitionType]:
+        return list(librasr.TransitionType.__members__.values())
+
+    def extended_scoring_context(self, context: object, next_token: int, transition_type: librasr.TransitionType) -> object:
+        return context + 1
+
+    def add_inputs(self, inputs) -> None:
+        self.frames.extend(row.tolist() for row in inputs)
+
+    def compute_scores_with_times(self, contexts: list) -> list:
+        return [(self.frames[t], t) if t < len(self.frames) else None for t in contexts]
+
+
+class RnntScorer(FrameScorer):
+    """The scoring context is the frame index and the number of labels emitted in it. Blank (index 0) moves to the next
+    frame, after one label only blank is cheap."""
+
+    def get_initial_scoring_context(self) -> object:
+        return (0, 0)
+
+    def extended_scoring_context(self, context: object, next_token: int, transition_type: librasr.TransitionType) -> object:
+        frame, num_labels = context
+        return (frame + 1, 0) if next_token == 0 else (frame, num_labels + 1)
+
+    def compute_scores_with_times(self, contexts: list) -> list:
+        result = []
+        for frame, num_labels in contexts:
+            if frame >= len(self.frames):
+                result.append(None)
+            elif num_labels == 0:
+                result.append((self.frames[frame], frame))
+            else:
+                result.append(([0.0] + [10.0] * (len(self.frames[frame]) - 1), frame))
+        return result
+
+
+class FailingScorer(FrameScorer):
+    """Raises in the method named by `failing_method` while it is set."""
+
+    failing_method: str | None = None
+
+    def check(self, name: str) -> None:
+        if name == FailingScorer.failing_method:
+            raise RuntimeError(f"boom in {name}")
+
+    def signal_no_more_features(self) -> None:
+        self.check("signal_no_more_features")
+
+    def get_initial_scoring_context(self) -> object:
+        self.check("get_initial_scoring_context")
+        return super().get_initial_scoring_context()
+
+    def extended_scoring_context(self, context: object, next_token: int, transition_type: librasr.TransitionType) -> object:
+        self.check("extended_scoring_context")
+        return super().extended_scoring_context(context, next_token, transition_type)
+
+    def add_inputs(self, inputs) -> None:
+        self.check("add_inputs")
+        super().add_inputs(inputs)
+
+    def compute_scores_with_times(self, contexts: list) -> list:
+        self.check("compute_scores_with_times")
+        return super().compute_scores_with_times(contexts)
+
+
+def create_search(vocab: list[str], scorer_cls: type, search_type: str, directory: str, **params: str) -> librasr.SearchAlgorithm:
+    vocab_file = Path(directory) / "vocab.txt"
+    vocab_file.write_text("".join(f"{token}\n" for token in vocab))
+    librasr.register_label_scorer_type("python-test-scorer", scorer_cls)
+    config = librasr.Configuration()
+    config.set("*.log.channel", "nil")
+    config.set("*.lexicon.file", f"vocab-text:{vocab_file}")
+    config.set("*.search-algorithm.type", search_type)
+    config.set("*.label-scorer.type", "python-test-scorer")
+    config.set("*.max-beam-size", "4")
+    for key, value in params.items():
+        config.set(f"*.{key}", value)
+    return librasr.SearchAlgorithm(config)
+
+
+def lemmas(traceback: list) -> list[str]:
+    return [item.lemma for item in traceback]
+
+
+def error_of(call) -> str | None:
+    try:
+        call()
+    except RuntimeError as error:
+        return str(error)
+    return None
+
+
+# Scenarios run in a subprocess each, since there can only be one `SearchAlgorithm` per process. They return a JSON
+# serializable result, which is printed on a line of its own since RASR writes to stdout as well.
+RESULT_PREFIX = "result: "
+
+
+def recognize_timesync(directory: str) -> object:
+    search = create_search(BLANK_VOCAB, FrameScorer, "lexiconfree-timesync-beam-search", directory, **{"blank-label-index": "0", "collapse-repeated-labels": "true"})
+    return lemmas(search.recognize_segment(frame_scores(BLANK_VOCAB, ["A", "<blank>", "B", "B"])))
+
+
+def recognize_labelsync(directory: str) -> object:
+    search = create_search(SENTENCE_END_VOCAB, FrameScorer, "lexiconfree-labelsync-beam-search", directory, **{"sentence-end-label-index": "2", "max-labels-per-timestep": "2"})
+    return lemmas(search.recognize_segment(frame_scores(SENTENCE_END_VOCAB, ["A", "B", "</s>"])))
+
+
+def recognize_rnnt(directory: str) -> object:
+    search = create_search(BLANK_VOCAB, RnntScorer, "lexiconfree-rnnt-timesync-beam-search", directory, **{"blank-label-index": "0"})
+    return lemmas(search.recognize_segment(frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])))
+
+
+def fail(directory: str, method: str) -> object:
+    FailingScorer.failing_method = method
+    search = create_search(BLANK_VOCAB, FailingScorer, "lexiconfree-timesync-beam-search", directory, **{"blank-label-index": "0"})
+    features = frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])
+    error = error_of(lambda: search.recognize_segment(features))
+    FailingScorer.failing_method = None
+    error_after_failure = error_of(search.get_current_best_traceback)
+    return {"error": error, "error_after_failure": error_after_failure, "next_segment": lemmas(search.recognize_segment(features))}
+
+
+def run_scenario(name: str, *args: str) -> object:
+    process = subprocess.run([sys.executable, __file__, name, *args], capture_output=True, text=True, timeout=60)
+    if process.returncode != 0:
+        raise AssertionError(f"Scenario {name} failed:\n{process.stderr}")
+    return json.loads(next(line for line in process.stdout.splitlines() if line.startswith(RESULT_PREFIX))[len(RESULT_PREFIX) :])
 
 
 class RegisterLabelScorerTest(unittest.TestCase):
@@ -17,5 +182,29 @@ class RegisterLabelScorerTest(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr.decode())
 
 
+class PythonLabelScorerSearchTest(unittest.TestCase):
+    def test_timesync(self) -> None:
+        self.assertEqual(run_scenario("recognize_timesync"), ["A", "<blank>", "B"])
+
+    def test_labelsync(self) -> None:
+        self.assertEqual(run_scenario("recognize_labelsync"), ["A", "B", "</s>"])
+
+    def test_rnnt(self) -> None:
+        self.assertEqual(run_scenario("recognize_rnnt"), ["A", "<blank>", "B", "<blank>"])
+
+    # An exception in the label scorer fails the segment, which can't be continued, but the next segment works
+    def test_exception_in_label_scorer(self) -> None:
+        for method in FAILING_METHODS:
+            with self.subTest(method=method):
+                result = run_scenario("fail", method)
+                self.assertIn(f"boom in {method}", result["error"])
+                self.assertEqual(result["error_after_failure"], result["error"])
+                self.assertEqual(result["next_segment"], ["A", "<blank>", "B"])
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1:
+        with tempfile.TemporaryDirectory() as directory:
+            print(RESULT_PREFIX + json.dumps(globals()[sys.argv[1]](directory, *sys.argv[2:])))
+    else:
+        unittest.main()

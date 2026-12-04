@@ -17,7 +17,6 @@
 
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 
 #include <pybind11/stl.h>
@@ -25,18 +24,12 @@
 #include <Python/Tokenizer.hh>
 #include <Tokenizer/Module.hh>
 
+#include "Errors.hh"
+
 namespace {
 
 using Tokenizer::AbstractTokenizer;
 using TokenId = AbstractTokenizer::TokenId;
-
-template<typename T>
-T valueOrThrow(Core::Expected<T> result) {
-    if (not result) {
-        throw std::runtime_error(result.error().message());
-    }
-    return std::move(*result);
-}
 
 }  // namespace
 

@@ -15,6 +15,9 @@
 
 #include "LabelScorer.hh"
 
+#include <string>
+#include <type_traits>
+
 #include <pybind11/gil.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -29,49 +32,28 @@ namespace Python {
 namespace {
 
 /*
- * Helpers to call the Python overrides that return a `librasr.Status`, alone or as the first element of a
- * `(Status, value)` tuple. Unlike `PYBIND11_OVERRIDE_PURE_NAME`, they check the type of the returned object and raise a
- * `TypeError` that names the override. Otherwise a wrong return value, e.g. `None` from an override written before
- * these methods returned a Status, surfaces as a misleading "incompatible function arguments" error of whichever
- * `librasr` function the search was called from. The caller must hold the GIL.
+ * Calls the python method `name` and returns its result as T, `Unimplemented` if the method is not overridden.
+ * Python exceptions and pybind11 cast errors are turned into an error with code `Unknown`.
  */
-
-py::function getPythonOverride(Nn::LabelScorer const* self, char const* name) {
-    py::function override = py::get_override(self, name);
-    if (not override) {
-        py::pybind11_fail(std::string("Tried to call pure virtual function \"LabelScorer.") + name + "\"");
+template<typename T, typename... Args>
+Core::Expected<T> callOverride(Nn::LabelScorer const* self, char const* name, Args const&... args) {
+    py::gil_scoped_acquire gil;
+    py::function           method = py::get_override(self, name);
+    if (not method) {
+        return std::unexpected(Core::Status(Core::StatusCode::Unimplemented, std::string("Python label scorer does not implement `") + name + "`"));
     }
-    return override;
-}
-
-[[noreturn]] void throwReturnTypeError(py::function const& override, char const* expected, py::handle result) {
-    throw py::type_error(py::str(override.attr("__qualname__")).cast<std::string>() + "() must return " + expected +
-                         ", but returned " + py::str(py::type::handle_of(result).attr("__name__")).cast<std::string>() +
-                         ". Python label scorers report errors by returning a librasr.Status, see \"Writing a custom label "
-                         "scorer in Python\" in the SearchV2 documentation.");
-}
-
-template<typename... Args>
-Core::Status callStatusOverride(Nn::LabelScorer const* self, char const* name, Args const&... args) {
-    auto       override = getPythonOverride(self, name);
-    py::object result   = override(args...);
-    if (not py::isinstance<Core::Status>(result)) {
-        throwReturnTypeError(override, "a librasr.Status", result);
-    }
-    return result.cast<Core::Status>();
-}
-
-template<typename... Args>
-std::pair<Core::Status, py::object> callStatusAndValueOverride(Nn::LabelScorer const* self, char const* name, Args const&... args) {
-    auto       override = getPythonOverride(self, name);
-    py::object result   = override(args...);
-    if (py::isinstance<py::tuple>(result)) {
-        auto tuple = result.cast<py::tuple>();
-        if (tuple.size() == 2 and py::isinstance<Core::Status>(tuple[0])) {
-            return {tuple[0].cast<Core::Status>(), tuple[1]};
+    try {
+        if constexpr (std::is_void_v<T>) {
+            method(args...);
+            return {};
+        }
+        else {
+            return method(args...).template cast<T>();
         }
     }
-    throwReturnTypeError(override, "a tuple (librasr.Status, value)", result);
+    catch (std::exception const& exception) {  // Python exceptions and pybind11 cast errors
+        return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Python label scorer error in `") + name + "`: " + exception.what()));
+    }
 }
 
 }  // namespace
@@ -82,23 +64,19 @@ PythonLabelScorer::PythonLabelScorer(Core::Configuration const& config)
 }
 
 Core::Status PythonLabelScorer::signalNoMoreFeatures() {
-    py::gil_scoped_acquire gil;
-    return callStatusOverride(this, "signal_no_more_features");
+    TRY(callOverride<void>(this, "signal_no_more_features"));
+    return {};
 }
 
-Core::Status PythonLabelScorer::getInitialScoringContext(Nn::ScoringContextRef& initialScoringContext) {
+Core::Expected<Nn::ScoringContextRef> PythonLabelScorer::getInitialScoringContext() {
     py::gil_scoped_acquire gil;
-    auto [status, pythonContext] = getInitialPythonScoringContext();
-    if (status.ok()) {
-        // Store `py::object` from virtual python call in a `PythonScoringContext`
-        initialScoringContext = Core::ref(new PythonScoringContext(std::move(pythonContext)));
-    }
-    return status;
+    py::object             pythonContext = TRY(getInitialPythonScoringContext());
+    // Store `py::object` from virtual python call in a `PythonScoringContext`
+    return Core::ref(new PythonScoringContext(std::move(pythonContext)));
 }
 
-std::pair<Core::Status, py::object> PythonLabelScorer::getInitialPythonScoringContext() {
-    py::gil_scoped_acquire gil;
-    return callStatusAndValueOverride(this, "get_initial_scoring_context");
+Core::Expected<py::object> PythonLabelScorer::getInitialPythonScoringContext() {
+    return callOverride<py::object>(this, "get_initial_scoring_context");
 }
 
 Core::Status PythonLabelScorer::addInput(Nn::DataView const& input) {
@@ -121,8 +99,8 @@ Core::Status PythonLabelScorer::addInputs(Nn::DataView const& input, size_t nTim
 }
 
 Core::Status PythonLabelScorer::addPythonInputs(py::array const& inputs) {
-    py::gil_scoped_acquire gil;
-    return callStatusOverride(this, "add_inputs", inputs);
+    TRY(callOverride<void>(this, "add_inputs", inputs));
+    return {};
 }
 
 void PythonLabelScorer::setInstance(py::object const& instance) {
@@ -143,30 +121,20 @@ py::object PythonLabelScorer::getPythonAllowedTransitionTypes() {
             getPythonAllowedTransitionTypes);
 }
 
-Core::Status PythonLabelScorer::extendedScoringContext(Nn::ScoringContextRef scoringContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType, Nn::ScoringContextRef& extendedContext) {
+Core::Expected<Nn::ScoringContextRef> PythonLabelScorer::extendedScoringContext(Nn::ScoringContextRef scoringContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType) {
     auto*                  pythonScoringContext = dynamic_cast<PythonScoringContext const*>(scoringContext.get());
     py::gil_scoped_acquire gil;
-    auto [status, newPythonContext] = extendedPythonScoringContext(pythonScoringContext->object, nextToken, transitionType);
-    if (status.ok()) {
-        // Store `py::object` from virtual python call in a `PythonScoringContext`
-        extendedContext = Core::ref(new PythonScoringContext(std::move(newPythonContext)));
-    }
-    return status;
+    py::object             newPythonContext = TRY(extendedPythonScoringContext(pythonScoringContext->object, nextToken, transitionType));
+    // Store `py::object` from virtual python call in a `PythonScoringContext`
+    return Core::ref(new PythonScoringContext(std::move(newPythonContext)));
 }
 
-std::pair<Core::Status, py::object> PythonLabelScorer::extendedPythonScoringContext(py::object const& pythonContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType) {
-    py::gil_scoped_acquire gil;
-    return callStatusAndValueOverride(this, "extended_scoring_context", pythonContext, nextToken, transitionType);
+Core::Expected<py::object> PythonLabelScorer::extendedPythonScoringContext(py::object const& pythonContext, Nn::LabelIndex nextToken, Nn::TransitionType transitionType) {
+    return callOverride<py::object>(this, "extended_scoring_context", pythonContext, nextToken, transitionType);
 }
 
-std::pair<Core::Status, PythonLabelScorer::PythonScoresWithTimes> PythonLabelScorer::getPythonScoresWithTimes(std::vector<py::object> const& pythonContexts) {
-    py::gil_scoped_acquire gil;
-    auto [status, scoresWithTimes] = callStatusAndValueOverride(this, "compute_scores_with_times", pythonContexts);
-    if (not status.ok()) {
-        // The value accompanying an error status is ignored, so it doesn't have to be a valid score list
-        return {status, {}};
-    }
-    return {status, scoresWithTimes.cast<PythonScoresWithTimes>()};
+Core::Expected<PythonLabelScorer::PythonScoresWithTimes> PythonLabelScorer::getPythonScoresWithTimes(std::vector<py::object> const& pythonContexts) {
+    return callOverride<PythonScoresWithTimes>(this, "compute_scores_with_times", pythonContexts);
 }
 
 void PythonLabelScorer::resetInternal() {
@@ -177,16 +145,12 @@ void PythonLabelScorer::resetInternal() {
             resetInternal);
 }
 
-Core::Status PythonLabelScorer::computeScoreAccessor(Nn::ScoringContextRef scoringContext, std::optional<Nn::ScoreAccessorRef>& scoreAccessor) {
-    std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
-    auto                                             status = computeScoreAccessors({scoringContext}, scoreAccessors);
-    scoreAccessor                                           = scoreAccessors.front();
-    return status;
+Core::Expected<std::optional<Nn::ScoreAccessorRef>> PythonLabelScorer::computeScoreAccessor(Nn::ScoringContextRef scoringContext) {
+    auto scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
-Core::Status PythonLabelScorer::computeScoreAccessors(std::vector<Nn::ScoringContextRef> const& scoringContexts, std::vector<std::optional<Nn::ScoreAccessorRef>>& scoreAccessors) {
-    scoreAccessors.assign(scoringContexts.size(), std::nullopt);
-
+Core::Expected<std::vector<std::optional<Nn::ScoreAccessorRef>>> PythonLabelScorer::computeScoreAccessors(std::vector<Nn::ScoringContextRef> const& scoringContexts) {
     std::vector<py::object> pythonContexts;
 
     pythonContexts.reserve(scoringContexts.size());
@@ -199,10 +163,9 @@ Core::Status PythonLabelScorer::computeScoreAccessors(std::vector<Nn::ScoringCon
 
     py::gil_scoped_acquire gil;
 
-    auto [status, pythonScoresWithTimes] = getPythonScoresWithTimes(pythonContexts);
-    if (not status.ok()) {
-        return status;
-    }
+    PythonScoresWithTimes pythonScoresWithTimes = TRY(getPythonScoresWithTimes(pythonContexts));
+
+    std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors(scoringContexts.size());
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
         if (not pythonScoresWithTimes[contextIndex]) {
             countUncomputedAccessors();
@@ -212,7 +175,7 @@ Core::Status PythonLabelScorer::computeScoreAccessors(std::vector<Nn::ScoringCon
         scoreAccessors[contextIndex] = Core::ref(new Nn::VectorScoreAccessor(scoreVec, pythonScoresWithTimes[contextIndex]->second));
     }
 
-    return Core::Status();
+    return scoreAccessors;
 }
 
 }  // namespace Python

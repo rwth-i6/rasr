@@ -18,6 +18,7 @@
 #include <Am/AcousticModel.hh>
 #include <Bliss/CorpusDescription.hh>
 #include <Bliss/Lexicon.hh>
+#include <Core/Expected.hh>
 #include <Nn/LabelScorer/LabelScorer.hh>
 #include <Nn/Types.hh>
 #include <Search/LatticeAdaptor.hh>
@@ -47,7 +48,8 @@ namespace Search {
  *  8. Retrieve the final result via `getCurrentBestTraceback` or `getCurrentBestWordLattice`.
  *  9. Continue again at step 3.
  *
- * Methods that may run a model return a `Core::Status`. After a non-OK status, the current segment can't be continued.
+ * Methods that may run a model return a `Core::Status` or a `Core::Expected`. After an error, the current segment can't be
+ * continued.
  */
 class SearchAlgorithmV2 : public virtual Core::Component {
 public:
@@ -91,21 +93,16 @@ public:
     // Return common prefix of all active traces.
     virtual Core::Ref<const LatticeTrace> getCommonPrefix() const = 0;
 
-    // Try to decode one more step. `stepMade` indicates whether a step could be made.
-    virtual Core::Status decodeStep(bool& stepMade) = 0;
+    // Try to decode one more step. Returns whether a step could be made.
+    virtual Core::Expected<bool> decodeStep() = 0;
 
-    // Decode as much as possible given the currently available features. `numSteps` is the number of successful steps.
-    virtual Core::Status decodeManySteps(unsigned& numSteps) {
-        numSteps      = 0u;
-        bool stepMade = true;
-        while (stepMade) {
-            auto status = decodeStep(stepMade);
-            if (not status.ok()) {
-                return status;
-            }
-            numSteps += stepMade;
+    // Decode as much as possible given the currently available features. Returns the number of successful steps.
+    virtual Core::Expected<unsigned> decodeManySteps() {
+        unsigned numSteps = 0u;
+        while (TRY(decodeStep())) {
+            ++numSteps;
         }
-        return Core::Status();
+        return numSteps;
     }
 };
 

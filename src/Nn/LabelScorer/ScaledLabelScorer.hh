@@ -48,10 +48,10 @@ public:
     Core::Status signalNoMoreFeatures() override;
 
     // Initial ScoringContext from sub-scorer
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Extended ScoringContext from sub-scorer
-    Core::Status extendedScoringContext(ScoringContextRef context, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef context, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Cleanup sub-scorer
     void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) override;
@@ -66,10 +66,10 @@ public:
     void reset() override;
 
     // Score accessor wrapper that scales the scores
-    Core::Status getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> getScoreAccessor(ScoringContextRef scoringContext) override;
 
     // Score accessor wrapper that scales the scores
-    Core::Status getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
 
 private:
     Core::Ref<LabelScorer> scorer_;

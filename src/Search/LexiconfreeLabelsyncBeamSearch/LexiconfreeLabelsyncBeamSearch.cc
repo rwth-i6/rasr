@@ -1098,13 +1098,15 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     }
 
     // Find ranges for score histogram and setting absolute threshold
-    Score lowerScore = Core::Type<Score>::max;
-    Score upperScore = Core::Type<Score>::min;
+    Score  lowerScore         = Core::Type<Score>::max;
+    Score  upperScore         = Core::Type<Score>::min;
+    size_t numFiniteScoreHyps = 0ul;
 
     for (auto const& hyp : hypotheses) {
-        if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+        if (isInfinite(hyp.score)) {
             continue;
         }
+        ++numFiniteScoreHyps;
         lowerScore = std::min(lowerScore, hyp.pruningScore());
         upperScore = std::max(upperScore, hyp.pruningScore());
     }
@@ -1127,9 +1129,15 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     }
 
     if (lowerScore == upperScore) {
-        // All scores are the same (usually only happens when exactly 1 hyp is active)
+        // All finite scores are the same (usually only happens when exactly 1 hyp is active)
         if (hypotheses.size() > pruningParams.maxBeamSize) {
-            hypotheses.resize(pruningParams.maxBeamSize);
+            if (numFiniteScoreHyps < hypotheses.size()) {
+                // Move the hyps with finite score to the front so that only hyps with non-finite score are cut off
+                std::stable_partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
+                    return not isInfinite(hyp.score);
+                });
+            }
+            hypotheses.resize(std::min(pruningParams.maxBeamSize, numFiniteScoreHyps));
         }
         return;
     }
@@ -1147,7 +1155,7 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         scoreHistogram_.setLimits(lowerScore, upperScore);
 
         for (auto const& hyp : hypotheses) {
-            if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+            if (isInfinite(hyp.score)) {
                 continue;
             }
             scoreHistogram_ += hyp.pruningScore();
@@ -1199,7 +1207,7 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
         size_t const poolIdx = element.isActive ? activeIdx : terminatedIdx;
         ++numElements[poolIdx];
 
-        if (Math::isinf(element.score) or element.score >= Core::Type<Score>::max) {
+        if (isInfinite(element.score)) {
             continue;
         }
 
@@ -1252,9 +1260,7 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
                 histograms[poolIdx]->setLimits(lowerScores[poolIdx], upperScores[poolIdx]);
 
                 for (auto const& element : elements) {
-                    if (element.isActive == active and
-                        not Math::isinf(element.score) and
-                        element.score < Core::Type<Score>::max) {
+                    if (element.isActive == active and not isInfinite(element.score)) {
                         *histograms[poolIdx] += element.pruningScore();
                     }
                 }

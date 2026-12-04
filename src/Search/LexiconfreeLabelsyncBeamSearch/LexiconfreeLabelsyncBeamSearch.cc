@@ -40,10 +40,6 @@ enum PruningStrategyType {
     PruningStrategySeparate,
 };
 
-inline bool isInfinite(Score score) {
-    return Math::isinf(score) or score >= Core::Type<Score>::max;
-}
-
 }  // namespace
 
 /*
@@ -1075,7 +1071,7 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         if (hypotheses.size() > pruningParams.maxBeamSize) {
             if (numFiniteScoreHyps < hypotheses.size()) {
                 // Move the hyps with finite score to the front so that only hyps with non-finite score are cut off
-                std::partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
+                std::stable_partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
                     return not isInfinite(hyp.score);
                 });
             }

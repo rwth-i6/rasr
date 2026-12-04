@@ -80,7 +80,6 @@ private:
     using Precursor    = BufferedLabelScorer;
     using StateManager = AbstractStateManager<Onnx::Value, Onnx::OnnxStateVariable>;
     using HistoryState = StateManager::HistoryState;
-    using ScoresMap    = std::unordered_map<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
 
     static const Core::ParameterIntVector paramStartLabels;
     static const Core::ParameterBool      paramBlankUpdatesHistory;
@@ -125,9 +124,13 @@ private:
     void setupEncoderStatesValue();
     void setupEncoderStatesSizeValue();
 
+    // Score vectors that have been looked up or computed during one `computeScoreAccessors` call.
+    // Unlike the score cache, entries can't be evicted while the call still needs them.
+    using ResolvedScoreMap = std::unordered_map<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
+
     // Forward a batch of scoringContexts through the ONNX model and put the resulting states and scores into the caches
-    // and, if given, into `batchScores`
-    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ScoresMap* batchScores = nullptr);
+    // and the scores into `resolvedScores`
+    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ResolvedScoreMap& resolvedScores);
 
     void logScoringBreakdown() const override;
 };

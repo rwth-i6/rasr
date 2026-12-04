@@ -282,14 +282,22 @@ Core::Status StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<Scor
      */
     contextPreparationTime_.start();
     std::unordered_set<StateManagedOnnxScoringContextRef, ScoringContextHash, ScoringContextEq> uniqueUncachedScoringContexts;
+    // Scores of this call, so that cache evictions during the session runs below can't lose them
+    ScoresMap callScores;
     for (auto const& scoringContext : scoringContexts) {
         StateManagedOnnxScoringContextRef context(dynamic_cast<StateManagedOnnxScoringContext const*>(scoringContext.get()));
         verify(context);
         if (not context->state and stateCache_.contains(context)) {
             context->state = *stateCache_.get(context);
         }
+        if (context->scores) {
+            continue;
+        }
         // Contexts that kept their parent can be forwarded again if their scores were evicted
-        if (not context->scores and not scoreCache_.contains(context)) {
+        if (auto cachedScores = scoreCache_.get(context)) {
+            callScores.emplace(context, cachedScores->get());
+        }
+        else {
             uniqueUncachedScoringContexts.emplace(context);
         }
     }
@@ -305,14 +313,14 @@ Core::Status StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<Scor
     for (auto const& scoringContext : uniqueUncachedScoringContexts) {
         scoringContextBatch.push_back(scoringContext);
         if (scoringContextBatch.size() == maxBatchSize_) {
-            auto status = cacheStatesAndScores(scoringContextBatch);
+            auto status = cacheStatesAndScores(scoringContextBatch, &callScores);
             if (not status.ok()) {
                 return status;
             }
             scoringContextBatch.clear();
         }
     }
-    auto status = cacheStatesAndScores(scoringContextBatch);
+    auto status = cacheStatesAndScores(scoringContextBatch, &callScores);
     if (not status.ok()) {
         return status;
     }
@@ -323,11 +331,20 @@ Core::Status StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<Scor
     contextPreparationTime_.start();
     for (size_t i = 0ul; i < scoringContexts.size(); ++i) {
         StateManagedOnnxScoringContextRef context(dynamic_cast<StateManagedOnnxScoringContext const*>(scoringContexts[i].get()));
-        auto                              scores = context->scores;
+        if (not context->state) {
+            // Equal to a context that was forwarded in this call in its place; its children need the state
+            auto forwardedContext = uniqueUncachedScoringContexts.find(context);
+            if (forwardedContext != uniqueUncachedScoringContexts.end()) {
+                context->state = (*forwardedContext)->state;
+            }
+        }
+        auto scores = context->scores;
         if (not scores) {
-            auto cachedScores = scoreCache_.get(context);
-            verify(cachedScores);
-            scores = cachedScores->get();
+            auto callScoresIt = callScores.find(context);
+            if (callScoresIt == callScores.end()) {
+                return Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context");
+            }
+            scores = callScoresIt->second;
         }
         scoreAccessors[i] = Core::ref(new VectorScoreAccessor(scores, context->labelSeq.empty() ? 0ul : context->labelSeq.size() - 1ul));
     }
@@ -364,7 +381,7 @@ void StateManagedOnnxLabelScorer::setupEncoderStatesSizeValue() {
     encoderStatesSizeValue_ = Onnx::Value::create(std::vector<s32>{static_cast<s32>(bufferSize())});
 }
 
-Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch) {
+Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ScoresMap* batchScores) {
     if (scoringContextBatch.empty()) {
         return Core::Status();
     }
@@ -440,6 +457,9 @@ Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<State
         auto scores = std::make_shared<std::vector<Score>>();
         outputs.front().get(b, 0, *scores);
         scoreCache_.put(scoringContextBatch[b], scores);
+        if (batchScores) {
+            batchScores->emplace(scoringContextBatch[b], scores);
+        }
         if (not stateManager_->requiresAllParentStates()) {
             scoringContextBatch[b]->scores = scores;
         }

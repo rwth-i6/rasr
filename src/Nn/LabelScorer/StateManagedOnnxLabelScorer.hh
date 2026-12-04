@@ -16,6 +16,8 @@
 #ifndef STATE_MANAGED_ONNX_LABEL_SCORER_HH
 #define STATE_MANAGED_ONNX_LABEL_SCORER_HH
 
+#include <unordered_map>
+
 #include <Core/FIFOCache.hh>
 #include <Onnx/Model.hh>
 
@@ -78,6 +80,7 @@ private:
     using Precursor    = BufferedLabelScorer;
     using StateManager = AbstractStateManager<Onnx::Value, Onnx::OnnxStateVariable>;
     using HistoryState = StateManager::HistoryState;
+    using ScoresMap    = std::unordered_map<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
 
     static const Core::ParameterIntVector paramStartLabels;
     static const Core::ParameterBool      paramBlankUpdatesHistory;
@@ -123,7 +126,8 @@ private:
     void setupEncoderStatesSizeValue();
 
     // Forward a batch of scoringContexts through the ONNX model and put the resulting states and scores into the caches
-    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch);
+    // and, if given, into `batchScores`
+    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ScoresMap* batchScores = nullptr);
 
     void logScoringBreakdown() const override;
 };

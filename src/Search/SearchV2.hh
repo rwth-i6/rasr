@@ -91,6 +91,12 @@ public:
     // Return common prefix of all active traces.
     virtual Core::Ref<const LatticeTrace> getCommonPrefix() const = 0;
 
+    // Drop the history before `trace`, which must be a common prefix of all hypotheses, to keep it bounded in long segments
+    virtual void cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+        // The traces belong to the search, which only hands them out as const
+        const_cast<LatticeTrace&>(*trace).predecessor.reset();
+    }
+
     // Try to decode one more step. `stepMade` indicates whether a step could be made.
     virtual Core::Status decodeStep(bool& stepMade) = 0;
 

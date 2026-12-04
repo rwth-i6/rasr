@@ -612,7 +612,7 @@ Core::Status TreeTimesyncBeamSearch::putFeatures(Nn::DataView const& features, s
 }
 
 Core::Ref<const Traceback> TreeTimesyncBeamSearch::getCurrentBestTraceback() const {
-    return commonPrefixCache_.traceback(getBestHypothesis().trace);
+    return getBestHypothesis().trace->performTraceback();
 }
 
 Core::Ref<const LatticeAdaptor> TreeTimesyncBeamSearch::getCurrentBestWordLattice() const {

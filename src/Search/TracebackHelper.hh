@@ -126,15 +126,14 @@ private:
 };
 
 /*
- * Common prefix of the hypotheses of a segment and the traceback to it. Each call only walks back to the common prefix
- * of the previous call, so its cost doesn't grow with the length of the segment. Call `reset` at the start of a segment.
+ * Common prefix of the hypotheses of a segment. Each call only walks back to the common prefix of the previous call,
+ * unless some hypothesis doesn't descend from it, e.g. at the start of a segment, where loop transitions copy the start
+ * trace. Call `reset` at the start of a segment.
  */
 class CommonPrefixCache {
 public:
     void reset() {
         prefix_.reset();
-        prefixTracebackEnd_.reset();
-        prefixTraceback_.clear();
     }
 
     // Common prefix of `traces`, see `RootTraceSearcher`. Empty if `traces` is empty.
@@ -144,39 +143,8 @@ public:
         return prefix_;
     }
 
-    // Traceback from the start to `end`. Reuses the traceback of the last common prefix if `end` descends from it.
-    Core::Ref<Traceback> traceback(Core::Ref<const LatticeTrace> const& end) {
-        updatePrefixTraceback();
-        auto                 suffix = latticeTraceback(end, prefix_);
-        Core::Ref<Traceback> result(new Traceback());
-        if (prefix_ and (suffix->empty() ? end == prefix_ : suffix->front()->predecessor == prefix_)) {
-            *result = prefixTraceback_;
-        }
-        for (auto const& trace : *suffix) {
-            result->push_back(*trace);
-        }
-        return result;
-    }
-
 private:
-    Core::Ref<LatticeTrace>       prefix_;
-    Core::Ref<const LatticeTrace> prefixTracebackEnd_;  // Last trace in `prefixTraceback_`
-    Traceback                     prefixTraceback_;
-
-    void updatePrefixTraceback() {
-        if (prefixTracebackEnd_ == prefix_) {
-            return;
-        }
-        auto added = latticeTraceback(prefix_, prefixTracebackEnd_);
-        if (not prefixTracebackEnd_ or added->empty() or added->front()->predecessor != prefixTracebackEnd_) {
-            // `latticeTraceback` walked back to the start
-            prefixTraceback_.clear();
-        }
-        for (auto const& trace : *added) {
-            prefixTraceback_.push_back(*trace);
-        }
-        prefixTracebackEnd_ = prefix_;
-    }
+    Core::Ref<LatticeTrace> prefix_;
 };
 
 }  // namespace Search

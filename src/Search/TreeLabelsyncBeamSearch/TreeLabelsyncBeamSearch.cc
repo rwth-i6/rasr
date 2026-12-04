@@ -593,7 +593,7 @@ Core::Status TreeLabelsyncBeamSearch::putFeatures(Nn::DataView const& features, 
 }
 
 Core::Ref<const Traceback> TreeLabelsyncBeamSearch::getCurrentBestTraceback() const {
-    return commonPrefixCache_.traceback(getOutputHypothesis(beam_).trace);
+    return getOutputHypothesis(beam_).trace->performTraceback();
 }
 
 Core::Ref<const LatticeAdaptor> TreeLabelsyncBeamSearch::getCurrentBestWordLattice() const {

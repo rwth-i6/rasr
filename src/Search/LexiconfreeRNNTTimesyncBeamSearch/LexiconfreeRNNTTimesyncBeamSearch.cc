@@ -436,7 +436,7 @@ Core::Status LexiconfreeRNNTTimesyncBeamSearch::putFeatures(Nn::DataView const& 
 }
 
 Core::Ref<const Traceback> LexiconfreeRNNTTimesyncBeamSearch::getCurrentBestTraceback() const {
-    return commonPrefixCache_.traceback(getBestHypothesis().trace);
+    return getBestHypothesis().trace->performTraceback();
 }
 
 Core::Ref<const LatticeAdaptor> LexiconfreeRNNTTimesyncBeamSearch::getCurrentBestWordLattice() const {

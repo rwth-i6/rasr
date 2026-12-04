@@ -207,11 +207,12 @@ Core::Status StatefulOnnxLabelScorer::extendedScoringContext(ScoringContextRef s
 }
 
 Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
-    // Without encoder states the inputs are never read
-    Core::Status status;
-    if (usesEncoderStates()) {
-        status = Precursor::addInput(input);
+    // Without encoder states the inputs are never read, and nothing derived from them goes stale
+    if (not usesEncoderStates()) {
+        return Core::Status();
     }
+
+    auto status = Precursor::addInput(input);
 
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 
@@ -233,6 +234,7 @@ void StatefulOnnxLabelScorer::resetInternal() {
     contextPreparationTime_.reset();
     stateCache_.clear();
     scoreCache_.clear();
+    initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 }
 
 Core::Status StatefulOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {

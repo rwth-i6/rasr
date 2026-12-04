@@ -73,7 +73,7 @@ public:
     StatefulOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
     virtual ~StatefulOnnxLabelScorer() = default;
 
-    // If startLabelIndex is set, forward that through the state updater to obtain the start ScoringContext
+    // Returns an empty-history context; its hidden state is computed lazily by the state initializer
     Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
 
     // Append the new token to the label sequence; does not update the hidden-state. This is only done once the scoringContext is used for scoring again.

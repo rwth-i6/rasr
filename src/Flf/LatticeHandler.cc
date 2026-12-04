@@ -92,7 +92,7 @@ LatticeHandler::ConstWordLatticeRef LatticeHandler::convert(const FlfLatticeAdap
     if (l->getBoundaries()->valid()) {
         StaticBoundaries boundaries;
         copyBoundaries(l, &boundaries);
-        Core::Ref<::Lattice::WordBoundaries> wordBoundaries(new ::Lattice::WordBoundaries);
+        auto wordBoundaries = std::make_shared<::Lattice::WordBoundaries>();
         for (Fsa::StateId s = 0; s < boundaries.size(); ++s) {
             if (boundaries.valid(s)) {
                 const Boundary& bnd = boundaries.get(s);

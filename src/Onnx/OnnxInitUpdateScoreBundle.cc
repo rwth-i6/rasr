@@ -113,7 +113,7 @@ Core::Status OnnxInitUpdateScoreBundle::initialState(OnnxNamedValuesRef& hiddenS
     }
 
     Core::StopWatch::Scope marshallingTimer(marshallingTime_);
-    hiddenState = Core::ref(new OnnxNamedValues(std::move(stateNames), std::move(sessionOutputs)));
+    hiddenState = std::make_shared<OnnxNamedValues>(std::move(stateNames), std::move(sessionOutputs));
     return Core::Status();
 }
 
@@ -158,7 +158,7 @@ Core::Status OnnxInitUpdateScoreBundle::updatedStates(std::vector<OnnxNamedValue
         for (size_t i = 0ul; i < sessionOutputs.size(); ++i) {
             stateValues.push_back(sessionOutputs[i].slice(b, b + 1, 0));
         }
-        newHiddenStates.push_back(Core::ref(new OnnxNamedValues({stateNames.begin(), stateNames.end()}, std::move(stateValues))));
+        newHiddenStates.push_back(std::make_shared<OnnxNamedValues>(std::vector<std::string>(stateNames.begin(), stateNames.end()), std::move(stateValues)));
     }
 
     return Core::Status();

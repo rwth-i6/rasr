@@ -204,6 +204,11 @@ Core::Expected<ScoringContextRef> StatefulOnnxLabelScorer::extendedScoringContex
 }
 
 Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
+    // Without encoder states the inputs are never read
+    if (not usesEncoderStates()) {
+        return Core::Status();
+    }
+
     auto status = Precursor::addInput(input);
 
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
@@ -215,6 +220,10 @@ Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
     return status;
 }
 
+bool StatefulOnnxLabelScorer::usesEncoderStates() const {
+    return initializerEncoderStatesName_ != "" or initializerEncoderStatesSizeName_ != "" or updaterEncoderStatesName_ != "" or updaterEncoderStatesSizeName_ != "";
+}
+
 void StatefulOnnxLabelScorer::resetInternal() {
     Precursor::resetInternal();
     initUpdateScoreBundle_.resetTimers();
@@ -222,6 +231,7 @@ void StatefulOnnxLabelScorer::resetInternal() {
     contextPreparationTime_.reset();
     stateCache_.clear();
     scoreCache_.clear();
+    initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 }
 
 Core::Expected<std::optional<ScoreAccessorRef>> StatefulOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
@@ -235,7 +245,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulOnnxLabelSc
         return scoreAccessors;
     }
 
-    if ((initializerEncoderStatesName_ != "" or initializerEncoderStatesSizeName_ != "" or updaterEncoderStatesName_ != "" or updaterEncoderStatesSizeName_ != "") and (expectMoreFeatures_ or bufferSize() == 0)) {
+    if (usesEncoderStates() and (expectMoreFeatures_ or bufferSize() == 0)) {
         // Only allow scoring once all encoder states have been passed
         countUncomputedAccessors(scoringContexts.size());
         return scoreAccessors;

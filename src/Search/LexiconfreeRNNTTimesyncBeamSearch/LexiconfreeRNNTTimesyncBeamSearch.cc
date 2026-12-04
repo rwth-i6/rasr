@@ -994,7 +994,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& eleme
             std::remove_if(
                     elements.begin(),
                     elements.end(),
-                    [](auto const& elem) { return Math::isinf(elem.score) or elem.score >= Core::Type<Score>::max; }),
+                    [](auto const& elem) { return isInfinite(elem.score); }),
             elements.end());
 
     if (elements.empty()) {

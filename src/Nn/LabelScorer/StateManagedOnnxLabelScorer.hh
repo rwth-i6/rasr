@@ -113,6 +113,9 @@ private:
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq>       stateCache_;
 
+    // Whether the ONNX model takes the encoder states as input
+    bool usesEncoderStates() const;
+
     void setupEncoderStatesValue();
     void setupEncoderStatesSizeValue();
 

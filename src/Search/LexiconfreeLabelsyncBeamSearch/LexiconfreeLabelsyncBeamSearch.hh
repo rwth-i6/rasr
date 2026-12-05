@@ -28,6 +28,7 @@
 #include <Search/Histogram.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -168,6 +169,7 @@ private:
     std::vector<Core::Ref<Nn::LabelScorer>> labelScorers_;
     Bliss::LexiconRef                       lexicon_;
     std::vector<LabelHypothesis>            beam_;
+    mutable CommonPrefixCache               commonPrefixCache_;
 
     // Pre-allocated intermediate vectors
     std::vector<int>                   hypIndexToContextIndexMap_;

@@ -76,12 +76,14 @@ void RecognizerNodeV2::recognizeSegment(const Bliss::SpeechSegment* segment) {
     // Result processing and logging
     auto traceback = searchAlgorithm_->getCurrentBestTraceback();
 
-    auto lattice = convertSearchLatticeToFlf(
+    // Searches without LM (e.g. the lexicon-free ones) have no scale to undo
+    auto const lmScale = modelCombination_->languageModel() ? modelCombination_->languageModel()->scale() : 1.0;
+    auto       lattice = convertSearchLatticeToFlf(
             Lexicon::us(),
             searchAlgorithm_->getCurrentBestWordLattice(),
             latticeHandler_.get(),
             segment->name(),
-            modelCombination_->languageModel()->scale());
+            lmScale);
     latticeResultBuffer_ = lattice;
     segmentResultBuffer_ = SegmentRef(new Flf::Segment(segment));
 

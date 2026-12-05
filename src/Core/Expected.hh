@@ -32,11 +32,14 @@ namespace Core {
  *
  * Functions that produce no value return a plain Status instead.
  *
- * Unlike Status, std::expected is not [[nodiscard]], so the compiler does not
- * warn when the result of such a call is ignored.
+ * Like Status, Expected is [[nodiscard]], which std::expected is not, so it is a
+ * class rather than an alias.
  */
 template<typename T>
-using Expected = std::expected<T, Status>;
+class [[nodiscard]] Expected : public std::expected<T, Status> {
+public:
+    using std::expected<T, Status>::expected;
+};
 
 namespace internal {
 

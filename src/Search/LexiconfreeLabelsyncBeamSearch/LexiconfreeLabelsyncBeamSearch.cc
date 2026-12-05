@@ -1102,9 +1102,12 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     }
 
     if (not histogramPruningEnabled_ and hypotheses.size() > pruningParams.maxBeamSize) {
-        // Plain max beam size pruning: keep exactly the maxBeamSize best hypotheses
-        std::nth_element(hypotheses.begin(), hypotheses.begin() + pruningParams.maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); });
-        hypotheses.resize(pruningParams.maxBeamSize);
+        // Plain max beam size pruning: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        hypotheses.erase(std::remove_if(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) { return isInfinite(hyp.score); }), hypotheses.end());
+        if (hypotheses.size() > pruningParams.maxBeamSize) {
+            std::nth_element(hypotheses.begin(), hypotheses.begin() + pruningParams.maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); });
+            hypotheses.resize(pruningParams.maxBeamSize);
+        }
     }
 
     // Find ranges for score histogram and setting absolute threshold
@@ -1197,20 +1200,24 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
         return;
     }
 
-    if (not histogramPruningEnabled_) {
-        // Plain max beam size pruning: keep exactly the maxBeamSize best elements of each pool
-        auto   byScore   = [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); };
-        size_t numActive = std::partition(elements.begin(), elements.end(), [](auto const& element) { return element.isActive; }) - elements.begin();
-        if (elements.size() - numActive > terminatedPruningParams.maxBeamSize) {
-            auto keepEnd = elements.begin() + numActive + terminatedPruningParams.maxBeamSize;
-            std::nth_element(elements.begin() + numActive, keepEnd, elements.end(), byScore);
-            elements.erase(keepEnd, elements.end());
-        }
-        if (numActive > activePruningParams.maxBeamSize) {
-            auto keepEnd = elements.begin() + activePruningParams.maxBeamSize;
-            std::nth_element(elements.begin(), keepEnd, elements.begin() + numActive, byScore);
-            elements.erase(keepEnd, elements.begin() + numActive);
-        }
+    if (not histogramPruningEnabled_ and elements.size() > std::min(activePruningParams.maxBeamSize, terminatedPruningParams.maxBeamSize)) {
+        // Plain max beam size pruning per pool: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        auto byScore = [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); };
+        auto cut     = [&byScore](auto begin, auto end, size_t maxBeamSize) {
+            if (static_cast<size_t>(end - begin) <= maxBeamSize) {
+                return end;
+            }
+            end = std::remove_if(begin, end, [](auto const& element) { return isInfinite(element.score); });
+            if (static_cast<size_t>(end - begin) > maxBeamSize) {
+                std::nth_element(begin, begin + maxBeamSize, end, byScore);
+                end = begin + maxBeamSize;
+            }
+            return end;
+        };
+        auto activeEnd = std::partition(elements.begin(), elements.end(), [](auto const& element) { return element.isActive; });
+        // Terminated pool first, so that activeEnd stays valid
+        elements.erase(cut(activeEnd, elements.end(), terminatedPruningParams.maxBeamSize), elements.end());
+        elements.erase(cut(elements.begin(), activeEnd, activePruningParams.maxBeamSize), activeEnd);
     }
 
     static constexpr size_t activeIdx     = 0ul;

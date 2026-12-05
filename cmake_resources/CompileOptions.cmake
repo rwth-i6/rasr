@@ -1,4 +1,6 @@
 set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD 20)  # The nvcc version (13.2, from CUDA 13.2) we currently use does not support C++23
 include(CheckCXXCompilerFlag)
 
 add_compile_definitions(_GNU_SOURCE)

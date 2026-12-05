@@ -67,13 +67,16 @@ configuration.
 Search algorithms
 -----------------
 
-Four search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of model
-and vocabulary you use:
+Five search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of
+model and vocabulary you use:
 
 * ``lexiconfree-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required. Typical
   use case: CTC / neural monotonic transducer models.
 * ``lexiconfree-labelsync-beam-search``: label-synchronous decoding, no pronunciation lexicon required. Typical
   use case: attention encoder-decoder (AED) models and Speech LLMs.
+* ``lexiconfree-rnnt-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required, for
+  standard (non-monotonic) RNN-T/Transducer models where more than one non-blank label may be emitted per input
+  timestep.
 * ``tree-timesync-beam-search``: time-synchronous decoding over a pronunciation lexicon search tree, with a
   word-level language model. The topology of the tree itself (HMM, CTC, RNA, ...) is a separate choice,
   see :ref:`Search tree types` below.
@@ -173,7 +176,8 @@ The search algorithm is selected with the ``type`` parameter under the ``search-
 
     [*.search-algorithm]
     type = lexiconfree-timesync-beam-search
-    ; other options: lexiconfree-labelsync-beam-search, tree-timesync-beam-search, tree-labelsync-beam-search
+    ; other options: lexiconfree-labelsync-beam-search, lexiconfree-rnnt-timesync-beam-search,
+    ; tree-timesync-beam-search, tree-labelsync-beam-search
 
 If unset, ``type`` defaults to ``lexiconfree-timesync-beam-search``.
 
@@ -311,6 +315,88 @@ Example config:
     length-norm-scale       = 1.0
     pruning-strategy-type   = separate
     max-labels-per-timestep = 1.2
+
+lexiconfree-rnnt-timesync-beam-search
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A time-synchronous beam search without a pronunciation lexicon, word-level language model or transition model,
+for standard (non-monotonic) RNN-T/Transducer models. Unlike ``lexiconfree-timesync-beam-search``, a hypothesis
+can emit more than one non-blank label within the same input timestep, so the search has an inner loop within
+each timestep: a hypothesis keeps being extended with further non-blank labels until it emits blank (finishing
+it for that timestep) or the per-timestep label limit is reached.
+
+* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``: same meaning as for
+  ``lexiconfree-timesync-beam-search`` above.
+* ``length-norm-scale`` (float): same meaning as for ``lexiconfree-labelsync-beam-search`` above.
+  Only the beam pruning done at the end of each timestep (across that timestep's finished hypotheses)
+  uses the length-normalized score, together with the last label scorer's ``score-threshold``;
+  pruning within a timestep's inner loop always uses the raw, un-normalized score.
+* ``max-labels-per-timeframe`` (int): maximum number of non-blank labels a hypothesis may emit within a single
+  input timestep, before it is forced to finish that timestep with blank. Default ``10``.
+* ``blank-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search`` above,
+  except blank is not optional here -- this algorithm cannot function without a blank label.
+* ``sentence-end-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search``
+  above. Unlike ``lexiconfree-labelsync-beam-search``, sentence-end here is scored inline like any other
+  vocabulary token and does not stop a hypothesis from being extended further -- reaching it only sets a
+  per-hypothesis flag, consulted by ``sentence-end-fall-back`` at the very end of the segment.
+* ``sentence-end-fall-back`` (bool): only relevant if ``sentence-end-label-index`` is set. If no hypothesis has
+  emitted sentence-end by the end of the segment, controls what happens instead of failing: keep the beam as-is
+  if enabled, or produce an empty hypothesis if disabled. Default ``true``.
+* ``recombination-mode`` (``off``/``sum``/``viterbi``): whether hypotheses that reach the same label scorer
+  state get recombined into one instead of surviving the beam separately, and how their scores are combined if
+  so. ``sum`` also requires the same output token history and merges scores via log-sum-exp. ``viterbi`` ignores
+  history and just keeps the better-scoring path. ``off`` disables recombination entirely. Default ``sum``.
+* ``cache-cleanup-interval``, ``maximum-stable-delay``, ``maximum-stable-delay-pruning-interval``: same meaning
+  and defaults as for
+  ``lexiconfree-timesync-beam-search`` above.
+
+In the ``stepwise-statistics`` channel (see :ref:`Logging channels`), each ``search-step-stats`` record contains
+one ``symbol-step-stats`` record per iteration of the inner loop.
+
+Like the other ``SearchV2`` algorithms, this one supports more than one label scorer at once (see
+:ref:`Multiple label scorers and per-stage parameters`), applied one after another within each symbol step with
+intermediate ``score-threshold``/``max-beam-size`` pruning in between. The blank extensions (one per active
+hypothesis) are the exception: they are not pruned after the first label scorer, only from the second onward.
+
+Every configured label scorer should have ``vertical-label-transition = true`` set (where that parameter is
+available, e.g. :ref:`fixed-context-onnx`), so that its internal notion of time only advances on blank.
+The search itself has no way to enforce or check this, it just takes each label scorer's reported time as-is
+for a hypothesis's traceback timestamp. A label item ends at the frame it was emitted in, a blank item ends one
+frame later since blank consumes that frame. Blank is treated as pause in maximum-stable-delay pruning, which
+requires a lemma for it in the lexicon.
+
+Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
+``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
+
+#. Start the timestep with the beam from the previous timestep as the active hypotheses.
+#. Repeat, until either no active hypotheses remain or ``max-labels-per-timeframe`` non-blank labels have been
+   emitted within this timestep:
+
+   #. Score all active hypotheses with ``L_1``.
+   #. Extend each active hypothesis with blank. Add the ``L_2`` score contribution to these blank extensions,
+      add the results to this timestep's pool of finished hypotheses, and recombine equivalent ones (unless
+      ``recombination-mode = off``).
+   #. Extend each active hypothesis with every non-blank vocabulary token and prune the results with
+      score-threshold ``s_1`` and max-beam-size ``b_1``.
+   #. Add the ``L_2`` score contribution to the surviving non-blank extensions and prune them with
+      score-threshold ``s_2``.
+   #. Prune the surviving extensions with max-beam-size ``b_2`` (also dropping any that could no longer beat the
+      ``b_2``-th best finished hypothesis collected so far) to become the active hypotheses for the next
+      iteration of this loop.
+#. Prune this timestep's finished hypotheses with score-threshold ``s_2`` and max-beam-size ``b_2``, both applied
+   to the length-normalized score.
+#. The result becomes the beam for the next timestep.
+
+Example config:
+
+.. code-block:: ini
+
+    [*.search-algorithm]
+    type                     = lexiconfree-rnnt-timesync-beam-search
+    max-beam-size            = 32
+    score-threshold          = 14.0
+    blank-label-index        = 0
+    max-labels-per-timeframe = 10
 
 tree-timesync-beam-search
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -501,9 +587,8 @@ pronunciation) rather than being configurable as a separate parameter, so that i
 index used for the search tree itself.
 
 * ``max-beam-size``, ``max-word-end-beam-size``, ``word-end-score-threshold``, ``num-histogram-bins``,
-  ``enable-histogram-pruning``, ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``,
-  ``maximum-stable-delay``, ``maximum-stable-delay-pruning-interval``: same meaning and defaults as for
-  ``tree-timesync-beam-search`` above.
+  ``enable-histogram-pruning``, ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``:
+  same meaning and defaults as for ``tree-timesync-beam-search`` above.
 * ``score-threshold``: same meaning as for ``tree-timesync-beam-search`` above. Also interacts with
   ``length-norm-scale`` the same way as for ``lexiconfree-labelsync-beam-search`` above -- always expressed in
   un-normalized score units.
@@ -621,8 +706,8 @@ This means that regardless of how the search process develops in the future, the
 ``maximum-stable-delay`` pruning bounds how much the stable prefix can lag behind the current search step:
 The pruning runs every ``maximum-stable-delay-pruning-interval`` steps. After ``t`` decoded frames, the cutoff is
 ``c = t + 1 - maximum-stable-delay`` and the goal is to make sure that the stable partial traceback ends at ``c``
-or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``tree-timesync-beam-search``
-and the classic ``advanced-tree-search``.
+or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search``,
+``tree-timesync-beam-search`` and the classic ``advanced-tree-search``.
 
 1. **Reference:** the best hypothesis which has a lemma ending at ``c`` or later in its traceback or is currently
    in a pause (i.e. blank/silence segment). The earliest such lemma in the traceback is taken as the pruning root.
@@ -632,7 +717,8 @@ and the classic ``advanced-tree-search``.
    ongoing: this pause is split into two parts; before and after ``c``. Thus, if the reference contains such a pause,
    the partial pause up to ``c`` becomes the pruning root and all hypotheses that share the same partial pause are kept.
    The split is only cosmetic; it has no score contributions of its own. The score of the whole pause is attributed
-   to the remaining part. Only ``lexiconfree-timesync-beam-search`` and ``tree-timesync-beam-search`` split pauses.
+   to the remaining part. Only ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search`` and
+   ``tree-timesync-beam-search`` split pauses.
 
 Consequences:
 
@@ -740,8 +826,9 @@ built-in way to do this.
 
 Built-in label scorer types include:
 
-* ``no-context-onnx``, ``fixed-context-onnx``, ``stateful-onnx``, ``state-managed-onnx``: forward
-  features (and, depending on type, label history/hidden state) through an ONNX model.
+* ``no-context-onnx``, ``fixed-context-onnx``, ``stateful-onnx``, ``stateful-transducer-onnx``,
+  ``state-managed-onnx``: forward features (and, depending on type, label history/hidden state) through an ONNX
+  model.
 * ``encoder-decoder`` / ``encoder-only``: wrap a separate encoder (see :ref:`Encoders` below) that
   pre-processes features, combined with a decoder label scorer (or no decoder, for encoder-only models).
 * ``ctc-prefix``: wraps a time-synchronous CTC scorer and derives label-synchronous prefix scores from it
@@ -820,7 +907,7 @@ have no ``transition-preset`` of their own and always report whichever transitio
 ONNX model configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The four ``*-onnx`` label scorers below (and the ``onnx``/``chunked-onnx`` :ref:`encoders <Encoders>` used by
+The ``*-onnx`` label scorers below (and the ``onnx``/``chunked-onnx`` :ref:`encoders <Encoders>` used by
 :ref:`encoder-decoder / encoder-only`) all wrap one or more ONNX Runtime sessions and share the same
 sub-configuration pattern for each wrapped model, under a model-specific selector (e.g. ``onnx-model`` for the
 single-model scorers):
@@ -877,7 +964,8 @@ history instead of a recurrent state.
   previously emitted blank/silence/repeated (looped) label is pushed into the history, or skipped over. All
   default to ``false`` (i.e. those labels do not update the history).
 * ``vertical-label-transition`` (bool): whether non-blank label transitions are "vertical", i.e. do not advance
-  the time step (relevant for certain transducer topologies). Default ``false``.
+  the time step (relevant for certain transducer topologies). Should be set to ``true`` when used with
+  :ref:`lexiconfree-rnnt-timesync-beam-search`. Default ``false``.
 * ``max-batch-size`` (int): maximum number of histories forwarded through the ONNX model in one call, hypotheses
   beyond this are split into further calls. Default unbounded.
 * Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.
@@ -914,7 +1002,8 @@ stateful (recurrent) language model.
   the respective label types trigger a state update. Default ``false``.
 * ``max-batch-size`` (int): maximum number of hidden states forwarded through the scorer model at once. Default unbounded.
 * ``max-cached-score-vectors`` (int): size of an LRU cache mapping scoring contexts to already-computed score
-  vectors, to avoid recomputation and bound memory use on very long segments. Default ``1000``.
+  vectors, to avoid recomputation and bound memory use on very long segments. The same size is used for a second
+  cache that maps scoring contexts to their updated hidden states. Default ``10000``.
 * Default :ref:`transition-preset <Transition types and presets>`: ``lm``.
 
 .. code-block:: ini
@@ -924,6 +1013,50 @@ stateful (recurrent) language model.
     state-initializer-model.session.file = /path/to/state_init.onnx
     state-updater-model.session.file     = /path/to/state_update.onnx
     scorer-model.session.file            = /path/to/scorer.onnx
+
+stateful-transducer-onnx
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Transducer counterpart of ``stateful-onnx``: uses the same three ONNX models (state initializer, state updater,
+scorer) and the same hidden-state metadata convention, but each scoring context additionally tracks the current
+time step, and the scorer receives the input feature of that step alongside the hidden state(s). A typical use
+case is a neural transducer whose prediction network has unlimited (recurrent) context, i.e. the counterpart of
+``fixed-context-onnx`` without a fixed history window.
+
+Differences to ``stateful-onnx``:
+
+* the **state initializer** takes no inputs (in particular no encoder states), it is run once and its output is
+  reused across segments.
+* the **state updater** takes only the next ``token`` (plus the hidden state(s)), no encoder states.
+* the **scorer** takes the hidden state(s) and the ``input-feature`` of the context's current time step, with
+  shape ``[1, F]``. Since all contexts in a scorer batch share the same time step, this single feature row is
+  passed for the whole batch, so the model has to broadcast it against the ``[B, *]`` hidden states.
+
+The hidden state is updated lazily. Extending a context with a token only records the token and the state
+updater runs (batched) the next time that context is scored.
+
+* ``state-initializer-model.*`` / ``state-updater-model.*`` / ``scorer-model.*`` : as for ``stateful-onnx``.
+  Logical I/O names: ``token`` (state updater, required) and ``input-feature`` / ``scores`` (scorer, required).
+* ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): whether the
+  respective label types are fed to the state updater. Default ``false``.
+* ``vertical-label-transition`` (bool): as for ``fixed-context-onnx``, whether non-blank label transitions keep
+  the time step instead of advancing it. Default ``false``.
+* ``max-batch-size`` (int): maximum number of scoring contexts forwarded through the state updater and scorer
+  at once. Default unbounded.
+* ``max-cached-score-vectors`` (int): size of the score cache and of the hidden-state cache, as for
+  ``stateful-onnx``. Default ``10000``.
+* Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    type                                 = stateful-transducer-onnx
+    state-initializer-model.session.file = /path/to/state_init.onnx
+    state-updater-model.session.file     = /path/to/state_update.onnx
+    state-updater-model.io-map.token     = token
+    scorer-model.session.file            = /path/to/scorer.onnx
+    scorer-model.io-map.input-feature    = encoder_frame
+    scorer-model.io-map.scores           = log_probs
 
 state-managed-onnx
 ^^^^^^^^^^^^^^^^^^^^
@@ -1320,9 +1453,13 @@ and intermediate results:
 * ``SearchAlgorithm(config)`` : construct and initialize everything (lexicon, acoustic/language model, label
   scorer(s), search tree if needed) from a ``Configuration``.
 * ``enter_segment()`` : start a new segment; clears hypotheses/buffers left over from a previous segment.
+  Returns a ``Status``.
 * ``put_feature(feature_vector)`` : feed a single feature vector, numpy array of shape ``[F]`` or ``[1, F]``.
+  Returns a ``Status``.
 * ``put_features(feature_array)`` : feed multiple feature vectors at once, shape ``[T, F]`` or ``[1, T, F]``.
+  Returns a ``Status``.
 * ``finish_segment()`` : signal that all features for the segment have been passed; finalizes the search.
+  Returns a ``Status``.
 * ``get_current_best_traceback()`` : run any pending decode steps and return the current single-best
   ``Traceback`` (list of ``TracebackItem``). Safe to call mid-segment for streaming/partial results.
 * ``get_common_prefix()`` : return the ``Traceback`` of the stable common prefix shared by all currently active
@@ -1333,6 +1470,20 @@ and intermediate results:
 * ``recognize_segment_n_best(features, n)`` : same, but returns ``get_current_n_best_list(n)``.
 * ``model_combination()`` : return the underlying ``ModelCombination`` (see below) for accessing/adjusting
   scales at runtime.
+* ``status()`` : return the ``Status`` of the last call to one of the methods above.
+
+**Error handling:** errors during decoding, e.g. a failing ONNX model run, don't raise exceptions. Instead,
+the methods above return a ``librasr.Status`` (``ok()``, ``code()`` as a ``librasr.StatusCode`` and
+``message()``). Methods that return a result instead, such as ``get_current_best_traceback`` or
+``recognize_segment``, return an empty result on failure; check ``status()`` to tell the two apart. After a
+failure, the current segment can't be continued: until the next ``enter_segment()``, all other calls return the
+same status, or an empty result, without running the models again. Start a new segment with ``enter_segment()``:
+
+.. code-block:: python
+
+    traceback = search.recognize_segment(features)
+    if not search.status().ok():
+        print(f"Recognition failed: {search.status().message()}")
 
 **Traceback / TracebackItem:** a ``Traceback`` is a plain Python list of ``TracebackItem``, each with
 read/write attributes ``lemma`` (str), ``am_score`` (float), ``lm_score`` (float), ``start_time`` (int) and
@@ -1375,28 +1526,33 @@ subclassing ``librasr.LabelScorer`` and registering the class:
             self.buffered_inputs = []
 
         def signal_no_more_features(self):
-            pass  # mark that no further add_inputs() calls will come for this segment, if relevant
+            # mark that no further add_inputs() calls will come for this segment, if relevant
+            return librasr.Status()
 
         def get_initial_scoring_context(self):
             # any hashable python object representing "no history yet", e.g.:
-            return ()
+            return librasr.Status(), ()
 
         def allowed_transition_types(self):
             return [librasr.TransitionType.LABEL_TO_LABEL, librasr.TransitionType.LABEL_LOOP]
 
         def extended_scoring_context(self, context, next_token, transition_type):
-            return context + (next_token,)  # e.g. extend a label-history tuple
+            return librasr.Status(), context + (next_token,)  # e.g. extend a label-history tuple
 
         def add_inputs(self, inputs):
             # inputs: numpy array of shape [T, F]
             self.buffered_inputs.append(inputs)
+            return librasr.Status()
 
         def compute_scores_with_times(self, contexts):
             # contexts: list of scoring-context objects (as returned by get_initial_scoring_context /
             # extended_scoring_context) to score in one batch.
-            # Return a list with, for each context, either None (not enough input buffered yet to score it)
-            # or a tuple (score_list, timestamp).
-            return self.model.score_batch(contexts, self.buffered_inputs)
+            # Return a Status and a list with, for each context, either None (not enough input buffered yet
+            # to score it) or a tuple (score_list, timestamp).
+            try:
+                return librasr.Status(), self.model.score_batch(contexts, self.buffered_inputs)
+            except RuntimeError as e:
+                return librasr.Status(librasr.StatusCode.INTERNAL, str(e)), []
 
     librasr.register_label_scorer_type("my-torch-scorer", MyTorchLabelScorer)
 
@@ -1419,6 +1575,11 @@ scorer, or used as the ``decoder`` of an ``encoder-decoder`` label scorer.
 * Required overrides on a ``librasr.LabelScorer`` subclass: ``reset``, ``signal_no_more_features``,
   ``get_initial_scoring_context``, ``allowed_transition_types``, ``extended_scoring_context``, ``add_inputs``,
   ``compute_scores_with_times`` (signatures shown in the example above).
+* All of them except ``reset`` and ``allowed_transition_types`` return a ``librasr.Status``, either alone or as
+  the first element of a tuple together with their result. An error status makes the search stop the current
+  segment and report the status to the caller. Returning anything else, e.g. ``None`` from an override written for
+  an older version, raises a ``TypeError`` that names the method. Exceptions raised in these methods are not converted to a
+  ``Status``, so catch them and return an error status instead.
 * A native label scorer wrapping a Python one exposes ``get_sub_scorer(index=0)`` on ``ScaledLabelScorer``
   (e.g. to reach into a ``combine`` or ``encoder-decoder`` scorer instance from Python at runtime) and
   ``set_scale``/``scale`` for adjusting its log-linear weight without touching the config.
@@ -1489,7 +1650,7 @@ Tuning tips
 * For low-latency streaming use cases, set ``maximum-stable-delay`` (see :ref:`Maximum-stable-delay pruning`) to bound how many frames of output can
   still change, at the cost of small accuracy loss versus fully offline decoding.
 * ``recombination-mode = off`` can be used to debug/compare against a search without hypothesis recombination,
-  but is normally left at its default (``on``) since recombination is "free" (it never removes the best
+  but is normally left at its default (enabled) since recombination is "free" (it never removes the best
   hypothesis for a given state) and reduces the effective beam width needed for a given accuracy.
 * When the log shows ``Number of label scorers (...) exceeds/less than number of configured max beam sizes``,
   the number of whitespace-separated values in ``max-beam-size`` does not match ``num-label-scorers`` -- see

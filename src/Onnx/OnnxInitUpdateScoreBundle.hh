@@ -25,7 +25,6 @@
 #include <Core/Component.hh>
 #include <Core/Configuration.hh>
 #include <Core/Expected.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Core/StopWatch.hh>
 #include <Nn/LabelScorer/ModelCache.hh>
 #include <Nn/LabelScorer/Types.hh>
@@ -39,14 +38,14 @@ namespace Onnx {
 /*
  * Hidden state represented by a dictionary of named ONNX values
  */
-struct OnnxNamedValues : public Core::ReferenceCounted {
+struct OnnxNamedValues {
     std::unordered_map<std::string, Value> valueMap;
 
     OnnxNamedValues();
     OnnxNamedValues(std::vector<std::string>&& names, std::vector<Value>&& values);
 };
 
-typedef Core::Ref<OnnxNamedValues const> OnnxNamedValuesRef;
+typedef std::shared_ptr<OnnxNamedValues const> OnnxNamedValuesRef;
 
 /*
  * Bundle of the three ONNX models that make up a stateful scoring pipeline together with the

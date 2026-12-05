@@ -49,6 +49,7 @@ public:
     static const Core::ParameterIntVector   paramMaxBeamSizes;
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterInt         paramMaxLabelsPerFrame;
     static const Core::ParameterInt         paramBlankLabelIndex;
@@ -127,6 +128,7 @@ private:
     std::vector<bool>   useScorePruning_;
     std::vector<Score>  scoreThresholds_;
     Histogram           scoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     size_t              maxLabelsPerFrame_;
     Nn::LabelIndex      blankLabelIndex_;

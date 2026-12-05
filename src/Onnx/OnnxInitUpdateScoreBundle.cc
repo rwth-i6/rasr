@@ -110,7 +110,7 @@ Core::Expected<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::initialState(Sessi
     std::vector<Value> sessionOutputs = TRY(std::move(runResult));
 
     Core::StopWatch::Scope marshallingTimer(marshallingTime_);
-    return OnnxNamedValuesRef(Core::ref(new OnnxNamedValues(std::move(stateNames), std::move(sessionOutputs))));
+    return std::make_shared<OnnxNamedValues>(std::move(stateNames), std::move(sessionOutputs));
 }
 
 Core::Expected<std::vector<OnnxNamedValuesRef>> OnnxInitUpdateScoreBundle::updatedStates(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
@@ -150,7 +150,7 @@ Core::Expected<std::vector<OnnxNamedValuesRef>> OnnxInitUpdateScoreBundle::updat
         for (size_t i = 0ul; i < sessionOutputs.size(); ++i) {
             stateValues.push_back(sessionOutputs[i].slice(b, b + 1, 0));
         }
-        newHiddenStates.push_back(Core::ref(new OnnxNamedValues({stateNames.begin(), stateNames.end()}, std::move(stateValues))));
+        newHiddenStates.push_back(std::make_shared<OnnxNamedValues>(std::vector<std::string>(stateNames.begin(), stateNames.end()), std::move(stateValues)));
     }
 
     return newHiddenStates;

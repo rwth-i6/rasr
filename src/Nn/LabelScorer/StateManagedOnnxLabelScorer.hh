@@ -16,6 +16,8 @@
 #ifndef STATE_MANAGED_ONNX_LABEL_SCORER_HH
 #define STATE_MANAGED_ONNX_LABEL_SCORER_HH
 
+#include <unordered_map>
+
 #include <Core/FIFOCache.hh>
 #include <Onnx/Model.hh>
 
@@ -37,6 +39,9 @@ struct StateManagedOnnxScoringContext : public ScoringContext {
     mutable Core::Ref<StateManagedOnnxScoringContext const> parent;
 
     mutable std::shared_ptr<HistoryState> state;
+
+    // Only set once the parent is cut, since the scores can't be recomputed afterwards
+    mutable std::shared_ptr<std::vector<Score>> scores;
 
     StateManagedOnnxScoringContext(HistoryState&& initialState);
     StateManagedOnnxScoringContext(std::vector<LabelIndex>&&                       labelSeq,
@@ -119,8 +124,13 @@ private:
     void setupEncoderStatesValue();
     void setupEncoderStatesSizeValue();
 
+    // Score vectors that have been looked up or computed during one `computeScoreAccessors` call.
+    // Unlike the score cache, entries can't be evicted while the call still needs them.
+    using ResolvedScoreMap = std::unordered_map<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
+
     // Forward a batch of scoringContexts through the ONNX model and put the resulting states and scores into the caches
-    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch);
+    // and the scores into `resolvedScores`
+    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ResolvedScoreMap& resolvedScores);
 
     void logScoringBreakdown() const override;
 };

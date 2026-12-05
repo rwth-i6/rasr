@@ -147,6 +147,11 @@ const Core::ParameterInt LexiconfreeRNNTTimesyncBeamSearch::paramNumHistogramBin
         100,
         2);
 
+const Core::ParameterBool LexiconfreeRNNTTimesyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterFloat LexiconfreeRNNTTimesyncBeamSearch::paramLengthNormScale(
         "length-norm-scale",
         "Exponent of length for the hypothesis length normalization. Scaled scores are computed as score / length^length_norm_scale.",
@@ -208,6 +213,7 @@ LexiconfreeRNNTTimesyncBeamSearch::LexiconfreeRNNTTimesyncBeamSearch(Core::Confi
         : Core::Component(config),
           SearchAlgorithmV2(config),
           scoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           lengthNormScale_(paramLengthNormScale(config)),
           maxLabelsPerFrame_(paramMaxLabelsPerFrame(config)),
           blankLabelIndex_(paramBlankLabelIndex(config)),
@@ -1001,6 +1007,12 @@ void LexiconfreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& eleme
         return;
     }
 
+    if (not histogramPruningEnabled_ and elements.size() > maxBeamSize) {
+        // Plain max beam size pruning: keep exactly the maxBeamSize best elements
+        std::nth_element(elements.begin(), elements.begin() + maxBeamSize, elements.end(), [&scoreFn](auto const& a, auto const& b) { return scoreFn(a) < scoreFn(b); });
+        elements.resize(maxBeamSize);
+    }
+
     if (elements.size() <= maxBeamSize and relativeThreshold == Core::Type<Score>::max) {
         // Neither relative score pruning nor max beam size pruning triggers
         return;
@@ -1028,7 +1040,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& eleme
         absoluteThreshold = lowerScore + relativeThreshold;
     }
 
-    // Prune by max beam size, approximated via a histogram instead of an exact nth_element
+    // Prune by max beam size, approximated via a histogram (unless enable-histogram-pruning is false, see above)
     if (elements.size() > maxBeamSize) {
         scoreHistogram_.clear();
         scoreHistogram_.setLimits(lowerScore, upperScore);

@@ -77,17 +77,17 @@ public:
     PrefixSpeechLmOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
     virtual ~PrefixSpeechLmOnnxLabelScorer() = default;
 
-    void addInput(DataView const& input) override;
+    Core::Status addInput(DataView const& input) override;
 
-    ScoringContextRef getInitialScoringContext() override;
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
 
 protected:
     void resetInternal() override;
 
-    std::optional<ScoreAccessorRef>              computeScoreAccessor(ScoringContextRef scoringContext) override;
-    std::vector<std::optional<ScoreAccessorRef>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
-    size_t                                       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
+    size_t       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
     using Precursor    = BufferedLabelScorer;
@@ -157,8 +157,8 @@ private:
     // Whether the prompt and encoder states have been prefilled for the current segment
     bool isPrefilled() const;
 
-    void        setupInitialStates();
-    Onnx::Value createEncoderStatesValue() const;
+    Core::Status setupInitialStates();
+    Onnx::Value  createEncoderStatesValue() const;
 
     // Scores and states needed within one `computeScoreAccessors` call. They are held here from when they are looked up
     // or computed, since `FIFOCache::put` can evict cache entries before they are read back.
@@ -170,7 +170,7 @@ private:
 
     // Forward a batch of scoringContexts through the step ONNX model and put the resulting states and scores into the caches
     // and into `resolvedEntries`
-    void cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch, ResolvedEntryMap& resolvedEntries);
+    Core::Status cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch, ResolvedEntryMap& resolvedEntries);
 
     void logScoringBreakdown() const override;
 };

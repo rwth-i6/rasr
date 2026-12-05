@@ -30,6 +30,7 @@ namespace Python {
  * See https://pybind11.readthedocs.io/en/stable/advanced/classes.html for the "trampoline" pattern.
  *
  * The python methods return their results and raise exceptions, which are turned into an error with code `Unknown`.
+ * Exceptions that are not an `Exception`, e.g. `KeyboardInterrupt`, propagate unchanged.
  * `token_str_to_id` returns `None` for tokens that are not part of the vocabulary, which gives `NotFound`.
  *
  * Hidden like its base `py::trampoline_self_life_support`, which `py::smart_holder` requires.

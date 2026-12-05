@@ -51,7 +51,13 @@ Core::Expected<T> callOverride(Nn::LabelScorer const* self, char const* name, Ar
             return method(args...).template cast<T>();
         }
     }
-    catch (std::exception const& exception) {  // Python exceptions and pybind11 cast errors
+    catch (py::error_already_set& exception) {
+        if (not exception.matches(PyExc_Exception)) {
+            throw;  // KeyboardInterrupt, SystemExit: not errors of the label scorer
+        }
+        return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Python label scorer error in `") + name + "`: " + exception.what()));
+    }
+    catch (std::exception const& exception) {  // pybind11 cast errors
         return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Python label scorer error in `") + name + "`: " + exception.what()));
     }
 }

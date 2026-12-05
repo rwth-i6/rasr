@@ -31,7 +31,7 @@ namespace Python {
  * and performs conversion between "C++ types" such as `DataView` and `ScoringContext`
  * and "Python types" such as `py::array` and `py::object`.
  * Exceptions raised by the python methods, except `reset` and `allowed_transition_types`, are turned into an error
- * with code `Unknown`.
+ * with code `Unknown`. Exceptions that are not an `Exception`, e.g. `KeyboardInterrupt`, propagate unchanged.
  *
  * See https://pybind11.readthedocs.io/en/stable/advanced/classes.html for official documentation
  * on the "trampoline" pattern.

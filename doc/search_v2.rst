@@ -1565,7 +1565,8 @@ scorer, or used as the ``decoder`` of an ``encoder-decoder`` label scorer.
 * An exception raised in ``signal_no_more_features``, ``get_initial_scoring_context``, ``extended_scoring_context``,
   ``add_inputs`` or ``compute_scores_with_times``, or a result of the wrong type, makes the search stop the current
   segment and raise a ``RuntimeError`` with the exception's message, see the error handling of ``SearchAlgorithm``
-  above.
+  above. ``KeyboardInterrupt``, ``SystemExit`` and other exceptions that don't derive from ``Exception`` propagate
+  unchanged.
 * A native label scorer wrapping a Python one exposes ``get_sub_scorer(index=0)`` on ``ScaledLabelScorer``
   (e.g. to reach into a ``combine`` or ``encoder-decoder`` scorer instance from Python at runtime) and
   ``set_scale``/``scale`` for adjusting its log-linear weight without touching the config.

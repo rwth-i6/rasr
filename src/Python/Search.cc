@@ -160,7 +160,7 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
 
         while (true) {
             auto nextState = nBestLattice->getState(arc->target());
-            auto endTime   = boundaries->time(nextState);
+            auto endTime   = boundaries->time(nextState->id());
 
             if (arc->input() != Fsa::Epsilon) {
                 auto label = alphabet->symbol(arc->input());

@@ -120,6 +120,10 @@ FullContextOnnxLabelScorer::FullContextOnnxLabelScorer(Core::Configuration const
     historyName_           = onnxModel_->mapping.getOnnxName("history");
     historySizeName_       = onnxModel_->mapping.getOnnxName("history-size");
     scoresName_            = onnxModel_->mapping.getOnnxName("scores");
+
+    if (inputFeatureName_.empty() and encoderStatesName_.empty()) {
+        error() << "At least one of 'input-feature' or 'encoder-states' must be mapped in the ONNX io-map";
+    }
 }
 
 void FullContextOnnxLabelScorer::resetInternal() {

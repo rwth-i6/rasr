@@ -867,6 +867,59 @@ void LexiconfreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optio
     }
 }
 
+void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
+    // Assume the output labels are stored as lexicon lemma orth and ordered consistently with NN output index
+    auto        lemmas           = lexicon_->lemmas();
+    auto const& labelScorer      = labelScorers_.front();
+    Score       currentBestScore = Core::Type<Score>::max;
+
+    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+        auto const& hyp           = beam_[hypIndex];
+        auto        contextIndex  = hypIndexToContextIndexMap_[hypIndex];
+        auto const& scoreAccessor = scoreAccessors[contextIndex];
+        if (not scoreAccessor) {
+            // No extensions for hyps that couldn't be scored
+            continue;
+        }
+        auto const& denseScores = denseScoreSpans[contextIndex];
+        auto        scoreTime   = scoreTimes[contextIndex];
+
+        auto selectedTokens = selectTokens(denseScores, hyp.currentToken);
+
+        // Iterate over possible successors
+        for (auto tokenIdx : selectedTokens) {
+            auto const* lemma = lemmas.first[tokenIdx];
+            // Don't score the sentence-end token
+            if (tokenIdx == sentenceEndLabelIndex_) {
+                continue;
+            }
+            auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
+            auto extScore       = hyp.score;
+            auto extTime        = hyp.trace->time;
+            if (labelScorer->scoresTransition(transitionType)) {
+                extScore += (denseScores and tokenIdx < denseScores->size())
+                                    ? (*denseScores)[tokenIdx]
+                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extTime = std::max(extTime, scoreTime);
+            }
+
+            // Pre-prune based on score before creating extension instance and appending to list
+            if (useScorePruning_.front() and extScore > currentBestScore + scoreThresholds_.front()) {
+                continue;
+            }
+            currentBestScore = std::min(currentBestScore, extScore);
+
+            extensions_.push_back(
+                    {.nextToken      = tokenIdx,
+                     .pron           = lemma->pronunciations().first,
+                     .score          = extScore,
+                     .timeframe      = extTime,
+                     .transitionType = transitionType,
+                     .baseHypIndex   = hypIndex});
+        }
+    }
+}
+
 std::span<Nn::LabelIndex const> LexiconfreeTimesyncBeamSearch::selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken) {
     if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not denseScores) {
         return allTokens_;
@@ -922,59 +975,6 @@ std::span<Nn::LabelIndex const> LexiconfreeTimesyncBeamSearch::selectTokens(std:
     std::sort(selectedTokens_.begin(), selectedTokens_.end());
 
     return selectedTokens_;
-}
-
-void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
-    // Assume the output labels are stored as lexicon lemma orth and ordered consistently with NN output index
-    auto        lemmas           = lexicon_->lemmas();
-    auto const& labelScorer      = labelScorers_.front();
-    Score       currentBestScore = Core::Type<Score>::max;
-
-    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
-        auto const& hyp           = beam_[hypIndex];
-        auto        contextIndex  = hypIndexToContextIndexMap_[hypIndex];
-        auto const& scoreAccessor = scoreAccessors[contextIndex];
-        if (not scoreAccessor) {
-            // No extensions for hyps that couldn't be scored
-            continue;
-        }
-        auto const& denseScores = denseScoreSpans[contextIndex];
-        auto        scoreTime   = scoreTimes[contextIndex];
-
-        auto selectedTokens = selectTokens(denseScores, hyp.currentToken);
-
-        // Iterate over possible successors
-        for (auto tokenIdx : selectedTokens) {
-            auto const* lemma = lemmas.first[tokenIdx];
-            // Don't score the sentence-end token
-            if (tokenIdx == sentenceEndLabelIndex_) {
-                continue;
-            }
-            auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
-            auto extScore       = hyp.score;
-            auto extTime        = hyp.trace->time;
-            if (labelScorer->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
-                extTime = std::max(extTime, scoreTime);
-            }
-
-            // Pre-prune based on score before creating extension instance and appending to list
-            if (useScorePruning_.front() and extScore > currentBestScore + scoreThresholds_.front()) {
-                continue;
-            }
-            currentBestScore = std::min(currentBestScore, extScore);
-
-            extensions_.push_back(
-                    {.nextToken      = tokenIdx,
-                     .pron           = lemma->pronunciations().first,
-                     .score          = extScore,
-                     .timeframe      = extTime,
-                     .transitionType = transitionType,
-                     .baseHypIndex   = hypIndex});
-        }
-    }
 }
 
 void LexiconfreeTimesyncBeamSearch::updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {

@@ -768,67 +768,6 @@ void LexiconfreeLabelsyncBeamSearch::readOutScoreAccessors(std::vector<std::opti
     }
 }
 
-std::span<Nn::LabelIndex const> LexiconfreeLabelsyncBeamSearch::selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken) {
-    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not denseScores) {
-        return allTokens_;
-    }
-
-    auto numTokens         = allTokens_.size();
-    auto numScorableTokens = std::min(denseScores->size(), numTokens);
-    if (maxExtensionsPerHyp_ >= numScorableTokens) {
-        return allTokens_;
-    }
-
-    // The dense score is only part of the extension score if the transition is scored. Otherwise, the tokens can't
-    // be ranked, so we don't limit them. All tokens except sentence-end have the same transition type.
-    auto const& labelScorer    = labelScorers_.front();
-    auto        transitionType = currentToken == Nn::invalidLabelIndex ? Nn::TransitionType::INITIAL_LABEL : Nn::TransitionType::LABEL_TO_LABEL;
-    if (not labelScorer->scoresTransition(transitionType)) {
-        return allTokens_;
-    }
-
-    // Max-heap of the best tokens so far
-    auto& heap = tokenSelectionHeap_;
-    heap.clear();
-    heap.reserve(maxExtensionsPerHyp_);
-    selectedTokens_.clear();
-
-    for (Nn::LabelIndex tokenIdx = 0ul; tokenIdx < numScorableTokens; ++tokenIdx) {
-        // Sentence-end is always kept if it has its own pruning pool (separate pruning) or if its transition is not
-        // scored, so it can't be ranked
-        if (tokenIdx == sentenceEndLabelIndex_ and (pruningStrategyType_ == PruningStrategySeparate or not labelScorer->scoresTransition(Nn::TransitionType::SENTENCE_END))) {
-            selectedTokens_.push_back(tokenIdx);
-            continue;
-        }
-
-        auto score = (*denseScores)[tokenIdx];
-        if (heap.size() < maxExtensionsPerHyp_) {
-            heap.emplace_back(score, tokenIdx);
-            std::push_heap(heap.begin(), heap.end());
-        }
-        else if (score < heap.front().first) {
-            // Tokens are scanned in ascending order, so an equal score never beats the worst selected token
-            std::pop_heap(heap.begin(), heap.end());
-            heap.back() = {score, tokenIdx};
-            std::push_heap(heap.begin(), heap.end());
-        }
-    }
-
-    for (auto const& entry : heap) {
-        selectedTokens_.push_back(entry.second);
-    }
-
-    // Tokens without dense score are always kept because dropping them would change the results
-    for (Nn::LabelIndex tokenIdx = numScorableTokens; tokenIdx < numTokens; ++tokenIdx) {
-        selectedTokens_.push_back(tokenIdx);
-    }
-
-    // Keep lexicon order
-    std::sort(selectedTokens_.begin(), selectedTokens_.end());
-
-    return selectedTokens_;
-}
-
 void LexiconfreeLabelsyncBeamSearch::createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     // Assume the output labels are stored as lexicon lemma orth and ordered consistently with NN output index
     auto        lemmas                     = lexicon_->lemmas();
@@ -900,6 +839,67 @@ void LexiconfreeLabelsyncBeamSearch::createExtensions(std::vector<std::optional<
                      .isActive       = not terminated});
         }
     }
+}
+
+std::span<Nn::LabelIndex const> LexiconfreeLabelsyncBeamSearch::selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken) {
+    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not denseScores) {
+        return allTokens_;
+    }
+
+    auto numTokens         = allTokens_.size();
+    auto numScorableTokens = std::min(denseScores->size(), numTokens);
+    if (maxExtensionsPerHyp_ >= numScorableTokens) {
+        return allTokens_;
+    }
+
+    // The dense score is only part of the extension score if the transition is scored. Otherwise, the tokens can't
+    // be ranked, so we don't limit them. All tokens except sentence-end have the same transition type.
+    auto const& labelScorer    = labelScorers_.front();
+    auto        transitionType = currentToken == Nn::invalidLabelIndex ? Nn::TransitionType::INITIAL_LABEL : Nn::TransitionType::LABEL_TO_LABEL;
+    if (not labelScorer->scoresTransition(transitionType)) {
+        return allTokens_;
+    }
+
+    // Max-heap of the best tokens so far
+    auto& heap = tokenSelectionHeap_;
+    heap.clear();
+    heap.reserve(maxExtensionsPerHyp_);
+    selectedTokens_.clear();
+
+    for (Nn::LabelIndex tokenIdx = 0ul; tokenIdx < numScorableTokens; ++tokenIdx) {
+        // Sentence-end is always kept if it has its own pruning pool (separate pruning) or if its transition is not
+        // scored, so it can't be ranked
+        if (tokenIdx == sentenceEndLabelIndex_ and (pruningStrategyType_ == PruningStrategySeparate or not labelScorer->scoresTransition(Nn::TransitionType::SENTENCE_END))) {
+            selectedTokens_.push_back(tokenIdx);
+            continue;
+        }
+
+        auto score = (*denseScores)[tokenIdx];
+        if (heap.size() < maxExtensionsPerHyp_) {
+            heap.emplace_back(score, tokenIdx);
+            std::push_heap(heap.begin(), heap.end());
+        }
+        else if (score < heap.front().first) {
+            // Tokens are scanned in ascending order, so an equal score never beats the worst selected token
+            std::pop_heap(heap.begin(), heap.end());
+            heap.back() = {score, tokenIdx};
+            std::push_heap(heap.begin(), heap.end());
+        }
+    }
+
+    for (auto const& entry : heap) {
+        selectedTokens_.push_back(entry.second);
+    }
+
+    // Tokens without dense score are always kept because dropping them would change the results
+    for (Nn::LabelIndex tokenIdx = numScorableTokens; tokenIdx < numTokens; ++tokenIdx) {
+        selectedTokens_.push_back(tokenIdx);
+    }
+
+    // Keep lexicon order
+    std::sort(selectedTokens_.begin(), selectedTokens_.end());
+
+    return selectedTokens_;
 }
 
 void LexiconfreeLabelsyncBeamSearch::updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {

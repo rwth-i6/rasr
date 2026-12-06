@@ -1,3 +1,10 @@
+#ifndef SEARCH_TRACEBACK_HELPER_HH
+#define SEARCH_TRACEBACK_HELPER_HH
+
+#include <algorithm>
+#include <unordered_map>
+#include <vector>
+
 #include "Traceback.hh"
 
 namespace Search {
@@ -30,18 +37,19 @@ public:
      * `headTracesAreFixed`: whether the head traces in `traces` are never replaced. In some searches, the head trace of a
      * hypothesis may later be replaced by a copy with a different end time (ongoing label loops), so it doesn't qualify
      * as root trace.
+     * `boundary`: a trace that all `traces` are expected to descend from, e.g. the previous root trace. The search only
+     * walks back to it instead of to the start of the traces.
      */
-    RootTraceSearcher(const std::vector<Core::Ref<LatticeTrace>>& traces, bool headTracesAreFixed = false)
-            : rootTrace_(0) {
-        for (std::vector<Core::Ref<LatticeTrace>>::const_iterator it = traces.begin(); it != traces.end(); ++it) {
-            addTrace(it->get(), 0, true);
+    RootTraceSearcher(std::vector<Core::Ref<LatticeTrace>> const& traces, bool headTracesAreFixed = false, LatticeTrace const* boundary = nullptr)
+            : rootTrace_(nullptr) {
+        if (not addTraces(traces, boundary)) {
+            // Some trace doesn't descend from `boundary`. E.g. if no hypothesis reached sentence-end and the sentence-end
+            // fallback is off, `LexiconfreeRNNTTimesyncBeamSearch::finishSegment` replaces the beam by a fresh
+            // hypothesis. Walk back to the start instead.
+            addTraces(traces, nullptr);
         }
-
-        for (std::unordered_map<LatticeTrace*, TraceDesc>::iterator it = traces_.begin(); it != traces_.end(); ++it) {
-            if (it->second.length == 1) {
-                // This is "the" root trace
-                rootTrace_ = it->first;
-            }
+        if (not rootTrace_) {
+            return;
         }
 
         TraceDesc     desc       = traces_[rootTrace_];
@@ -70,43 +78,75 @@ public:
     }
 
 private:
-    int addTrace(LatticeTrace* trace, LatticeTrace* follower, bool has_active_hyps = false) {
-        std::unordered_map<LatticeTrace*, TraceDesc>::iterator it = traces_.find(trace);
-
-        if (it != traces_.end()) {
-            // Already there, just add follower
-            TraceDesc& desc((*it).second);
-            desc.has_active_hyps |= has_active_hyps;
-            if (follower) {
-                desc.followers.push_back(follower);
+    /*
+     * Collect the traces from each of `traces` back to `boundary`, or to the start if `boundary` is null.
+     * Returns false if some trace doesn't descend from a non-null `boundary`.
+     */
+    bool addTraces(std::vector<Core::Ref<LatticeTrace>> const& traces, LatticeTrace const* boundary) {
+        traces_.clear();
+        rootTrace_ = nullptr;
+        for (auto const& head : traces) {
+            LatticeTrace* follower = nullptr;
+            for (LatticeTrace* trace = head.get();; trace = trace->predecessor.get()) {
+                auto [it, isNew] = traces_.try_emplace(trace);
+                TraceDesc& desc  = it->second;
+                if (follower) {
+                    desc.followers.push_back(follower);
+                }
+                else {
+                    desc.has_active_hyps = true;
+                }
+                if (not isNew) {
+                    break;
+                }
+                if (trace == boundary) {
+                    rootTrace_ = trace;
+                    break;
+                }
+                if (not trace->predecessor) {
+                    if (boundary) {
+                        return false;
+                    }
+                    rootTrace_ = trace;
+                    break;
+                }
+                follower = trace;
             }
-            return desc.length;
         }
-        else {
-            // Add the predecessors, compute the length, and add the new trace + follower
-            int length = 1;
-            if (trace->predecessor) {
-                length += addTrace(trace->predecessor.get(), trace, false);
-            }
-            TraceDesc desc;
-            desc.length          = length;
-            desc.has_active_hyps = has_active_hyps;
-            if (follower) {
-                desc.followers.push_back(follower);
-            }
-            traces_.insert(std::make_pair(trace, desc));
-            return length;
-        }
+        return true;
     }
 
     struct TraceDesc {
-        int                        length;
         std::vector<LatticeTrace*> followers;
-        bool                       has_active_hyps;
+        bool                       has_active_hyps = false;
     };
 
     std::unordered_map<LatticeTrace*, TraceDesc> traces_;
     LatticeTrace*                                rootTrace_;
 };
 
+/*
+ * Common prefix of the hypotheses of a segment. Each call only walks back to the common prefix of the previous call,
+ * unless some hypothesis doesn't descend from it, e.g. at the start of a segment, where loop transitions copy the start
+ * trace. Call `reset` at the start of a segment.
+ */
+class CommonPrefixCache {
+public:
+    void reset() {
+        prefix_.reset();
+    }
+
+    // Common prefix of `traces`, see `RootTraceSearcher`. Empty if `traces` is empty.
+    Core::Ref<LatticeTrace> commonPrefix(std::vector<Core::Ref<LatticeTrace>> const& traces, bool headTracesAreFixed = false) {
+        RootTraceSearcher searcher(traces, headTracesAreFixed, prefix_.get());
+        prefix_ = searcher.rootTrace() ? Core::Ref<LatticeTrace>(searcher.rootTrace()) : Core::Ref<LatticeTrace>();
+        return prefix_;
+    }
+
+private:
+    Core::Ref<LatticeTrace> prefix_;
+};
+
 }  // namespace Search
+
+#endif  // SEARCH_TRACEBACK_HELPER_HH

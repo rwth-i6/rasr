@@ -115,6 +115,9 @@ public:
 
     LatticeTrace(LatticeTrace const& other) = delete;
 
+    // Releases the predecessor chain in a loop, so that releasing a long chain doesn't overflow the stack
+    ~LatticeTrace();
+
     /*
      * Append sibling chain to the end of the own sibling chain
      * Example: If we have sibling chains
@@ -148,16 +151,6 @@ public:
      * Write valid pronunciations of associated traceback to output stream.
      */
     void write(std::ostream& os, Core::Ref<const Bliss::PhonemeInventory> phi) const;
-
-    /*
-     * Collect lemmas of valid pronunciations of associated traceback into `lemmaSequence`.
-     */
-    void getLemmaSequence(std::vector<Bliss::Lemma*>& lemmaSequence) const;
-
-    /*
-     * Count number of items with valid pronunciations along associated traceback.
-     */
-    u32 wordCount() const;
 };
 
 /*

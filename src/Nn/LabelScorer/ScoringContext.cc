@@ -78,6 +78,4 @@ bool SeqStepScoringContext::isEqual(ScoringContextRef const& other) const {
     return labelSeqEqual(labelSeq, otherPtr->labelSeq);
 }
 
-typedef Core::Ref<SeqStepScoringContext const> FullSeqStepScoringContextRef;
-
 }  // namespace Nn

@@ -25,6 +25,7 @@
 #include "MatrixMult.hh"
 #include "Mrasta.hh"
 #include "Normalization.hh"
+#include "PeakNormalization.hh"
 #include "Preemphasis.hh"
 #include "Regression.hh"
 #include "RepeatingFramePrediction.hh"
@@ -103,6 +104,7 @@ Signal::Module_::Module_() {
     registry.registerFilter<MrastaFilteringNode>();
     registry.registerFilter<FastMatrixMultiplicationNode<f32>>();
     registry.registerFilter<NormalizationNode>();
+    registry.registerFilter<PeakNormalizationNode>();
     registry.registerFilter<PreemphasisNode>();
     registry.registerFilter<RegressionNode>();
     registry.registerFilter<SegmentClusteringNode<CorrFullCovMonoGaussianModel>>();

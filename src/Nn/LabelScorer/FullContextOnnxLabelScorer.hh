@@ -59,15 +59,15 @@ public:
     virtual ~FullContextOnnxLabelScorer() = default;
 
     // Add a single input feature to the buffer
-    void addInput(DataView const& input) override;
+    Core::Status addInput(DataView const& input) override;
 
     // Initial scoring context contains step 0 and a single start-label-index as history
-    ScoringContextRef getInitialScoringContext() override;
+    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
 
     // May increment the step by 1 (except for vertical transitions) and may append the next token to the
     // history label sequence depending on the transition type and whether loops/blanks update the history
     // or not
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
 
     // Clean up input buffer as well as cached score vectors that are no longer needed
     void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) override;
@@ -78,11 +78,11 @@ protected:
 
     // If scores for the given scoring contexts are not yet cached, prepare and run an ONNX session to
     // compute the scores and cache them
-    std::vector<std::optional<ScoreAccessorRef>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
 
     // Uses `computeScoreAccessors` internally with some wrapping for vector packing/expansion
-    std::optional<ScoreAccessorRef> computeScoreAccessor(ScoringContextRef scoringContext) override;
-    size_t                          getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    size_t       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
     using Precursor = BufferedLabelScorer;
@@ -124,7 +124,7 @@ private:
     // Forward a batch of histories through the ONNX model and put the resulting scores into the score cache.
     // The history tensor is padded to the longest one and history-size contains the true length of each entry.
     // If a per-frame input-feature is used, all histories in the batch must be based on the same timestep.
-    void forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch);
+    Core::Status forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch);
 
     // Set up encoderStatesValue_/encoderStatesSizeValue_ from the full input buffer, unless already cached
     void setupEncoderStatesValue();

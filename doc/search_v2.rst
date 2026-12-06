@@ -67,13 +67,16 @@ configuration.
 Search algorithms
 -----------------
 
-Four search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of model
-and vocabulary you use:
+Five search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of
+model and vocabulary you use:
 
 * ``lexiconfree-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required. Typical
   use case: CTC / neural monotonic transducer models.
 * ``lexiconfree-labelsync-beam-search``: label-synchronous decoding, no pronunciation lexicon required. Typical
   use case: attention encoder-decoder (AED) models and Speech LLMs.
+* ``lexiconfree-rnnt-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required, for
+  standard (non-monotonic) RNN-T/Transducer models where more than one non-blank label may be emitted per input
+  timestep.
 * ``tree-timesync-beam-search``: time-synchronous decoding over a pronunciation lexicon search tree, with a
   word-level language model. The topology of the tree itself (HMM, CTC, RNA, ...) is a separate choice,
   see :ref:`Search tree types` below.
@@ -173,7 +176,8 @@ The search algorithm is selected with the ``type`` parameter under the ``search-
 
     [*.search-algorithm]
     type = lexiconfree-timesync-beam-search
-    ; other options: lexiconfree-labelsync-beam-search, tree-timesync-beam-search, tree-labelsync-beam-search
+    ; other options: lexiconfree-labelsync-beam-search, lexiconfree-rnnt-timesync-beam-search,
+    ; tree-timesync-beam-search, tree-labelsync-beam-search
 
 If unset, ``type`` defaults to ``lexiconfree-timesync-beam-search``.
 
@@ -192,7 +196,17 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
   with exactly one value per configured label scorer, fewer values than label scorers is an error.
 * ``score-threshold`` (float list): prune hypotheses whose score is worse than the current best by more than
   this amount. Also applied once per label scorer. Default: unset, i.e. no score-based pruning is applied.
+* ``max-extensions-per-hyp`` (int): maximum number of extensions created per hypothesis. Only the labels with the best
+  scores of the first label scorer are extended. This saves time for large vocabularies if only ``max-beam-size``
+  pruning and no ``score-threshold`` is used. Has no effect if the first label scorer does not provide dense scores.
+  Default: the first ``max-beam-size`` if the first ``score-threshold`` is unset, otherwise no limit. With
+  ``enable-histogram-pruning = false``, the default does not change the best hypotheses and their scores. With
+  histogram pruning, the kept set can shift slightly, because the histogram range depends on all extensions. With a
+  single label scorer, lattices can become sparser, because extensions that would only have been recombined into
+  surviving hypotheses are not created.
 * ``num-histogram-bins`` (int): number of bins used for histogram pruning (minor effect on results/speed). Default ``100``.
+* ``enable-histogram-pruning`` (bool): if true, ``max-beam-size``-pruning is approximated via histogram pruning, which
+  may keep slightly fewer hypotheses. If false, exactly the ``max-beam-size`` best hypotheses are kept. Default ``true``.
 * ``blank-label-index`` (int): lexicon index of the blank label. Inferred automatically from a lemma with
   ``special="blank"`` if present; if neither is set, blank handling is disabled. Default: disabled.
 * ``silence-label-index`` (int): lexicon index of the silence label, inferred from ``special="silence"`` if unset.
@@ -227,7 +241,8 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
 Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end).
+#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end),
+   limited to the best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -256,12 +271,15 @@ transition model. Hypotheses are terminated by an explicit sentence-end symbol r
 input frames. Its main purpose is open-vocabulary search with attention encoder-decoder (AED) or similar
 models.
 
-* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``recombination-mode``,
+* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``enable-histogram-pruning`` (bool), ``recombination-mode``,
   ``cache-cleanup-interval``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
 * ``score-threshold`` (float list): same meaning as for ``lexiconfree-timesync-beam-search`` above. Always
   expressed in un-normalized score units, regardless of ``length-norm-scale``. When comparing hypotheses of
   different lengths (e.g. active vs. already-terminated ones), the threshold is converted into the equivalent
   length-normalized-score gap using the current best hypothesis's length.
+* ``max-extensions-per-hyp`` (int): same meaning and default as for ``lexiconfree-timesync-beam-search`` above, but
+  for the extensions of each active hypothesis. With ``pruning-strategy-type = separate``, the sentence-end extension is
+  always created in addition, because terminated extensions are pruned in their own pool.
 * ``sentence-end-label-index`` (int): lexicon index of the sentence-end label that terminates a hypothesis.
   Inferred from ``special="sentence-end"``/``special="sentence-boundary"`` if unset.
 * ``length-norm-scale`` (float): exponent for length normalization; scaled scores are computed as
@@ -288,7 +306,8 @@ models.
 Order of operations for one label-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each active hypothesis and vocab token.
+#. From the current beam, create one extension candidate for each active hypothesis and vocab token, limited to the
+   best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1`` according to ``pruning-strategy-type``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -309,6 +328,88 @@ Example config:
     length-norm-scale       = 1.0
     pruning-strategy-type   = separate
     max-labels-per-timestep = 1.2
+
+lexiconfree-rnnt-timesync-beam-search
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A time-synchronous beam search without a pronunciation lexicon, word-level language model or transition model,
+for standard (non-monotonic) RNN-T/Transducer models. Unlike ``lexiconfree-timesync-beam-search``, a hypothesis
+can emit more than one non-blank label within the same input timestep, so the search has an inner loop within
+each timestep: a hypothesis keeps being extended with further non-blank labels until it emits blank (finishing
+it for that timestep) or the per-timestep label limit is reached.
+
+* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``,
+  ``enable-histogram-pruning``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
+* ``length-norm-scale`` (float): same meaning as for ``lexiconfree-labelsync-beam-search`` above.
+  Only the beam pruning done at the end of each timestep (across that timestep's finished hypotheses)
+  uses the length-normalized score, together with the last label scorer's ``score-threshold``;
+  pruning within a timestep's inner loop always uses the raw, un-normalized score.
+* ``max-labels-per-timeframe`` (int): maximum number of non-blank labels a hypothesis may emit within a single
+  input timestep, before it is forced to finish that timestep with blank. Default ``10``.
+* ``blank-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search`` above,
+  except blank is not optional here -- this algorithm cannot function without a blank label.
+* ``sentence-end-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search``
+  above. Unlike ``lexiconfree-labelsync-beam-search``, sentence-end here is scored inline like any other
+  vocabulary token and does not stop a hypothesis from being extended further -- reaching it only sets a
+  per-hypothesis flag, consulted by ``sentence-end-fall-back`` at the very end of the segment.
+* ``sentence-end-fall-back`` (bool): only relevant if ``sentence-end-label-index`` is set. If no hypothesis has
+  emitted sentence-end by the end of the segment, controls what happens instead of failing: keep the beam as-is
+  if enabled, or produce an empty hypothesis if disabled. Default ``true``.
+* ``recombination-mode`` (``off``/``sum``/``viterbi``): whether hypotheses that reach the same label scorer
+  state get recombined into one instead of surviving the beam separately, and how their scores are combined if
+  so. ``sum`` also requires the same output token history and merges scores via log-sum-exp. ``viterbi`` ignores
+  history and just keeps the better-scoring path. ``off`` disables recombination entirely. Default ``sum``.
+* ``cache-cleanup-interval``, ``maximum-stable-delay``, ``maximum-stable-delay-pruning-interval``: same meaning
+  and defaults as for
+  ``lexiconfree-timesync-beam-search`` above.
+
+In the ``stepwise-statistics`` channel (see :ref:`Logging channels`), each ``search-step-stats`` record contains
+one ``symbol-step-stats`` record per iteration of the inner loop.
+
+Like the other ``SearchV2`` algorithms, this one supports more than one label scorer at once (see
+:ref:`Multiple label scorers and per-stage parameters`), applied one after another within each symbol step with
+intermediate ``score-threshold``/``max-beam-size`` pruning in between. The blank extensions (one per active
+hypothesis) are the exception: they are not pruned after the first label scorer, only from the second onward.
+
+Every configured label scorer should have ``vertical-label-transition = true`` set (where that parameter is
+available, e.g. :ref:`fixed-context-onnx`), so that its internal notion of time only advances on blank.
+The search itself has no way to enforce or check this, it just takes each label scorer's reported time as-is
+for a hypothesis's traceback timestamp. A label item ends at the frame it was emitted in, a blank item ends one
+frame later since blank consumes that frame. Blank is treated as pause in maximum-stable-delay pruning, which
+requires a lemma for it in the lexicon.
+
+Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
+``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
+
+#. Start the timestep with the beam from the previous timestep as the active hypotheses.
+#. Repeat, until either no active hypotheses remain or ``max-labels-per-timeframe`` non-blank labels have been
+   emitted within this timestep:
+
+   #. Score all active hypotheses with ``L_1``.
+   #. Extend each active hypothesis with blank. Add the ``L_2`` score contribution to these blank extensions,
+      add the results to this timestep's pool of finished hypotheses, and recombine equivalent ones (unless
+      ``recombination-mode = off``).
+   #. Extend each active hypothesis with every non-blank vocabulary token and prune the results with
+      score-threshold ``s_1`` and max-beam-size ``b_1``.
+   #. Add the ``L_2`` score contribution to the surviving non-blank extensions and prune them with
+      score-threshold ``s_2``.
+   #. Prune the surviving extensions with max-beam-size ``b_2`` (also dropping any that could no longer beat the
+      ``b_2``-th best finished hypothesis collected so far) to become the active hypotheses for the next
+      iteration of this loop.
+#. Prune this timestep's finished hypotheses with score-threshold ``s_2`` and max-beam-size ``b_2``, both applied
+   to the length-normalized score.
+#. The result becomes the beam for the next timestep.
+
+Example config:
+
+.. code-block:: ini
+
+    [*.search-algorithm]
+    type                     = lexiconfree-rnnt-timesync-beam-search
+    max-beam-size            = 32
+    score-threshold          = 14.0
+    blank-label-index        = 0
+    max-labels-per-timeframe = 10
 
 tree-timesync-beam-search
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -332,6 +433,7 @@ and state tying, not for scoring) and a language model, in addition to the label
 * ``word-end-score-threshold`` (float): score-based pruning of *word-end* hypotheses, relative to
   ``score-threshold``. If unset, word-end hypotheses use global score pruning. Default: unset.
 * ``num-histogram-bins`` (int): see above. Default ``100``.
+* ``enable-histogram-pruning`` (bool): see above. Also applies to ``max-word-end-beam-size``. Default ``true``.
 * ``collapse-repeated-labels`` (bool): same meaning as above, but keep the search tree topology in mind: a
   label can only "loop" where the tree actually has a matching self-loop edge for it (controlled by
   ``tree-builder-type`` and the ``allow-label-loop`` parameter, see :ref:`Search tree types`), without one there is
@@ -498,8 +600,8 @@ pronunciation) rather than being configurable as a separate parameter, so that i
 index used for the search tree itself.
 
 * ``max-beam-size``, ``max-word-end-beam-size``, ``word-end-score-threshold``, ``num-histogram-bins``,
-  ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``: same meaning and defaults
-  as for ``tree-timesync-beam-search`` above.
+  ``enable-histogram-pruning``, ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``:
+  same meaning and defaults as for ``tree-timesync-beam-search`` above.
 * ``score-threshold``: same meaning as for ``tree-timesync-beam-search`` above. Also interacts with
   ``length-norm-scale`` the same way as for ``lexiconfree-labelsync-beam-search`` above -- always expressed in
   un-normalized score units.
@@ -617,8 +719,8 @@ This means that regardless of how the search process develops in the future, the
 ``maximum-stable-delay`` pruning bounds how much the stable prefix can lag behind the current search step:
 The pruning runs every ``maximum-stable-delay-pruning-interval`` steps. After ``t`` decoded frames, the cutoff is
 ``c = t + 1 - maximum-stable-delay`` and the goal is to make sure that the stable partial traceback ends at ``c``
-or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``tree-timesync-beam-search``
-and the classic ``advanced-tree-search``.
+or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search``,
+``tree-timesync-beam-search`` and the classic ``advanced-tree-search``.
 
 1. **Reference:** the best hypothesis which has a lemma ending at ``c`` or later in its traceback or is currently
    in a pause (i.e. blank/silence segment). The earliest such lemma in the traceback is taken as the pruning root.
@@ -628,7 +730,8 @@ and the classic ``advanced-tree-search``.
    ongoing: this pause is split into two parts; before and after ``c``. Thus, if the reference contains such a pause,
    the partial pause up to ``c`` becomes the pruning root and all hypotheses that share the same partial pause are kept.
    The split is only cosmetic; it has no score contributions of its own. The score of the whole pause is attributed
-   to the remaining part. Only ``lexiconfree-timesync-beam-search`` and ``tree-timesync-beam-search`` split pauses.
+   to the remaining part. Only ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search`` and
+   ``tree-timesync-beam-search`` split pauses.
 
 Consequences:
 
@@ -874,7 +977,8 @@ history instead of a recurrent state.
   previously emitted blank/silence/repeated (looped) label is pushed into the history, or skipped over. All
   default to ``false`` (i.e. those labels do not update the history).
 * ``vertical-label-transition`` (bool): whether non-blank label transitions are "vertical", i.e. do not advance
-  the time step (relevant for certain transducer topologies). Default ``false``.
+  the time step (relevant for certain transducer topologies). Should be set to ``true`` when used with
+  :ref:`lexiconfree-rnnt-timesync-beam-search`. Default ``false``.
 * ``max-batch-size`` (int): maximum number of histories forwarded through the ONNX model in one call, hypotheses
   beyond this are split into further calls. Default unbounded.
 * Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.
@@ -1403,9 +1507,13 @@ and intermediate results:
 * ``SearchAlgorithm(config)`` : construct and initialize everything (lexicon, acoustic/language model, label
   scorer(s), search tree if needed) from a ``Configuration``.
 * ``enter_segment()`` : start a new segment; clears hypotheses/buffers left over from a previous segment.
+  Returns a ``Status``.
 * ``put_feature(feature_vector)`` : feed a single feature vector, numpy array of shape ``[F]`` or ``[1, F]``.
+  Returns a ``Status``.
 * ``put_features(feature_array)`` : feed multiple feature vectors at once, shape ``[T, F]`` or ``[1, T, F]``.
+  Returns a ``Status``.
 * ``finish_segment()`` : signal that all features for the segment have been passed; finalizes the search.
+  Returns a ``Status``.
 * ``get_current_best_traceback()`` : run any pending decode steps and return the current single-best
   ``Traceback`` (list of ``TracebackItem``). Safe to call mid-segment for streaming/partial results.
 * ``get_common_prefix()`` : return the ``Traceback`` of the stable common prefix shared by all currently active
@@ -1416,6 +1524,20 @@ and intermediate results:
 * ``recognize_segment_n_best(features, n)`` : same, but returns ``get_current_n_best_list(n)``.
 * ``model_combination()`` : return the underlying ``ModelCombination`` (see below) for accessing/adjusting
   scales at runtime.
+* ``status()`` : return the ``Status`` of the last call to one of the methods above.
+
+**Error handling:** errors during decoding, e.g. a failing ONNX model run, don't raise exceptions. Instead,
+the methods above return a ``librasr.Status`` (``ok()``, ``code()`` as a ``librasr.StatusCode`` and
+``message()``). Methods that return a result instead, such as ``get_current_best_traceback`` or
+``recognize_segment``, return an empty result on failure; check ``status()`` to tell the two apart. After a
+failure, the current segment can't be continued: until the next ``enter_segment()``, all other calls return the
+same status, or an empty result, without running the models again. Start a new segment with ``enter_segment()``:
+
+.. code-block:: python
+
+    traceback = search.recognize_segment(features)
+    if not search.status().ok():
+        print(f"Recognition failed: {search.status().message()}")
 
 **Traceback / TracebackItem:** a ``Traceback`` is a plain Python list of ``TracebackItem``, each with
 read/write attributes ``lemma`` (str), ``am_score`` (float), ``lm_score`` (float), ``start_time`` (int) and
@@ -1458,28 +1580,33 @@ subclassing ``librasr.LabelScorer`` and registering the class:
             self.buffered_inputs = []
 
         def signal_no_more_features(self):
-            pass  # mark that no further add_inputs() calls will come for this segment, if relevant
+            # mark that no further add_inputs() calls will come for this segment, if relevant
+            return librasr.Status()
 
         def get_initial_scoring_context(self):
             # any hashable python object representing "no history yet", e.g.:
-            return ()
+            return librasr.Status(), ()
 
         def allowed_transition_types(self):
             return [librasr.TransitionType.LABEL_TO_LABEL, librasr.TransitionType.LABEL_LOOP]
 
         def extended_scoring_context(self, context, next_token, transition_type):
-            return context + (next_token,)  # e.g. extend a label-history tuple
+            return librasr.Status(), context + (next_token,)  # e.g. extend a label-history tuple
 
         def add_inputs(self, inputs):
             # inputs: numpy array of shape [T, F]
             self.buffered_inputs.append(inputs)
+            return librasr.Status()
 
         def compute_scores_with_times(self, contexts):
             # contexts: list of scoring-context objects (as returned by get_initial_scoring_context /
             # extended_scoring_context) to score in one batch.
-            # Return a list with, for each context, either None (not enough input buffered yet to score it)
-            # or a tuple (score_list, timestamp).
-            return self.model.score_batch(contexts, self.buffered_inputs)
+            # Return a Status and a list with, for each context, either None (not enough input buffered yet
+            # to score it) or a tuple (score_list, timestamp).
+            try:
+                return librasr.Status(), self.model.score_batch(contexts, self.buffered_inputs)
+            except RuntimeError as e:
+                return librasr.Status(librasr.StatusCode.INTERNAL, str(e)), []
 
     librasr.register_label_scorer_type("my-torch-scorer", MyTorchLabelScorer)
 
@@ -1502,6 +1629,11 @@ scorer, or used as the ``decoder`` of an ``encoder-decoder`` label scorer.
 * Required overrides on a ``librasr.LabelScorer`` subclass: ``reset``, ``signal_no_more_features``,
   ``get_initial_scoring_context``, ``allowed_transition_types``, ``extended_scoring_context``, ``add_inputs``,
   ``compute_scores_with_times`` (signatures shown in the example above).
+* All of them except ``reset`` and ``allowed_transition_types`` return a ``librasr.Status``, either alone or as
+  the first element of a tuple together with their result. An error status makes the search stop the current
+  segment and report the status to the caller. Returning anything else, e.g. ``None`` from an override written for
+  an older version, raises a ``TypeError`` that names the method. Exceptions raised in these methods are not converted to a
+  ``Status``, so catch them and return an error status instead.
 * A native label scorer wrapping a Python one exposes ``get_sub_scorer(index=0)`` on ``ScaledLabelScorer``
   (e.g. to reach into a ``combine`` or ``encoder-decoder`` scorer instance from Python at runtime) and
   ``set_scale``/``scale`` for adjusting its log-linear weight without touching the config.
@@ -1572,7 +1704,7 @@ Tuning tips
 * For low-latency streaming use cases, set ``maximum-stable-delay`` (see :ref:`Maximum-stable-delay pruning`) to bound how many frames of output can
   still change, at the cost of small accuracy loss versus fully offline decoding.
 * ``recombination-mode = off`` can be used to debug/compare against a search without hypothesis recombination,
-  but is normally left at its default (``on``) since recombination is "free" (it never removes the best
+  but is normally left at its default (enabled) since recombination is "free" (it never removes the best
   hypothesis for a given state) and reduces the effective beam width needed for a given accuracy.
 * When the log shows ``Number of label scorers (...) exceeds/less than number of configured max beam sizes``,
   the number of whitespace-separated values in ``max-beam-size`` does not match ``num-label-scorers`` -- see

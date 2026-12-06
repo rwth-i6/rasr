@@ -1006,9 +1006,17 @@ which case the model receives both):
   features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
   input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
 
-Since histories in a batch generally differ in length, the ``history`` input is always padded to the longest history
-in the batch, and the mandatory ``history-size`` input tells the model the true length of each entry, so the model
-itself is responsible for handling the padding correctly (e.g. via masking).
+Since histories in a batch generally differ in length, the ``history`` input ([B, L]) is right-padded with label
+index ``0`` up to the longest history in the batch, and the mandatory ``history-size`` input ([B]) holds the true
+length of each entry, including the initial ``start-label-index``. The model must mask the padding itself, since
+``0`` is usually a real label. The acoustic inputs are passed once per batch, with batch dimension 1
+(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), so the model has to
+broadcast them over the B histories.
+
+The two input modes belong with different searches. ``encoder-states`` is the usual attention encoder-decoder
+setup (cross-attention over all encoder states) and is used with ``lexiconfree-labelsync-beam-search``.
+``input-feature`` feeds the encoder state of the hypothesis' current timestep, which is only meaningful when
+the timestep advances per frame, i.e. with a time-synchronous search such as ``lexiconfree-timesync-beam-search``.
 
 * ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
   ``history-size`` / ``scores``: ONNX tensor names for the respective inputs/outputs. ``history``,

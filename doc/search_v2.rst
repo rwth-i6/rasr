@@ -199,9 +199,11 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
 * ``max-extensions-per-hyp`` (int): maximum number of extensions created per hypothesis. Only the labels with the best
   scores of the first label scorer are extended. This saves time for large vocabularies if only ``max-beam-size``
   pruning and no ``score-threshold`` is used. Has no effect if the first label scorer does not provide dense scores.
-  Default: the first ``max-beam-size`` if the first ``score-threshold`` is unset, otherwise no limit. The default does
-  not change the best hypotheses and their scores, but lattices can become sparser. Smaller values make the search
-  inexact.
+  Default: the first ``max-beam-size`` if the first ``score-threshold`` is unset, otherwise no limit. With
+  ``enable-histogram-pruning = false``, the default does not change the best hypotheses and their scores. With
+  histogram pruning, the kept set can shift slightly, because the histogram range depends on all extensions. With a
+  single label scorer, lattices can become sparser, because extensions that would only have been recombined into
+  surviving hypotheses are not created.
 * ``num-histogram-bins`` (int): number of bins used for histogram pruning (minor effect on results/speed). Default ``100``.
 * ``enable-histogram-pruning`` (bool): if true, ``max-beam-size``-pruning is approximated via histogram pruning, which
   may keep slightly fewer hypotheses. If false, exactly the ``max-beam-size`` best hypotheses are kept. Default ``true``.

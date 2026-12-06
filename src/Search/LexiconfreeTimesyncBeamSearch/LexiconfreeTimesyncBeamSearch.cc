@@ -151,7 +151,8 @@ const Core::ParameterInt LexiconfreeTimesyncBeamSearch::paramMaxExtensionsPerHyp
         "max-extensions-per-hyp",
         "Maximum number of extensions per hypothesis, taking the best labels according to the first label scorer."
         " If not set, this defaults to the first max-beam-size unless the first score-threshold is set, in which case it is not limited."
-        " The default does not change the best hypotheses but can make lattices sparser. Values below the first max-beam-size make the search inexact.",
+        " With enable-histogram-pruning=false the default does not change the best hypotheses; with histogram pruning"
+        " the kept set can shift slightly. With a single label scorer, lattices can become sparser.",
         Core::Type<s32>::max,
         1);
 

@@ -73,7 +73,7 @@ Lattice::WordLatticeRef Traceback::wordLattice(Core::Ref<const Bliss::Lexicon> l
     // NOTE: This function returns a word lattice with dummy word boundaries
     Lattice::WordLatticeRef result(new Lattice::WordLattice());
     result->setFsa(lemmaPronunciationAcceptor(lexicon), Lattice::WordLattice::acousticFsa);
-    result->setWordBoundaries(Core::ref(new Lattice::WordBoundaries));
+    result->setWordBoundaries(std::make_shared<Lattice::WordBoundaries>());
     return result;
 }
 
@@ -116,8 +116,8 @@ Core::Ref<const LatticeAdaptor> LatticeTrace::buildWordLattice(Core::Ref<const B
     require(predecessor);
 
     // use default LemmaAlphabet mode of StandardWordLattice
-    Core::Ref<Lattice::StandardWordLattice> result(new Lattice::StandardWordLattice(lexicon));
-    Core::Ref<Lattice::WordBoundaries>      wordBoundaries(new Lattice::WordBoundaries);
+    auto result         = std::make_shared<Lattice::StandardWordLattice>(lexicon);
+    auto wordBoundaries = std::make_shared<Lattice::WordBoundaries>();
 
     // Map traces to lattice states
     std::unordered_map<const LatticeTrace*, Fsa::State*> stateMap;

@@ -143,6 +143,11 @@ const Core::ParameterInt LexiconfreeLabelsyncBeamSearch::paramNumHistogramBins(
         100,
         2);
 
+const Core::ParameterBool LexiconfreeLabelsyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterInt LexiconfreeLabelsyncBeamSearch::paramSentenceEndLabelIndex(
         "sentence-end-label-index",
         "Index of the sentence-end label in the lexicon."
@@ -202,6 +207,7 @@ LexiconfreeLabelsyncBeamSearch::LexiconfreeLabelsyncBeamSearch(Core::Configurati
           scoreHistogram_(paramNumHistogramBins(config)),
           activeScoreHistogram_(paramNumHistogramBins(config)),
           terminatedScoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           lengthNormScale_(paramLengthNormScale(config)),
           maxLabelsPerTimestep_(paramMaxLabelsPerTimestep(config)),
           sentenceEndLabelIndex_(paramSentenceEndLabelIndex(config)),
@@ -232,7 +238,8 @@ LexiconfreeLabelsyncBeamSearch::LexiconfreeLabelsyncBeamSearch(Core::Configurati
           numActiveHypsAfterBeamPruning_("num-active-hyps-after-beam-pruning"),
           currentSearchStep_(0ul),
           totalTimesteps_(0ul),
-          finishedSegment_(false) {
+          finishedSegment_(false),
+          searchStepsOpen_(false) {
     auto maxBeamSizes = paramMaxBeamSizes(config);
     maxBeamSizes_.insert(maxBeamSizes_.begin(), maxBeamSizes.begin(), maxBeamSizes.end());
 
@@ -339,7 +346,10 @@ bool LexiconfreeLabelsyncBeamSearch::setModelCombination(Speech::ModelCombinatio
     return true;
 }
 
-void LexiconfreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+Core::Status LexiconfreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+    // A previous segment that failed or was never finished may have left its element open
+    closeSearchSteps();
+
     initializationTime_.reset();
     featureProcessingTime_.reset();
     recognitionTime_.reset();
@@ -374,7 +384,11 @@ void LexiconfreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment const* se
     beam_.push_back(LabelHypothesis());
     beam_.front().scoringContexts.clear();
     for (auto& labelScorer : labelScorers_) {
-        beam_.front().scoringContexts.push_back(labelScorer->getInitialScoringContext());
+        auto status = labelScorer->getInitialScoringContext(beam_.front().scoringContexts.emplace_back());
+        if (not status.ok()) {
+            initializationTime_.stop();
+            return status;
+        }
     }
 
     finishedSegment_    = false;
@@ -384,41 +398,53 @@ void LexiconfreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment const* se
 
     initializationTime_.stop();
 
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
-    }
+    openSearchSteps();
+    return Core::Status();
 }
 
-void LexiconfreeLabelsyncBeamSearch::finishSegment() {
+Core::Status LexiconfreeLabelsyncBeamSearch::finishSegment() {
     featureProcessingTime_.start();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->signalNoMoreFeatures();
+        auto status = labelScorer->signalNoMoreFeatures();
+        if (not status.ok()) {
+            featureProcessingTime_.stop();
+            return closeSearchStepsOnError(status);
+        }
     }
     featureProcessingTime_.stop();
-    decodeManySteps();
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
+    unsigned numSteps;
+    auto     status = decodeManySteps(numSteps);
+    if (not status.ok()) {
+        return closeSearchStepsOnError(status);
     }
+    closeSearchSteps();
     logStatistics();
     finishedSegment_ = true;
+    return Core::Status();
 }
 
-void LexiconfreeLabelsyncBeamSearch::putFeature(Nn::DataView const& feature) {
-    featureProcessingTime_.start();
+Core::Status LexiconfreeLabelsyncBeamSearch::putFeature(Nn::DataView const& feature) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInput(feature);
+        auto status = labelScorer->addInput(feature);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
     ++totalTimesteps_;
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void LexiconfreeLabelsyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
-    featureProcessingTime_.start();
+Core::Status LexiconfreeLabelsyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInputs(features, nTimesteps);
+        auto status = labelScorer->addInputs(features, nTimesteps);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
     totalTimesteps_ += nTimesteps;
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
 Core::Ref<const Traceback> LexiconfreeLabelsyncBeamSearch::getCurrentBestTraceback() const {
@@ -459,34 +485,41 @@ Core::Ref<const LatticeTrace> LexiconfreeLabelsyncBeamSearch::getCommonPrefix() 
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool LexiconfreeLabelsyncBeamSearch::decodeStep() {
+Core::Status LexiconfreeLabelsyncBeamSearch::decodeStep(bool& stepMade) {
+    stepMade = false;
     if (finishedSegment_) {
-        return false;
+        return Core::Status();
     }
     if (currentSearchStep_ >= maxLabelsPerTimestep_ * totalTimesteps_) {
         warning() << "Terminated search due to reaching max number of label outputs given input count";
         finishedSegment_ = true;
-        return false;
+        return Core::Status();
     }
     if (std::all_of(beam_.begin(), beam_.end(), [](LabelHypothesis const& hyp) { return not hyp.isActive; })) {
         log() << "Terminated search because all hypotheses reached sentence-end";
         finishedSegment_ = true;
-        return false;
+        return Core::Status();
     }
 
     recognitionTime_.start();
 
-    bool hasExtensions = scoreAndPruneExtensions();
+    bool hasExtensions = false;
+    auto status        = scoreAndPruneExtensions(hasExtensions);
 
-    if (not hasExtensions) {
+    if (not status.ok() or not hasExtensions) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return false;
+        return closeSearchStepsOnError(status);
     }
 
     buildNewBeamTime_.start();
-    buildNewBeamFromExtensions();
+    status = buildNewBeamFromExtensions();
     buildNewBeamTime_.stop();
+    if (not status.ok()) {
+        closeStepStatistics();
+        recognitionTime_.stop();
+        return closeSearchStepsOnError(status);
+    }
 
     // Prune terminated and active hypotheses by score according to the selected pruning strategy
     size_t const finalScorerIdx = labelScorers_.size() - 1;
@@ -555,7 +588,8 @@ bool LexiconfreeLabelsyncBeamSearch::decodeStep() {
     recognitionTime_.stop();
 
     logStepStatistics();
-    return true;
+    stepMade = true;
+    return Core::Status();
 }
 
 template<typename Element>
@@ -662,7 +696,8 @@ void LexiconfreeLabelsyncBeamSearch::logOwnStatistics() const {
     statisticsChannel_ << Core::XmlClose("search-statistics");
 }
 
-bool LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
+Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions) {
+    hasExtensions = false;
     /*
      * We collect the scoring contexts that need to be passed to the LabelScorer into `scoringContexts_`.
      * `hypIndexToContextIndexMap_` maps a beam index to the position of its context in `scoringContexts_`,
@@ -697,7 +732,10 @@ bool LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_);
+            auto                   status = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_, scoreAccessors);
+            if (not status.ok()) {
+                return status;
+            }
         }
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
@@ -719,7 +757,7 @@ bool LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
         }
 
         if (extensions_.empty()) {
-            return false;
+            return Core::Status();
         }
 
         if (scorerIdx == 0ul) {
@@ -745,7 +783,7 @@ bool LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
             stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-after-intermediate-pruning", extensions_.size()) + Core::XmlAttribute("scorer", scorerIdx + 1);
         }
         if (extensions_.empty()) {
-            return false;
+            return Core::Status();
         }
 
         if (not isLastScorer) {
@@ -753,7 +791,8 @@ bool LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
         }
     }
 
-    return not extensions_.empty();
+    hasExtensions = not extensions_.empty();
+    return Core::Status();
 }
 
 void LexiconfreeLabelsyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
@@ -956,7 +995,7 @@ void LexiconfreeLabelsyncBeamSearch::prepareNextScoringContexts(size_t scorerIdx
     }
 }
 
-void LexiconfreeLabelsyncBeamSearch::buildNewBeamFromExtensions() {
+Core::Status LexiconfreeLabelsyncBeamSearch::buildNewBeamFromExtensions() {
     newBeam_.clear();
 
     for (auto const& hyp : beam_) {
@@ -971,13 +1010,18 @@ void LexiconfreeLabelsyncBeamSearch::buildNewBeamFromExtensions() {
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         newScoringContexts.reserve(labelScorers_.size());
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
+            auto status = labelScorers_[scorerIdx]->extendedScoringContext(
                     baseHyp.scoringContexts[scorerIdx],
                     extension.nextToken,
-                    extension.transitionType));
+                    extension.transitionType,
+                    newScoringContexts.emplace_back());
+            if (not status.ok()) {
+                return status;
+            }
         }
         newBeam_.push_back({baseHyp, extension, newScoringContexts, lengthNormScale_});
     }
+    return Core::Status();
 }
 
 void LexiconfreeLabelsyncBeamSearch::openStepStatistics() {
@@ -996,6 +1040,28 @@ void LexiconfreeLabelsyncBeamSearch::closeStepStatistics() {
 
     stepwiseStatisticsChannel_ << Core::XmlClose("search-step-stats");
     stepStatisticsOpen_ = false;
+}
+
+void LexiconfreeLabelsyncBeamSearch::openSearchSteps() {
+    if (stepwiseStatisticsChannel_.isOpen()) {
+        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
+        searchStepsOpen_ = true;
+    }
+}
+
+void LexiconfreeLabelsyncBeamSearch::closeSearchSteps() {
+    if (not searchStepsOpen_) {
+        return;
+    }
+    stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
+    searchStepsOpen_ = false;
+}
+
+Core::Status LexiconfreeLabelsyncBeamSearch::closeSearchStepsOnError(Core::Status status) {
+    if (not status.ok()) {
+        closeSearchSteps();
+    }
+    return status;
 }
 
 void LexiconfreeLabelsyncBeamSearch::logStepStatistics() {
@@ -1120,14 +1186,25 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         return;
     }
 
+    if (not histogramPruningEnabled_ and hypotheses.size() > pruningParams.maxBeamSize) {
+        // Plain max beam size pruning: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        hypotheses.erase(std::remove_if(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) { return isInfinite(hyp.score); }), hypotheses.end());
+        if (hypotheses.size() > pruningParams.maxBeamSize) {
+            std::nth_element(hypotheses.begin(), hypotheses.begin() + pruningParams.maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); });
+            hypotheses.resize(pruningParams.maxBeamSize);
+        }
+    }
+
     // Find ranges for score histogram and setting absolute threshold
-    Score lowerScore = Core::Type<Score>::max;
-    Score upperScore = Core::Type<Score>::min;
+    Score  lowerScore         = Core::Type<Score>::max;
+    Score  upperScore         = Core::Type<Score>::min;
+    size_t numFiniteScoreHyps = 0ul;
 
     for (auto const& hyp : hypotheses) {
-        if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+        if (isInfinite(hyp.score)) {
             continue;
         }
+        ++numFiniteScoreHyps;
         lowerScore = std::min(lowerScore, hyp.pruningScore());
         upperScore = std::max(upperScore, hyp.pruningScore());
     }
@@ -1150,9 +1227,15 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     }
 
     if (lowerScore == upperScore) {
-        // All scores are the same (usually only happens when exactly 1 hyp is active)
+        // All finite scores are the same (usually only happens when exactly 1 hyp is active)
         if (hypotheses.size() > pruningParams.maxBeamSize) {
-            hypotheses.resize(pruningParams.maxBeamSize);
+            if (numFiniteScoreHyps < hypotheses.size()) {
+                // Move the hyps with finite score to the front so that only hyps with non-finite score are cut off
+                std::stable_partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
+                    return not isInfinite(hyp.score);
+                });
+            }
+            hypotheses.resize(std::min(pruningParams.maxBeamSize, numFiniteScoreHyps));
         }
         return;
     }
@@ -1170,7 +1253,7 @@ void LexiconfreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         scoreHistogram_.setLimits(lowerScore, upperScore);
 
         for (auto const& hyp : hypotheses) {
-            if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+            if (isInfinite(hyp.score)) {
                 continue;
             }
             scoreHistogram_ += hyp.pruningScore();
@@ -1202,6 +1285,26 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
         return;
     }
 
+    if (not histogramPruningEnabled_ and elements.size() > std::min(activePruningParams.maxBeamSize, terminatedPruningParams.maxBeamSize)) {
+        // Plain max beam size pruning per pool: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        auto byScore = [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); };
+        auto cut     = [&byScore](auto begin, auto end, size_t maxBeamSize) {
+            if (static_cast<size_t>(end - begin) <= maxBeamSize) {
+                return end;
+            }
+            end = std::remove_if(begin, end, [](auto const& element) { return isInfinite(element.score); });
+            if (static_cast<size_t>(end - begin) > maxBeamSize) {
+                std::nth_element(begin, begin + maxBeamSize, end, byScore);
+                end = begin + maxBeamSize;
+            }
+            return end;
+        };
+        auto activeEnd = std::partition(elements.begin(), elements.end(), [](auto const& element) { return element.isActive; });
+        // Terminated pool first, so that activeEnd stays valid
+        elements.erase(cut(activeEnd, elements.end(), terminatedPruningParams.maxBeamSize), elements.end());
+        elements.erase(cut(elements.begin(), activeEnd, activePruningParams.maxBeamSize), activeEnd);
+    }
+
     static constexpr size_t activeIdx     = 0ul;
     static constexpr size_t terminatedIdx = 1ul;
     static constexpr size_t numPools      = 2ul;
@@ -1222,7 +1325,7 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
         size_t const poolIdx = element.isActive ? activeIdx : terminatedIdx;
         ++numElements[poolIdx];
 
-        if (Math::isinf(element.score) or element.score >= Core::Type<Score>::max) {
+        if (isInfinite(element.score)) {
             continue;
         }
 
@@ -1275,9 +1378,7 @@ void LexiconfreeLabelsyncBeamSearch::separateScorePruning(
                 histograms[poolIdx]->setLimits(lowerScores[poolIdx], upperScores[poolIdx]);
 
                 for (auto const& element : elements) {
-                    if (element.isActive == active and
-                        not Math::isinf(element.score) and
-                        element.score < Core::Type<Score>::max) {
+                    if (element.isActive == active and not isInfinite(element.score)) {
                         *histograms[poolIdx] += element.pruningScore();
                     }
                 }

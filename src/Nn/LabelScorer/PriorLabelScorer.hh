@@ -23,7 +23,7 @@ public:
 
 protected:
     // Gets a prior-corrected accessor for the buffered scores at the requested step
-    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     const bool negateInput_;

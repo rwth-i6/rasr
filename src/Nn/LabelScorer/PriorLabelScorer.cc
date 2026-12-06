@@ -75,12 +75,12 @@ PriorLabelScorer::PriorLabelScorer(Core::Configuration const& config)
     }
 }
 
-Core::Status PriorLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
-    auto status = StepwiseNoOpLabelScorer::computeScoreAccessor(scoringContext, scoreAccessor);
-    if (status.ok() and scoreAccessor) {
+Core::Expected<std::optional<ScoreAccessorRef>> PriorLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::optional<ScoreAccessorRef> scoreAccessor = TRY(StepwiseNoOpLabelScorer::computeScoreAccessor(scoringContext));
+    if (scoreAccessor) {
         scoreAccessor = Core::ref(new PriorScoreAccessor(*scoreAccessor, negateInput_, prior_));
     }
-    return status;
+    return scoreAccessor;
 }
 
 }  // namespace Nn

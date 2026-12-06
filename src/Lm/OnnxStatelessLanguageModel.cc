@@ -169,13 +169,12 @@ void OnnxStatelessLm::scoreBatch() const {
     sessionInputs.emplace_back(inputTokensName_, Onnx::Value::create(tokenMat, true));
     sessionInputs.emplace_back(inputLengthsName_, Onnx::Value::create(lengthVec));
 
-    std::vector<Onnx::Value> sessionOutputs;
-    auto                     status = onnxModel_.session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
-    if (not status.ok()) {
-        throw std::runtime_error(status.message());
+    auto sessionOutputs = onnxModel_.session.run(std::move(sessionInputs), {scoresName_});
+    if (not sessionOutputs) {
+        throw std::runtime_error(sessionOutputs.error().message());
     }
 
-    Onnx::Value scoreOutput(std::move(sessionOutputs.front()));  // Only one session output
+    Onnx::Value scoreOutput(std::move(sessionOutputs->front()));  // Only one session output
 
     b = 0ul;
     for (auto* descriptor : descriptors) {

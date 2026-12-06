@@ -16,6 +16,7 @@
 #ifndef _PYTHON_SEARCH_HH
 #define _PYTHON_SEARCH_HH
 
+#include <Core/Expected.hh>
 #include <Flf/LatticeHandler.hh>
 #include <Flf/Lexicon.hh>
 #include <Search/SearchV2.hh>
@@ -38,6 +39,10 @@ struct TracebackItem {
 
 typedef std::vector<TracebackItem> Traceback;
 
+/*
+ * Methods that run the search return an error if it fails. After an error, the current segment can't be continued:
+ * until the next `enterSegment`, all other calls return this error without running the search.
+ */
 class SearchAlgorithm : public Core::Component {
 public:
     SearchAlgorithm(const Core::Configuration& c);
@@ -47,10 +52,6 @@ public:
 
     // Return the model combination used by the search.
     Speech::ModelCombination& modelCombination();
-
-    // Status of the last call. After a non-OK status, the current segment can't be continued:
-    // until the next `enterSegment`, all other calls return this status (or an empty result) without running the search.
-    Core::Status status() const;
 
     // Call at the beginning of a new segment.
     // Opens a `segment` element in the log that groups everything logged until `finishSegment`.
@@ -67,22 +68,22 @@ public:
     Core::Status putFeatures(py::array_t<f32> const& features);
 
     // Return the current best result. May contain unstable results.
-    // The getters below decode first. If that fails, they return an empty result and set `status`.
-    Traceback getCurrentBestTraceback();
+    // The getters below decode first.
+    Core::Expected<Traceback> getCurrentBestTraceback();
 
     // Return the current stable result, i.e. common prefix of all current search hypotheses.
-    Traceback getCommonPrefix();
+    Core::Expected<Traceback> getCommonPrefix();
 
     // Return the current best n-best list. May contain unstable results.
-    std::vector<Traceback> getCurrentNBestList(size_t nBestSize);
+    Core::Expected<std::vector<Traceback>> getCurrentNBestList(size_t nBestSize);
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns the recognition result
-    Traceback recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
+    Core::Expected<Traceback> recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns a n-best list of recognition results
-    std::vector<Traceback> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
+    Core::Expected<std::vector<Traceback>> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
 
 private:
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;
@@ -90,10 +91,13 @@ private:
     Flf::LexiconRef                            lexicon_;
     Speech::ModelCombination                   modelCombination_;
 
-    Core::Status status_;
+    Core::Status status_;  // Error of the current segment, if any
 
     bool   segmentOpen_  = false;  // Whether a `segment` log element is currently open
     size_t segmentIndex_ = 0ul;    // Running index of the current segment, used to identify it in the log
+
+    // Decode as many steps as possible, unless the current segment already failed
+    Core::Status decode();
 
     Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
 

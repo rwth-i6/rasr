@@ -51,7 +51,8 @@ namespace Nn {
  *    sequence, scoring only starts once all features of the segment have been passed
  *    (i.e. after `signalNoMoreFeatures`), and the input buffer is never trimmed.
  * Both can also be mapped at once, in which case the model receives both the current
- * frame and the full sequence.
+ * frame and the full sequence. If neither is mapped, the model is history-only (e.g. a
+ * feed-forward language model): features are then neither buffered nor waited for.
  */
 class FullContextOnnxLabelScorer : public BufferedLabelScorer {
 public:
@@ -109,6 +110,11 @@ private:
     std::string historyName_;
     std::string historySizeName_;
     std::string scoresName_;
+
+    // Which acoustic input the ONNX model takes, derived from the inputs mapped in its io-map.
+    // If neither is set, the model is history-only (e.g. a feed-forward LM) and features are neither buffered nor waited for.
+    bool usesCurrentFeature_;  // "input-feature": the feature at the context's step, so contexts are grouped by step
+    bool usesAllFeatures_;     // "encoder-states" (optionally with "encoder-states-size"): the whole segment, so the buffer is kept and scoring waits for its end
 
     // Store the onnx values with all encoder states and lengths inside so that it doesn't have to be recomputed every time
     Onnx::Value encoderStatesValue_;

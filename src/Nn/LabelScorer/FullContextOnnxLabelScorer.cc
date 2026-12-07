@@ -121,8 +121,11 @@ FullContextOnnxLabelScorer::FullContextOnnxLabelScorer(Core::Configuration const
     historySizeName_       = onnxModel_->mapping.getOnnxName("history-size");
     scoresName_            = onnxModel_->mapping.getOnnxName("scores");
 
-    if (inputFeatureName_.empty() and encoderStatesName_.empty()) {
-        error() << "At least one of 'input-feature' or 'encoder-states' must be mapped in the ONNX io-map";
+    usesCurrentFeature_ = not inputFeatureName_.empty();
+    usesAllFeatures_    = not encoderStatesName_.empty();
+
+    if (not encoderStatesSizeName_.empty() and encoderStatesName_.empty()) {
+        error() << "'encoder-states-size' is mapped in the ONNX io-map, but 'encoder-states' is not";
     }
 }
 
@@ -137,6 +140,11 @@ void FullContextOnnxLabelScorer::resetInternal() {
 }
 
 Core::Status FullContextOnnxLabelScorer::addInput(DataView const& input) {
+    // A history-only model never reads the features, so they are not buffered either
+    if (not usesCurrentFeature_ and not usesAllFeatures_) {
+        return Core::Status();
+    }
+
     auto status = Precursor::addInput(input);
 
     if (not encoderStatesValue_.empty()) {  // Any previously computed encoder-states values are outdated now, so reset them
@@ -154,7 +162,7 @@ Core::Status FullContextOnnxLabelScorer::getInitialScoringContext(ScoringContext
 }
 
 size_t FullContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
-    if (encoderStatesName_ != "" or encoderStatesSizeName_ != "") {
+    if (usesAllFeatures_) {
         // Full encoder-states sequence is needed for every scoring call, so the input buffer must not be trimmed
         return 0u;
     }
@@ -253,7 +261,7 @@ Core::Status FullContextOnnxLabelScorer::computeScoreAccessors(std::vector<Scori
         return Core::Status();
     }
 
-    if ((encoderStatesName_ != "" or encoderStatesSizeName_ != "") and (expectMoreFeatures_ or bufferSize() == 0)) {
+    if (usesAllFeatures_ and (expectMoreFeatures_ or bufferSize() == 0)) {
         // Only allow scoring once all encoder states have been passed
         countUncomputedAccessors(scoringContexts.size());
         return Core::Status();
@@ -281,12 +289,12 @@ Core::Status FullContextOnnxLabelScorer::computeScoreAccessors(std::vector<Scori
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
         auto step = seqStepScoringContexts[contextIndex]->currentStep;
 
-        // If no input exists for this step (e.g. past the end of the segment), this context can't be forwarded
-        if (not getInput(step)) {
+        // If the model reads features and none exists for this step (e.g. past the end of the segment), this context can't be forwarded
+        if ((usesCurrentFeature_ or usesAllFeatures_) and not getInput(step)) {
             continue;
         }
 
-        size_t groupKey = inputFeatureName_ != "" ? step : 0ul;
+        size_t groupKey = usesCurrentFeature_ ? step : 0ul;
 
         contextsByTimestep[groupKey].push_back(contextIndex);
     }
@@ -355,7 +363,7 @@ Core::Status FullContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef 
 }
 
 SeqStepScoringContextRef FullContextOnnxLabelScorer::cacheKey(SeqStepScoringContextRef const& scoringContext) const {
-    if (inputFeatureName_ != "") {
+    if (usesCurrentFeature_) {
         return scoringContext;
     }
     return Core::ref(new SeqStepScoringContext(scoringContext->labelSeq, 0ul));

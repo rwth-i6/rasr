@@ -164,7 +164,7 @@ const Core::ParameterString PrefixSpeechLmOnnxLabelScorer::paramSuffixPrompt(
 
 const Core::ParameterIntVector PrefixSpeechLmOnnxLabelScorer::paramInitialPromptLabels(
         "initial-prompt-labels",
-        "Token ids for the prompt fed into the LM before the input features. Alternative to `initial-prompt`.",
+        "Space-separated token ids for the prompt fed into the LM before the input features. Alternative to `initial-prompt`.",
         "",
         0,
         Core::Type<s32>::max,
@@ -172,7 +172,7 @@ const Core::ParameterIntVector PrefixSpeechLmOnnxLabelScorer::paramInitialPrompt
 
 const Core::ParameterIntVector PrefixSpeechLmOnnxLabelScorer::paramSuffixPromptLabels(
         "suffix-prompt-labels",
-        "Token ids for the prompt fed into the LM after the input features. Alternative to `suffix-prompt`.",
+        "Space-separated token ids for the prompt fed into the LM after the input features. Alternative to `suffix-prompt`.",
         "",
         0,
         Core::Type<s32>::max,
@@ -446,6 +446,12 @@ std::vector<s32> PrefixSpeechLmOnnxLabelScorer::getPromptLabels(Core::ParameterS
                                                                 Tokenizer::AbstractTokenizer const* tokenizer) const {
     std::string text   = textParam(config);
     auto        labels = labelsParam(config);
+
+    // An unparsable vector is only reported and replaced by an empty one, which would silently drop the prompt
+    std::string rawLabels;
+    if (labels.empty() and config.get(labelsParam.name(), rawLabels) and not rawLabels.empty()) {
+        criticalError("Could not parse `%s` = \"%s\", expected space-separated token ids", labelsParam.name().c_str(), rawLabels.c_str());
+    }
 
     if (text.empty()) {
         return std::vector<s32>(labels.begin(), labels.end());

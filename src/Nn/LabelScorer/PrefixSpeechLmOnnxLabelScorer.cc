@@ -239,6 +239,11 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
     stepPrefixLengthName_               = stepOnnxModel_->mapping.getOnnxName("prefix-length");
     stepScoresName_                     = stepOnnxModel_->mapping.getOnnxName("scores");
 
+    // A state without a time axis (e.g. of an LSTM) has no prefix length that could be fed
+    if (not stateManager_->requiresAllParentStates() and not stepPrefixLengthName_.empty()) {
+        criticalError("`prefix-length` is only supported with state managers that keep all parent states (transformer*)");
+    }
+
     // Only needed to tokenize the prompts, hence not kept beyond the constructor
     Tokenizer::TokenizerRef tokenizer;
     if (not paramInitialPrompt(config).empty() or not paramSuffixPrompt(config).empty()) {
@@ -600,15 +605,18 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
 
     verify(not stateVariables_.empty());
     verify_ge(outputs.size(), 2ul);
+    // Only states with a time axis have a prefix length; for the others (e.g. LSTM) it stays 0 and is not used
     size_t stateLength = 0ul;
-    // Find time dim and take its size as prompt length
-    for (size_t d = 1ul; d < stateVariables_.front().shape.size(); ++d) {
-        if (stateVariables_.front().shape[d] < 0l) {
-            stateLength = outputs[1].dimSize(d);
-            break;
+    if (stateManager_->requiresAllParentStates()) {
+        // Find time dim and take its size as prompt length
+        for (size_t d = 1ul; d < stateVariables_.front().shape.size(); ++d) {
+            if (stateVariables_.front().shape[d] < 0l) {
+                stateLength = outputs[1].dimSize(d);
+                break;
+            }
         }
+        verify_gt(stateLength, 0ul);
     }
-    verify_gt(stateLength, 0ul);
 
     initialScores_ = std::make_shared<std::vector<Score>>();
     outputs.front().get(0, *initialScores_);

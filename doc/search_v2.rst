@@ -238,6 +238,10 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
   Default: disabled (unbounded).
 * ``maximum-stable-delay-pruning-interval`` (int): how often (in search steps) the above pruning is applied. Default ``10``.
 
+In the traceback, a label item ends one frame after the frame its label scorers report for it. If the previous item
+was scored at the same frame (e.g. vertical label transitions of a transducer), both end at the same time, i.e. the
+later one has zero length.
+
 Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 

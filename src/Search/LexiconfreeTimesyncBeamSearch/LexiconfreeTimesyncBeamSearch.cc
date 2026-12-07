@@ -73,8 +73,10 @@ LexiconfreeTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
             break;
     }
 
-    // Only increment timeframe when not SENTENCE_END
-    auto timeframe = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    // A label ends after the frame it was scored at, sentence-end at that frame. Labels scored at the same frame
+    // as the previous item (vertical transitions) end at the same time as it.
+    auto frameEnd  = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    auto timeframe = std::max(base.trace->time, frameEnd);
     trace          = Core::ref(new LatticeTrace(
             predecessor,
             extension.pron,
@@ -942,12 +944,12 @@ void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<N
             }
             auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             auto extScore       = hyp.score;
-            auto extTime        = hyp.trace->time;
+            auto extTime        = Nn::TimeframeIndex(0);
             if (labelScorer->scoresTransition(transitionType)) {
                 extScore += (denseScores and tokenIdx < denseScores->size())
                                     ? (*denseScores)[tokenIdx]
                                     : (*scoreAccessor)->getScore(transitionType, tokenIdx);
-                extTime = std::max(extTime, scoreTime);
+                extTime = scoreTime;
             }
 
             // Pre-prune based on score before creating extension instance and appending to list
@@ -1157,7 +1159,7 @@ Core::Status LexiconfreeTimesyncBeamSearch::finalizeHypotheses() {
                 {.nextToken      = sentenceEndLabelIndex_,
                  .pron           = sentenceEndLemma_->pronunciations().first,
                  .score          = hyp.score,
-                 .timeframe      = hyp.trace->time,
+                 .timeframe      = 0,
                  .transitionType = Nn::TransitionType::SENTENCE_END,
                  .baseHypIndex   = hypIndex});
     }
@@ -1225,11 +1227,16 @@ Core::Status LexiconfreeTimesyncBeamSearch::finalizeHypotheses() {
 }
 
 void LexiconfreeTimesyncBeamSearch::maximumStableDelayPruning() {
-    if (currentSearchStep_ + 1 <= maximumStableDelay_) {
+    // Count decoded frames rather than search steps, which also include vertical transitions
+    size_t numFrames = 0ul;
+    for (auto const& hyp : beam_) {
+        numFrames = std::max<size_t>(numFrames, hyp.trace->time);
+    }
+    if (numFrames + 1 <= maximumStableDelay_) {
         return;
     }
 
-    auto cutoff  = currentSearchStep_ + 1 - maximumStableDelay_;
+    auto cutoff  = numFrames + 1 - maximumStableDelay_;
     auto isPause = [this](Bliss::Lemma const* lemma) {
         if (not lemma) {
             return false;

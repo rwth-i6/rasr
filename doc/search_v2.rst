@@ -196,7 +196,17 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
   with exactly one value per configured label scorer, fewer values than label scorers is an error.
 * ``score-threshold`` (float list): prune hypotheses whose score is worse than the current best by more than
   this amount. Also applied once per label scorer. Default: unset, i.e. no score-based pruning is applied.
+* ``max-extensions-per-hyp`` (int): maximum number of extensions created per hypothesis. Only the labels with the best
+  scores of the first label scorer are extended. This saves time for large vocabularies if only ``max-beam-size``
+  pruning and no ``score-threshold`` is used. Has no effect if the first label scorer does not provide dense scores.
+  Default: the first ``max-beam-size`` if the first ``score-threshold`` is unset, otherwise no limit. With
+  ``enable-histogram-pruning = false``, the default does not change the best hypotheses and their scores. With
+  histogram pruning, the kept set can shift slightly, because the histogram range depends on all extensions. With a
+  single label scorer, lattices can become sparser, because extensions that would only have been recombined into
+  surviving hypotheses are not created.
 * ``num-histogram-bins`` (int): number of bins used for histogram pruning (minor effect on results/speed). Default ``100``.
+* ``enable-histogram-pruning`` (bool): if true, ``max-beam-size``-pruning is approximated via histogram pruning, which
+  may keep slightly fewer hypotheses. If false, exactly the ``max-beam-size`` best hypotheses are kept. Default ``true``.
 * ``blank-label-index`` (int): lexicon index of the blank label. Inferred automatically from a lemma with
   ``special="blank"`` if present; if neither is set, blank handling is disabled. Default: disabled.
 * ``silence-label-index`` (int): lexicon index of the silence label, inferred from ``special="silence"`` if unset.
@@ -231,7 +241,8 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
 Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end).
+#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end),
+   limited to the best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -260,12 +271,15 @@ transition model. Hypotheses are terminated by an explicit sentence-end symbol r
 input frames. Its main purpose is open-vocabulary search with attention encoder-decoder (AED) or similar
 models.
 
-* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``recombination-mode``,
+* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``enable-histogram-pruning`` (bool), ``recombination-mode``,
   ``cache-cleanup-interval``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
 * ``score-threshold`` (float list): same meaning as for ``lexiconfree-timesync-beam-search`` above. Always
   expressed in un-normalized score units, regardless of ``length-norm-scale``. When comparing hypotheses of
   different lengths (e.g. active vs. already-terminated ones), the threshold is converted into the equivalent
   length-normalized-score gap using the current best hypothesis's length.
+* ``max-extensions-per-hyp`` (int): same meaning and default as for ``lexiconfree-timesync-beam-search`` above, but
+  for the extensions of each active hypothesis. With ``pruning-strategy-type = separate``, the sentence-end extension is
+  always created in addition, because terminated extensions are pruned in their own pool.
 * ``sentence-end-label-index`` (int): lexicon index of the sentence-end label that terminates a hypothesis.
   Inferred from ``special="sentence-end"``/``special="sentence-boundary"`` if unset.
 * ``length-norm-scale`` (float): exponent for length normalization; scaled scores are computed as
@@ -292,7 +306,8 @@ models.
 Order of operations for one label-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each active hypothesis and vocab token.
+#. From the current beam, create one extension candidate for each active hypothesis and vocab token, limited to the
+   best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1`` according to ``pruning-strategy-type``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -323,8 +338,8 @@ can emit more than one non-blank label within the same input timestep, so the se
 each timestep: a hypothesis keeps being extended with further non-blank labels until it emits blank (finishing
 it for that timestep) or the per-timestep label limit is reached.
 
-* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``: same meaning as for
-  ``lexiconfree-timesync-beam-search`` above.
+* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``,
+  ``enable-histogram-pruning``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
 * ``length-norm-scale`` (float): same meaning as for ``lexiconfree-labelsync-beam-search`` above.
   Only the beam pruning done at the end of each timestep (across that timestep's finished hypotheses)
   uses the length-normalized score, together with the last label scorer's ``score-threshold``;
@@ -418,6 +433,7 @@ and state tying, not for scoring) and a language model, in addition to the label
 * ``word-end-score-threshold`` (float): score-based pruning of *word-end* hypotheses, relative to
   ``score-threshold``. If unset, word-end hypotheses use global score pruning. Default: unset.
 * ``num-histogram-bins`` (int): see above. Default ``100``.
+* ``enable-histogram-pruning`` (bool): see above. Also applies to ``max-word-end-beam-size``. Default ``true``.
 * ``collapse-repeated-labels`` (bool): same meaning as above, but keep the search tree topology in mind: a
   label can only "loop" where the tree actually has a matching self-loop edge for it (controlled by
   ``tree-builder-type`` and the ``allow-label-loop`` parameter, see :ref:`Search tree types`), without one there is
@@ -584,8 +600,8 @@ pronunciation) rather than being configurable as a separate parameter, so that i
 index used for the search tree itself.
 
 * ``max-beam-size``, ``max-word-end-beam-size``, ``word-end-score-threshold``, ``num-histogram-bins``,
-  ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``: same meaning and defaults
-  as for ``tree-timesync-beam-search`` above.
+  ``enable-histogram-pruning``, ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``:
+  same meaning and defaults as for ``tree-timesync-beam-search`` above.
 * ``score-threshold``: same meaning as for ``tree-timesync-beam-search`` above. Also interacts with
   ``length-norm-scale`` the same way as for ``lexiconfree-labelsync-beam-search`` above -- always expressed in
   un-normalized score units.
@@ -823,9 +839,9 @@ built-in way to do this.
 
 Built-in label scorer types include:
 
-* ``no-context-onnx``, ``fixed-context-onnx``, ``stateful-onnx``, ``stateful-transducer-onnx``,
-  ``state-managed-onnx``: forward features (and, depending on type, label history/hidden state) through an ONNX
-  model.
+* ``no-context-onnx``, ``fixed-context-onnx``, ``full-context-onnx``, ``stateful-onnx``,
+  ``stateful-transducer-onnx``, ``state-managed-onnx``: forward features (and, depending on type, label
+  history/hidden state) through an ONNX model.
 * ``prefix-speech-lm-onnx``: speech LLM that is prompted with text prompts and the encoder states before
   decoding.
 * ``encoder-decoder`` / ``encoder-only``: wrap a separate encoder (see :ref:`Encoders` below) that
@@ -999,6 +1015,55 @@ history instead of a recurrent state.
     history-length          = 1
     loop-updates-history    = true
     onnx-model.session.file = /path/to/transducer_predictor.onnx
+
+full-context-onnx
+^^^^^^^^^^^^^^^^^^
+
+Like ``fixed-context-onnx``, but forwards the *entire* label history through the ONNX model instead of a
+fixed-size window -- the history is never truncated. The acoustic input can be given to the model in one of two
+ways, depending on which inputs are mapped in the model's ONNX I/O spec (both can also be mapped at once, in
+which case the model receives both):
+
+* ``input-feature``: only the input feature at the hypothesis' current timestep is fed in, re-selected on every
+  scoring call. This works incrementally as features arrive.
+* ``encoder-states`` / ``encoder-states-size``: the complete input sequence collected so far is fed in as one
+  tensor, together with its length. Since this requires the whole sequence, scoring only starts once all
+  features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
+  input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
+
+Since histories in a batch generally differ in length, the ``history`` input ([B, L]) is right-padded with label
+index ``0`` up to the longest history in the batch, and the mandatory ``history-size`` input ([B]) holds the true
+length of each entry, including the initial ``start-label-index``. The model must mask the padding itself, since
+``0`` is usually a real label. The acoustic inputs are passed once per batch, with batch dimension 1
+(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), so the model has to
+broadcast them over the B histories.
+
+The two input modes belong with different searches. ``encoder-states`` is the usual attention encoder-decoder
+setup (cross-attention over all encoder states) and is used with ``lexiconfree-labelsync-beam-search``.
+``input-feature`` feeds the encoder state of the hypothesis' current timestep, which is only meaningful when
+the timestep advances per frame, i.e. with a time-synchronous search such as ``lexiconfree-timesync-beam-search``.
+
+* ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
+  ``history-size`` / ``scores``: ONNX tensor names for the respective inputs/outputs. ``history``,
+  ``history-size`` and ``scores`` are always required; at least one of ``input-feature`` or ``encoder-states``
+  must be mapped as well.
+* ``start-label-index`` (int): label index used to seed the very first scoring context, whose history then
+  consists of this single label. Default ``0``.
+* ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` / ``vertical-label-transition``
+  / ``max-batch-size``: same meaning and defaults as for ``fixed-context-onnx`` above.
+* Default :ref:`transition-preset <Transition types and presets>`: ``aed``.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    type                                   = full-context-onnx
+    start-label-index                      = 0
+    onnx-model.session.file                = /path/to/model.onnx
+    onnx-model.io-map.encoder-states       = encoder_states
+    onnx-model.io-map.encoder-states-size  = encoder_states_size
+    onnx-model.io-map.history              = history
+    onnx-model.io-map.history-size         = history_size
+    onnx-model.io-map.scores               = scores
 
 stateful-onnx
 ^^^^^^^^^^^^^^

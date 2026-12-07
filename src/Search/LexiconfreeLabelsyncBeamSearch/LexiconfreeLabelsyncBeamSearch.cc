@@ -834,8 +834,8 @@ void LexiconfreeLabelsyncBeamSearch::createExtensions(std::vector<std::optional<
         // `sparseScore`: score of the label from the sparse scores, if it is listed there
         // `skipInfinite`: don't create it if its score is infinite
         auto addExtension = [&](Nn::LabelIndex tokenIdx, std::optional<Score> sparseScore, bool skipInfinite) {
-            auto const*    lemma      = lemmas.first[tokenIdx];
-            bool           terminated = false;
+            auto const* lemma      = lemmas.first[tokenIdx];
+            bool        terminated = false;
 
             auto transitionType = Nn::TransitionType::LABEL_TO_LABEL;
             if (hyp.currentToken == Nn::invalidLabelIndex) {

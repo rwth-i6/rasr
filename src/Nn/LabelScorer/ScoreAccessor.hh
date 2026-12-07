@@ -73,9 +73,9 @@ struct DenseScoreSpan {
 /*
  * Sparse score view: only the listed labels can follow via a transition that emits a new label, all other labels are
  * impossible for such transitions (their score is infinite). Like dense scores, sparse scores don't depend on
- * the type of the transition, so they are used for every transition to a listed label.
- * Transitions without a new label to labels that are not listed (blank, loops, silence, sentence end) are scored via
- * `ScoreAccessor::getScore` as usual.
+ * the type of the transition, so they are used for every transition to a listed label except the sentence end.
+ * Transitions to an unlisted blank, silence or current label (loop), and to the sentence end (even if listed), are
+ * always candidates and are scored via `ScoreAccessor::getScore` as usual.
  */
 struct SparseScoreSpan {
     std::span<LabelIndex const> labels;

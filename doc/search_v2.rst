@@ -981,6 +981,10 @@ which case the model receives both), or not at all:
 * neither: the model is history-only, e.g. a feed-forward language model. The features are then neither buffered
   nor waited for, and hypotheses are scored at any timestep. Such a model should use ``transition-preset = lm``.
 
+The acoustic inputs are passed once per batch, with batch dimension 1 (``input-feature`` [1, F],
+``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B histories of the ``history``
+input ([B, ``history-length``]).
+
 * ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
   ``scores`` : ONNX tensor names for the respective inputs/outputs. ``history`` and ``scores`` are always
   required, the acoustic inputs are optional.
@@ -1026,8 +1030,8 @@ Since histories in a batch generally differ in length, the ``history`` input ([B
 index ``0`` up to the longest history in the batch, and the mandatory ``history-size`` input ([B]) holds the true
 length of each entry, including the initial ``start-label-index``. The model must mask the padding itself, since
 ``0`` is usually a real label. The acoustic inputs are passed once per batch, with batch dimension 1
-(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), so the model has to
-broadcast them over the B histories.
+(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B
+histories of the ``history`` input ([B, L]).
 
 The two input modes belong with different searches. ``encoder-states`` is the usual attention encoder-decoder
 setup (cross-attention over all encoder states) and is used with ``lexiconfree-labelsync-beam-search``.

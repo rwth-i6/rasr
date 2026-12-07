@@ -86,7 +86,7 @@ public:
     }
 };
 
-class WordBoundaries : public Core::ReferenceCounted {
+class WordBoundaries {
     struct Header;
 
 public:
@@ -103,6 +103,7 @@ protected:
 
 public:
     WordBoundaries() {}
+    virtual ~WordBoundaries() = default;
 
     void clear() {
         internal_.clear();
@@ -180,7 +181,7 @@ public:
  * Fsa::Automaton with the selected weights.
  */
 
-class WordLattice : public Core::ReferenceCounted {
+class WordLattice {
 public:
     /**
      *  Name of the main fsa in the lattice.
@@ -204,12 +205,13 @@ public:
     typedef Core::Choice::Value PartIndex;
 
 protected:
-    Core::Choice                         parts_;
-    Core::Vector<Fsa::ConstAutomatonRef> fsas_;
-    Core::Ref<const WordBoundaries>      wordBoundaries_;
+    Core::Choice                          parts_;
+    Core::Vector<Fsa::ConstAutomatonRef>  fsas_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
 
 public:
     WordLattice();
+    virtual ~WordLattice() = default;
 
     const std::string& mainName() const {
         require(fsas_.size() == 1);
@@ -245,11 +247,11 @@ public:
         return fsas_.size();
     }
 
-    void setWordBoundaries(Core::Ref<const WordBoundaries> wordBoundaries) {
+    void setWordBoundaries(std::shared_ptr<const WordBoundaries> wordBoundaries) {
         wordBoundaries_ = wordBoundaries;
     }
 
-    Core::Ref<const WordBoundaries> wordBoundaries() const {
+    std::shared_ptr<const WordBoundaries> wordBoundaries() const {
         return wordBoundaries_;
     }
 
@@ -317,13 +319,13 @@ public:
     void addAcyclicProperty();
 };
 
-typedef Core::Ref<WordLattice>       WordLatticeRef;
-typedef Core::Ref<const WordLattice> ConstWordLatticeRef;
+typedef std::shared_ptr<WordLattice>       WordLatticeRef;
+typedef std::shared_ptr<const WordLattice> ConstWordLatticeRef;
 
 class SlaveWordLattice : public Fsa::SlaveAutomaton {
 protected:
-    Core::Ref<const WordBoundaries> wordBoundaries_;
-    const Fsa::State *              initialState_, *finalState_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
+    const Fsa::State *                    initialState_, *finalState_;
 
 public:
     SlaveWordLattice(ConstWordLatticeRef wordLattice, size_t index = 0)
@@ -336,14 +338,14 @@ public:
     }
     virtual ~SlaveWordLattice() {}
 
-    Core::Ref<const WordBoundaries> wordBoundaries() const {
+    std::shared_ptr<const WordBoundaries> wordBoundaries() const {
         return wordBoundaries_;
     }
 };
 
 class ModifyWordLattice : public Fsa::ModifyAutomaton {
 protected:
-    Core::Ref<const WordBoundaries> wordBoundaries_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
 
 public:
     ModifyWordLattice(ConstWordLatticeRef wordLattice, size_t index = 0)
@@ -354,14 +356,14 @@ public:
     }
     virtual ~ModifyWordLattice() {}
 
-    Core::Ref<const WordBoundaries> wordBoundaries() const {
+    std::shared_ptr<const WordBoundaries> wordBoundaries() const {
         return wordBoundaries_;
     }
 };
 
 class DfsState : public Fsa::DfsState {
 protected:
-    Core::Ref<const WordBoundaries> wordBoundaries_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
 
 public:
     DfsState()

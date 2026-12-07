@@ -120,6 +120,10 @@ FullContextOnnxLabelScorer::FullContextOnnxLabelScorer(Core::Configuration const
     historyName_           = onnxModel_->mapping.getOnnxName("history");
     historySizeName_       = onnxModel_->mapping.getOnnxName("history-size");
     scoresName_            = onnxModel_->mapping.getOnnxName("scores");
+
+    if (inputFeatureName_.empty() and encoderStatesName_.empty()) {
+        error() << "At least one of 'input-feature' or 'encoder-states' must be mapped in the ONNX io-map";
+    }
 }
 
 void FullContextOnnxLabelScorer::resetInternal() {
@@ -132,19 +136,21 @@ void FullContextOnnxLabelScorer::resetInternal() {
     encoderStatesSizeValue_ = Onnx::Value();
 }
 
-void FullContextOnnxLabelScorer::addInput(DataView const& input) {
-    Precursor::addInput(input);
+Core::Status FullContextOnnxLabelScorer::addInput(DataView const& input) {
+    auto status = Precursor::addInput(input);
 
     if (not encoderStatesValue_.empty()) {  // Any previously computed encoder-states values are outdated now, so reset them
         encoderStatesValue_     = Onnx::Value();
         encoderStatesSizeValue_ = Onnx::Value();
     }
+    return status;
 }
 
-ScoringContextRef FullContextOnnxLabelScorer::getInitialScoringContext() {
+Core::Status FullContextOnnxLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
     auto hist = Core::ref(new SeqStepScoringContext());
     hist->labelSeq.push_back(startLabelIndex_);
-    return hist;
+    initialScoringContext = hist;
+    return Core::Status();
 }
 
 size_t FullContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
@@ -180,7 +186,7 @@ void FullContextOnnxLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringCont
     }
 }
 
-ScoringContextRef FullContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Status FullContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
     bool   pushToken     = false;
     size_t timeIncrement = 0ul;
     switch (transitionType) {
@@ -220,7 +226,8 @@ ScoringContextRef FullContextOnnxLabelScorer::extendedScoringContext(ScoringCont
 
     // If context is not going to be modified, return the original one to avoid copying
     if (not pushToken and timeIncrement == 0ul) {
-        return scoringContext;
+        extendedContext = scoringContext;
+        return Core::Status();
     }
 
     SeqStepScoringContextRef seqStepScoringContext(dynamic_cast<SeqStepScoringContext const*>(scoringContext.get()));
@@ -236,18 +243,20 @@ ScoringContextRef FullContextOnnxLabelScorer::extendedScoringContext(ScoringCont
         newLabelSeq = seqStepScoringContext->labelSeq;
     }
 
-    return Core::ref(new SeqStepScoringContext(std::move(newLabelSeq), seqStepScoringContext->currentStep + timeIncrement));
+    extendedContext = Core::ref(new SeqStepScoringContext(std::move(newLabelSeq), seqStepScoringContext->currentStep + timeIncrement));
+    return Core::Status();
 }
 
-std::vector<std::optional<ScoreAccessorRef>> FullContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+Core::Status FullContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+    scoreAccessors.assign(scoringContexts.size(), std::nullopt);
     if (scoringContexts.empty()) {
-        return {};
+        return Core::Status();
     }
 
     if ((encoderStatesName_ != "" or encoderStatesSizeName_ != "") and (expectMoreFeatures_ or bufferSize() == 0)) {
         // Only allow scoring once all encoder states have been passed
         countUncomputedAccessors(scoringContexts.size());
-        return std::vector<std::optional<ScoreAccessorRef>>(scoringContexts.size(), std::nullopt);
+        return Core::Status();
     }
 
     contextPreparationTime_.start();
@@ -284,8 +293,6 @@ std::vector<std::optional<ScoreAccessorRef>> FullContextOnnxLabelScorer::compute
 
     contextPreparationTime_.stop();
 
-    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
-
     size_t numComputed = 0ul;
 
     /*
@@ -313,11 +320,17 @@ std::vector<std::optional<ScoreAccessorRef>> FullContextOnnxLabelScorer::compute
         for (auto context : uniqueUncachedContexts) {
             contextBatch.push_back(context);
             if (contextBatch.size() == maxBatchSize_) {  // Batch is full -> forward now
-                forwardBatch(contextBatch);
+                auto status = forwardBatch(contextBatch);
+                if (not status.ok()) {
+                    return status;
+                }
                 contextBatch.clear();
             }
         }
-        forwardBatch(contextBatch);  // Forward remaining histories
+        auto status = forwardBatch(contextBatch);  // Forward remaining histories
+        if (not status.ok()) {
+            return status;
+        }
 
         // Create score accessors from cache
         contextPreparationTime_.start();
@@ -331,11 +344,14 @@ std::vector<std::optional<ScoreAccessorRef>> FullContextOnnxLabelScorer::compute
     // Includes contexts served from cache as well as contexts whose input is not available yet
     countUncomputedAccessors(scoringContexts.size() - numComputed);
 
-    return scoreAccessors;
+    return Core::Status();
 }
 
-std::optional<ScoreAccessorRef> FullContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
-    return computeScoreAccessors({scoringContext})[0];
+Core::Status FullContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
+    auto                                         status = computeScoreAccessors({scoringContext}, scoreAccessors);
+    scoreAccessor                                       = scoreAccessors.front();
+    return status;
 }
 
 SeqStepScoringContextRef FullContextOnnxLabelScorer::cacheKey(SeqStepScoringContextRef const& scoringContext) const {
@@ -345,9 +361,9 @@ SeqStepScoringContextRef FullContextOnnxLabelScorer::cacheKey(SeqStepScoringCont
     return Core::ref(new SeqStepScoringContext(scoringContext->labelSeq, 0ul));
 }
 
-void FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch) {
+Core::Status FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch) {
     if (scoringContextBatch.empty()) {
-        return;
+        return Core::Status();
     }
 
     /*
@@ -405,8 +421,11 @@ void FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextR
      */
     std::vector<Onnx::Value> sessionOutputs;
     onnxSessionTime_.start();
-    onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    auto status = onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
     onnxSessionTime_.stop();
+    if (not status.ok()) {
+        return status;
+    }
 
     /*
      * Put resulting scores into cache map
@@ -417,6 +436,7 @@ void FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextR
         sessionOutputs.front().get(b, *scoreVec);
         scoreCache_.emplace(scoringContextBatch[b], scoreVec);
     }
+    return Core::Status();
 }
 
 void FullContextOnnxLabelScorer::setupEncoderStatesValue() {

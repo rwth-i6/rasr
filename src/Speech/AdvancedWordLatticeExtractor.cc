@@ -78,7 +78,7 @@ void NumeratorLatticeGenerator::signOn(CorpusVisitor& corpusVisitor) {
 void NumeratorLatticeGenerator::leaveSpeechSegment(Bliss::SpeechSegment* s) {
     verify(recognizer_);
     verify(orthToLemma_);
-    Core::Ref<Lattice::WordLattice> orth(new Lattice::WordLattice);
+    auto orth = std::make_shared<Lattice::WordLattice>();
     orth->setFsa(orthToLemma_->createLemmaAcceptor(s->orth()), Lattice::WordLattice::acousticFsa);
     Lattice::ConstWordLatticeRef lattice = recognizer_->extract(orth, s);
     if (lattice and lattice->nParts() == 1) {

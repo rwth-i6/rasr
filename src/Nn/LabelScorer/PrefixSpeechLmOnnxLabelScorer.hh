@@ -48,7 +48,8 @@ struct PrefixSpeechLmScoringContext : public ScoringContext {
 
     mutable std::shared_ptr<HistoryState> state;
 
-    // Only set once the parent is cut, since the scores can't be recomputed afterwards
+    // Set where the scores can't be recomputed: for the initial context, whose prefill inputs are freed afterwards,
+    // and once the parent is cut
     mutable std::shared_ptr<std::vector<Score>> scores;
 
     PrefixSpeechLmScoringContext();
@@ -132,8 +133,6 @@ private:
     std::string stepScoresName_;
 
     PrefixSpeechLmScoringContextRef initialContext_;
-    // Kept outside of `scoreCache_` since the prefill can't be recomputed once the inputs are cleaned up
-    std::shared_ptr<std::vector<Score>> initialScores_;
 
     // Session runs of the initializer model that prefill the prompt and encoder states
     Core::StopWatch initializerSessionTime_;

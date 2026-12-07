@@ -213,7 +213,6 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
           stateManager_(Module::instance().createStateManager(select("state-manager"))),
           stateVectorFactory_(Module::instance().createCompressedVectorFactory(select("state-compression"))),
           initialContext_(),
-          initialScores_(),
           scoreCache_(paramMaxCachedScores(config)),
           stateCache_(scoreCache_.maxSize()) {
     Core::Configuration initializerModelConfig(config, "initializer-model");
@@ -329,7 +328,6 @@ void PrefixSpeechLmOnnxLabelScorer::resetInternal() {
     stateMarshallingTime_.reset();
     contextPreparationTime_.reset();
     initialContext_ = PrefixSpeechLmScoringContextRef();
-    initialScores_.reset();
     scoreCache_.clear();
     stateCache_.clear();
 }
@@ -378,7 +376,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<Sc
                 scores = cachedScores->get();
             }
         }
-        // The caches don't evict in sync, since only `scoreCache_` holds the initial context
+        // The state cache may have evicted a context whose scores are still cached
         auto state = context->state;
         if (scores and not state) {
             auto cachedState = stateCache_.get(context);
@@ -547,9 +545,6 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         initialContext_ = Core::ref(new PrefixSpeechLmScoringContext());
     }
     if (isPrefilled()) {
-        if (not scoreCache_.contains(initialContext_)) {
-            scoreCache_.put(initialContext_, initialScores_);
-        }
         return Core::Status();
     }
 
@@ -618,8 +613,8 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         verify_gt(stateLength, 0ul);
     }
 
-    initialScores_ = std::make_shared<std::vector<Score>>();
-    outputs.front().get(0, *initialScores_);
+    auto initialScores = std::make_shared<std::vector<Score>>();
+    outputs.front().get(0, *initialScores);
 
     std::vector<Onnx::Value> stateOutputs(std::make_move_iterator(outputs.begin() + 1), std::make_move_iterator(outputs.end()));
     std::vector<size_t>      suffixLengths{stateLength};
@@ -644,8 +639,8 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
     initialContext_->historyLength = stateLength;
     initialContext_->parent        = parent;
     initialContext_->state         = std::make_shared<HistoryState>(std::move(promptStates.back()));
+    initialContext_->scores        = std::move(initialScores);
 
-    scoreCache_.put(initialContext_, initialScores_);
     return Core::Status();
 }
 

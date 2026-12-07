@@ -21,34 +21,6 @@
 
 namespace Nn {
 
-SeqStepScoringContext::SeqStepScoringContext()
-        : labelSeq(), currentStep(0ul) {}
-
-SeqStepScoringContext::SeqStepScoringContext(std::vector<LabelIndex> const& seq, Speech::TimeframeIndex step)
-        : labelSeq(seq), currentStep(step) {}
-
-SeqStepScoringContext::SeqStepScoringContext(std::vector<LabelIndex>&& seq, Speech::TimeframeIndex step)
-        : labelSeq(std::move(seq)), currentStep(step) {}
-
-bool SeqStepScoringContext::isEqual(ScoringContextRef const& other) const {
-    auto* otherPtr = dynamic_cast<SeqStepScoringContext const*>(other.get());
-    if (otherPtr == nullptr) {
-        return false;
-    }
-
-    if (currentStep != otherPtr->currentStep) {
-        return false;
-    }
-
-    return labelSeqEqual(labelSeq, otherPtr->labelSeq);
-}
-
-size_t SeqStepScoringContext::hash() const {
-    return Core::combineHashes(currentStep, labelSeqHash(labelSeq));
-}
-
-typedef Core::Ref<SeqStepScoringContext const> SeqStepScoringContextRef;
-
 const Core::ParameterInt FixedContextOnnxLabelScorer::paramStartLabelIndex(
         "start-label-index",
         "Initial history in the first step is filled with this label index.",
@@ -88,10 +60,24 @@ static const std::vector<Onnx::IOSpecification> ioSpec = {
         Onnx::IOSpecification{
                 "input-feature",
                 Onnx::IODirection::INPUT,
-                false,
+                true,
                 {Onnx::ValueType::TENSOR},
                 {Onnx::ValueDataType::FLOAT},
-                {{-1, -2}, {1, -2}}},
+                {{-1, -2}, {1, -2}}},  // [B, F] or [1, F]
+        Onnx::IOSpecification{
+                "encoder-states",
+                Onnx::IODirection::INPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::FLOAT},
+                {{1, -1, -2}, {-1, -1, -2}}},  // [1, T, E] or [B, T, E]
+        Onnx::IOSpecification{
+                "encoder-states-size",
+                Onnx::IODirection::INPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::INT32},
+                {{1}, {-1}}},  // [1] or [B]
         Onnx::IOSpecification{
                 "history",
                 Onnx::IODirection::INPUT,
@@ -117,13 +103,39 @@ FixedContextOnnxLabelScorer::FixedContextOnnxLabelScorer(Core::Configuration con
           loopUpdatesHistory_(paramLoopUpdatesHistory(config)),
           verticalLabelTransition_(paramVerticalLabelTransition(config)),
           maxBatchSize_(paramMaxBatchSize(config)),
+          encoderStatesValue_(),
+          encoderStatesSizeValue_(),
           scoreCache_() {
     Core::Configuration modelConfig(config, "onnx-model");
     auto                key = modelConfig.getSelection();
     onnxModel_              = modelCache.getOrCreate<Onnx::Model>(key, modelConfig, ioSpec);
     inputFeatureName_       = onnxModel_->mapping.getOnnxName("input-feature");
+    encoderStatesName_      = onnxModel_->mapping.getOnnxName("encoder-states");
+    encoderStatesSizeName_  = onnxModel_->mapping.getOnnxName("encoder-states-size");
     historyName_            = onnxModel_->mapping.getOnnxName("history");
     scoresName_             = onnxModel_->mapping.getOnnxName("scores");
+
+    usesCurrentFeature_ = not inputFeatureName_.empty();
+    usesAllFeatures_    = not encoderStatesName_.empty();
+
+    if (not encoderStatesSizeName_.empty() and encoderStatesName_.empty()) {
+        error() << "'encoder-states-size' is mapped in the ONNX io-map, but 'encoder-states' is not";
+    }
+}
+
+Core::Status FixedContextOnnxLabelScorer::addInput(DataView const& input) {
+    // A history-only model never reads the features, so they are not buffered either
+    if (not usesCurrentFeature_ and not usesAllFeatures_) {
+        return Core::Status();
+    }
+
+    auto status = Precursor::addInput(input);
+
+    if (not encoderStatesValue_.empty()) {  // Any previously computed encoder-states values are outdated now, so reset them
+        encoderStatesValue_     = Onnx::Value();
+        encoderStatesSizeValue_ = Onnx::Value();
+    }
+    return status;
 }
 
 Core::Expected<ScoringContextRef> FixedContextOnnxLabelScorer::getInitialScoringContext() {
@@ -193,7 +205,10 @@ Core::Expected<ScoringContextRef> FixedContextOnnxLabelScorer::extendedScoringCo
 void FixedContextOnnxLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
     Precursor::cleanupCaches(activeContexts);
 
-    std::unordered_set<ScoringContextRef, ScoringContextHash, ScoringContextEq> activeContextSet(activeContexts.internalData().begin(), activeContexts.internalData().end());
+    std::unordered_set<SeqStepScoringContextRef, ScoringContextHash, ScoringContextEq> activeContextSet;
+    for (auto const& context : activeContexts.internalData()) {
+        activeContextSet.emplace(cacheKey(SeqStepScoringContextRef(dynamic_cast<SeqStepScoringContext const*>(context.get()))));
+    }
 
     for (auto it = scoreCache_.begin(); it != scoreCache_.end();) {
         if (activeContextSet.find(it->first) == activeContextSet.end()) {
@@ -211,6 +226,8 @@ void FixedContextOnnxLabelScorer::resetInternal() {
     tensorMarshallingTime_.reset();
     contextPreparationTime_.reset();
     scoreCache_.clear();
+    encoderStatesValue_     = Onnx::Value();
+    encoderStatesSizeValue_ = Onnx::Value();
 }
 
 Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> FixedContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
@@ -219,33 +236,42 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> FixedContextOnnxLab
         return scoreAccessors;
     }
 
+    if (usesAllFeatures_ and (expectMoreFeatures_ or bufferSize() == 0)) {
+        // Only allow scoring once all encoder states have been passed
+        countUncomputedAccessors(scoringContexts.size());
+        return scoreAccessors;
+    }
+
     contextPreparationTime_.start();
 
     // Cast scoring contexts to concrete types
     std::vector<SeqStepScoringContextRef> seqStepScoringContexts;
+    std::vector<SeqStepScoringContextRef> cacheKeys;
     seqStepScoringContexts.reserve(scoringContexts.size());
+    cacheKeys.reserve(scoringContexts.size());
     for (auto const& scoringContext : scoringContexts) {
         seqStepScoringContexts.push_back(Core::ref(dynamic_cast<SeqStepScoringContext const*>(scoringContext.get())));
+        cacheKeys.push_back(cacheKey(seqStepScoringContexts.back()));
     }
 
     /*
-     * Collect all requests that are based on the same timestep (-> same input feature) and
-     * group them together
+     * Collect all requests. If a per-frame input-feature is used, requests are grouped by their
+     * timestep since the fed-in feature differs by step. The batched call otherwise uses the same
+     * full encoder-states input for every step, so no such grouping is needed in that case.
      */
-    std::unordered_map<size_t, std::vector<size_t>> contextsWithTimestep;  // Maps timestep to list of all indices of scoringContexts with that timestep
+    std::unordered_map<size_t, std::vector<size_t>> contextsByTimestep;
 
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
         auto step = seqStepScoringContexts[contextIndex]->currentStep;
 
-        auto input = getInput(step);
-        if (not input) {
-            // If input is not available, this context can't be forwarded
+        // If the model reads features and none exists for this step (e.g. past the end of the segment), this context can't be forwarded
+        if ((usesCurrentFeature_ or usesAllFeatures_) and not getInput(step)) {
             continue;
         }
 
-        // Create new vector if step value isn't present in map yet
-        auto [it, inserted] = contextsWithTimestep.emplace(step, std::vector<size_t>());
-        it->second.push_back(contextIndex);
+        size_t groupKey = usesCurrentFeature_ ? step : 0ul;
+
+        contextsByTimestep[groupKey].push_back(contextIndex);
     }
 
     contextPreparationTime_.stop();
@@ -253,9 +279,9 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> FixedContextOnnxLab
     size_t numComputed = 0ul;
 
     /*
-     * Iterate over distinct timesteps
+     * Iterate over distinct groups
      */
-    for (auto const& [timestep, contextIndices] : contextsWithTimestep) {
+    for (auto const& [groupKey, contextIndices] : contextsByTimestep) {
         /*
          * Identify unique histories that still need session runs
          */
@@ -263,9 +289,9 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> FixedContextOnnxLab
         std::unordered_set<SeqStepScoringContextRef, ScoringContextHash, ScoringContextEq> uniqueUncachedContexts;
 
         for (auto contextIndex : contextIndices) {
-            if (scoreCache_.find(seqStepScoringContexts[contextIndex]) == scoreCache_.end()) {
+            if (scoreCache_.find(cacheKeys[contextIndex]) == scoreCache_.end()) {
                 // Group by unique context
-                uniqueUncachedContexts.emplace(seqStepScoringContexts[contextIndex]);
+                uniqueUncachedContexts.emplace(cacheKeys[contextIndex]);
             }
         }
         contextPreparationTime_.stop();
@@ -287,8 +313,8 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> FixedContextOnnxLab
         // Create score accessors from cache
         contextPreparationTime_.start();
         for (auto const& contextIndex : contextIndices) {
-            auto const& scoreVec         = scoreCache_.at(seqStepScoringContexts[contextIndex]);
-            scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, timestep));
+            auto const& scoreVec         = scoreCache_.at(cacheKeys[contextIndex]);
+            scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, seqStepScoringContexts[contextIndex]->currentStep));
         }
         contextPreparationTime_.stop();
     }
@@ -304,6 +330,11 @@ Core::Expected<std::optional<ScoreAccessorRef>> FixedContextOnnxLabelScorer::com
 }
 
 size_t FixedContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
+    if (usesAllFeatures_) {
+        // Full encoder-states sequence is needed for every scoring call, so the input buffer must not be trimmed
+        return 0u;
+    }
+
     auto minTimeIndex = Core::Type<Speech::TimeframeIndex>::max;
     for (auto const& context : activeContexts.internalData()) {
         SeqStepScoringContextRef stepHistory(dynamic_cast<SeqStepScoringContext const*>(context.get()));
@@ -311,6 +342,13 @@ size_t FixedContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector
     }
 
     return minTimeIndex;
+}
+
+SeqStepScoringContextRef FixedContextOnnxLabelScorer::cacheKey(SeqStepScoringContextRef const& scoringContext) const {
+    if (usesCurrentFeature_) {
+        return scoringContext;
+    }
+    return Core::ref(new SeqStepScoringContext(scoringContext->labelSeq, 0ul));
 }
 
 Core::Status FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch) {
@@ -321,13 +359,26 @@ Core::Status FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScorin
     /*
      * Create session inputs
      */
-
     tensorMarshallingTime_.start();
 
-    // All requests in this iteration share the same input feature which is set up here
-    auto                 inputFeatureDataView = getInput(scoringContextBatch.front()->currentStep);
-    f32 const*           inputFeatureData     = inputFeatureDataView->data();
-    std::vector<int64_t> inputFeatureShape    = {1ul, static_cast<int64_t>(inputFeatureDataView->size())};
+    std::vector<std::pair<std::string, Onnx::Value>> sessionInputs;
+
+    if (inputFeatureName_ != "") {
+        // All requests in this batch share the same input feature which is set up here
+        auto                 inputFeatureDataView = getInput(scoringContextBatch.front()->currentStep);
+        f32 const*           inputFeatureData     = inputFeatureDataView->data();
+        std::vector<int64_t> inputFeatureShape    = {1ul, static_cast<int64_t>(inputFeatureDataView->size())};
+        sessionInputs.emplace_back(inputFeatureName_, Onnx::Value::create(inputFeatureData, inputFeatureShape));
+    }
+
+    if (encoderStatesName_ != "") {
+        setupEncoderStatesValue();
+        sessionInputs.emplace_back(encoderStatesName_, encoderStatesValue_);
+    }
+    if (encoderStatesSizeName_ != "") {
+        setupEncoderStatesSizeValue();
+        sessionInputs.emplace_back(encoderStatesSizeName_, encoderStatesSizeValue_);
+    }
 
     // Create batched context input
     Math::FastMatrix<s32> historyMat(historyLength_, scoringContextBatch.size());
@@ -336,8 +387,6 @@ Core::Status FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScorin
         std::copy(context->labelSeq.begin(), context->labelSeq.end(), &(historyMat.at(0, b)));  // Pointer to first element in column b
     }
 
-    std::vector<std::pair<std::string, Onnx::Value>> sessionInputs;
-    sessionInputs.emplace_back(inputFeatureName_, Onnx::Value::create(inputFeatureData, inputFeatureShape));
     sessionInputs.emplace_back(historyName_, Onnx::Value::create(historyMat, true));
 
     tensorMarshallingTime_.stop();
@@ -360,6 +409,32 @@ Core::Status FixedContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScorin
         scoreCache_.emplace(scoringContextBatch[b], scoreVec);
     }
     return Core::Status();
+}
+
+void FixedContextOnnxLabelScorer::setupEncoderStatesValue() {
+    if (not encoderStatesValue_.empty()) {
+        return;
+    }
+
+    u32  T                    = bufferSize();
+    auto inputFeatureDataView = getInput(0);
+
+    encoderStatesValue_ = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
+
+    for (size_t t = 0ul; t < T; ++t) {
+        inputFeatureDataView = getInput(t);
+        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStatesValue_.data<f32>(0, t));
+    }
+}
+
+void FixedContextOnnxLabelScorer::setupEncoderStatesSizeValue() {
+    if (not encoderStatesSizeValue_.empty()) {
+        return;
+    }
+
+    u32 T = bufferSize();
+
+    encoderStatesSizeValue_ = Onnx::Value::create(std::vector<s32>{static_cast<s32>(T)});
 }
 
 void FixedContextOnnxLabelScorer::logScoringBreakdown() const {

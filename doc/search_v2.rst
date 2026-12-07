@@ -965,12 +965,29 @@ single ``encoder-only`` label scorer instead.
 fixed-context-onnx
 ^^^^^^^^^^^^^^^^^^^^
 
-Forwards the input feature of the current timestep together with a fixed-size window of previous label-history
+Forwards some form of acoustic input together with a fixed-size window of previous label-history
 tokens through an ONNX model. A typical use case is a neural transducer prediction network with a fixed-size
-history instead of a recurrent state.
+history instead of a recurrent state. The acoustic input can be given to the model in one of two
+ways, depending on which inputs are mapped in the model's ONNX I/O spec (both can also be mapped at once, in
+which case the model receives both), or not at all:
 
-* ``onnx-model.io-map.input-feature`` / ``history`` / ``scores`` : ONNX tensor names for the current feature,
-  the history-token tensor and the resulting score vector, respectively.
+* ``input-feature``: only the input feature at the hypothesis' current timestep is fed in, re-selected on every
+  scoring call. This works incrementally as features arrive.
+* ``encoder-states`` / ``encoder-states-size``: the complete input sequence collected so far is fed in as one
+  tensor, optionally together with its length (``encoder-states-size`` can only be mapped together with
+  ``encoder-states``). Since this requires the whole sequence, scoring only starts once all
+  features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
+  input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
+* neither: the model is history-only, e.g. a feed-forward language model. The features are then neither buffered
+  nor waited for, and hypotheses are scored at any timestep. Such a model should use ``transition-preset = lm``.
+
+The acoustic inputs are passed once per batch, with batch dimension 1 (``input-feature`` [1, F],
+``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B histories of the ``history``
+input ([B, ``history-length``]).
+
+* ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
+  ``scores`` : ONNX tensor names for the respective inputs/outputs. ``history`` and ``scores`` are always
+  required, the acoustic inputs are optional.
 * ``start-label-index`` (int): label index used to pad the history before any label has been emitted. Default ``0``.
 * ``history-length`` (int): number of previous labels kept and passed as history. Default ``1``.
 * ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): whether a
@@ -997,21 +1014,24 @@ full-context-onnx
 Like ``fixed-context-onnx``, but forwards the *entire* label history through the ONNX model instead of a
 fixed-size window -- the history is never truncated. The acoustic input can be given to the model in one of two
 ways, depending on which inputs are mapped in the model's ONNX I/O spec (both can also be mapped at once, in
-which case the model receives both):
+which case the model receives both), or not at all:
 
 * ``input-feature``: only the input feature at the hypothesis' current timestep is fed in, re-selected on every
   scoring call. This works incrementally as features arrive.
 * ``encoder-states`` / ``encoder-states-size``: the complete input sequence collected so far is fed in as one
-  tensor, together with its length. Since this requires the whole sequence, scoring only starts once all
+  tensor, optionally together with its length (``encoder-states-size`` can only be mapped together with
+  ``encoder-states``). Since this requires the whole sequence, scoring only starts once all
   features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
   input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
+* neither: the model is history-only, e.g. a feed-forward language model. The features are then neither buffered
+  nor waited for, and hypotheses are scored at any timestep. Such a model should use ``transition-preset = lm``.
 
 Since histories in a batch generally differ in length, the ``history`` input ([B, L]) is right-padded with label
 index ``0`` up to the longest history in the batch, and the mandatory ``history-size`` input ([B]) holds the true
 length of each entry, including the initial ``start-label-index``. The model must mask the padding itself, since
 ``0`` is usually a real label. The acoustic inputs are passed once per batch, with batch dimension 1
-(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), so the model has to
-broadcast them over the B histories.
+(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B
+histories of the ``history`` input ([B, L]).
 
 The two input modes belong with different searches. ``encoder-states`` is the usual attention encoder-decoder
 setup (cross-attention over all encoder states) and is used with ``lexiconfree-labelsync-beam-search``.
@@ -1020,8 +1040,7 @@ the timestep advances per frame, i.e. with a time-synchronous search such as ``l
 
 * ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
   ``history-size`` / ``scores``: ONNX tensor names for the respective inputs/outputs. ``history``,
-  ``history-size`` and ``scores`` are always required; at least one of ``input-feature`` or ``encoder-states``
-  must be mapped as well.
+  ``history-size`` and ``scores`` are always required, the acoustic inputs are optional.
 * ``start-label-index`` (int): label index used to seed the very first scoring context, whose history then
   consists of this single label. Default ``0``.
 * ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` / ``vertical-label-transition``

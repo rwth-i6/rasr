@@ -353,13 +353,19 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
 
         if (scoringContext->requiresFinalize) {
             auto hiddenState = resolvedStates.find(scoringContext);
-            verify(hiddenState != resolvedStates.end());
+            if (hiddenState == resolvedStates.end()) {
+                contextPreparationTime_.stop();
+                return Core::Status(Core::StatusCode::Internal, "No hidden state computed for scoring context");
+            }
             scoringContext->hiddenState      = hiddenState->second;
             scoringContext->requiresFinalize = false;
         }
 
         auto scoreVec = resolvedScores.find(scoringContext);
-        verify(scoreVec != resolvedScores.end());
+        if (scoreVec == resolvedScores.end()) {
+            contextPreparationTime_.stop();
+            return Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context");
+        }
         scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec->second, scoringContext->currentStep));
     }
     contextPreparationTime_.stop();

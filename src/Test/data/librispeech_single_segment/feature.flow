@@ -13,7 +13,5 @@
   <link from="demultiplex" to="convert"/>
   <node filter="generic-vector-f32-multiplication" name="scale" value="3.0517578125e-05"/>
   <link from="convert" to="scale"/>
-  <node filter="generic-dump" name="dump" file="small.dump" unbuffered="true"/>
-  <link from="scale" to="dump"/>
-  <link from="dump" to="network:features"/>
+  <link from="scale" to="network:features"/>
 </network>

@@ -106,8 +106,8 @@ public:
 class LexiconParser {
 public:
     virtual ~LexiconParser() {}
-    virtual bool     parseFile(const std::string& filename) = 0;
-    virtual Lexicon* lexicon() const                        = 0;
+    virtual Core::Status parseFile(const std::string& filename) = 0;
+    virtual Lexicon*     lexicon() const                        = 0;
 };
 
 /**
@@ -129,8 +129,8 @@ private:
 
 public:
     XmlLexiconParser(const Core::Configuration& c, Lexicon*);
-    bool     parseFile(const std::string& filename) override;
-    Lexicon* lexicon() const override {
+    Core::Status parseFile(const std::string& filename) override;
+    Lexicon*     lexicon() const override {
         return lexicon_;
     }
 };
@@ -138,7 +138,11 @@ public:
 struct XmlLexiconFormat : public Core::FormatSet::Format<Lexicon> {
     bool read(const std::string& filename, Lexicon& lexicon) const override {
         XmlLexiconParser parser(lexicon.getConfiguration(), &lexicon);
-        return parser.parseFile(filename);
+        Core::Status     status = parser.parseFile(filename);
+        if (!status.ok()) {
+            lexicon.error("%s", status.message().c_str());
+        }
+        return status.ok();
     }
 
     bool write(const std::string& filename, Lexicon const& lexicon) const override {
@@ -168,12 +172,12 @@ private:
     std::unordered_set<std::string>                  emptyEval_;
     std::unordered_set<std::string>                  emptySynt_;
     void                                             createPhoneme(const std::string& line);
-    void                                             createLemmata();
+    Core::Status                                     createLemmata();
 
 public:
     VocabTextLexiconParser(Lexicon*);
-    bool     parseFile(const std::string& filename) override;
-    Lexicon* lexicon() const override {
+    Core::Status parseFile(const std::string& filename) override;
+    Lexicon*     lexicon() const override {
         return lexicon_.get();
     }
 };
@@ -181,7 +185,11 @@ public:
 struct VocabTextLexiconFormat : public Core::FormatSet::Format<Lexicon> {
     bool read(const std::string& filename, Lexicon& lexicon) const override {
         VocabTextLexiconParser parser(&lexicon);
-        return parser.parseFile(filename);
+        Core::Status           status = parser.parseFile(filename);
+        if (!status.ok()) {
+            lexicon.error("%s", status.message().c_str());
+        }
+        return status.ok();
     }
 
     bool write(const std::string& filename, Lexicon const& lexicon) const override {

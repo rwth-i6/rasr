@@ -3,6 +3,8 @@ add_executable(
     Bliss_Orthography.cc
     Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
+    Core_Expected.cc
+    Core_Status.cc
     Core_StringUtilities.cc
     Core_Thread.cc
     Core_ThreadPool.cc

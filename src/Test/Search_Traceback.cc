@@ -79,9 +79,8 @@ public:
     Core::Ref<const LatticeTrace> getCommonPrefix() const override {
         return {};
     }
-    Core::Status decodeStep(bool& stepMade) override {
-        stepMade = false;
-        return {};
+    Core::Expected<bool> decodeStep() override {
+        return false;
     }
 };
 

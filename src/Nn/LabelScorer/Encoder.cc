@@ -62,29 +62,30 @@ void Encoder::addInputs(DataView const& input, size_t nTimesteps) {
     }
 }
 
-std::optional<EncodedSpan> Encoder::getNextOutput() {
+Core::Expected<std::optional<EncodedSpan>> Encoder::getNextOutput() {
     // Check if there are still outputs in the buffer to pass
     if (not outputBuffer_.empty()) {
-        auto result = outputBuffer_.front();
+        EncodedSpan output = outputBuffer_.front();
         outputBuffer_.pop_front();
-        return result;
+        return output;
     }
 
     // Output buffer is empty but encoder is not ready? -> Return none
     if (not canEncode()) {
-        return {};
+        return std::nullopt;
     }
 
     // Encoder is ready to run, so run it and try fetching an output again.
     encodeTime_.start();
-    encode();
+    auto status = encode();
     encodeTime_.stop();
+    TRY(std::move(status));
     postEncodeCleanup();
 
     // If there are still no outputs after encoding, return None to avoid recursive call
     // resulting in infinite loop
     if (outputBuffer_.empty()) {
-        return {};
+        return std::nullopt;
     }
 
     return getNextOutput();

@@ -54,6 +54,7 @@ public:
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterFloat       paramWordEndScoreThreshold;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterBool        paramCollapseRepeatedLabels;
     static const Core::ParameterBool        paramLmLookahead;
     static const Core::ParameterBool        paramSeparateLookaheadLm;
@@ -72,17 +73,17 @@ public:
     Speech::ModelCombination::Mode requiredModelCombination() const override;
     Am::AcousticModel::Mode        requiredAcousticModel() const override;
     bool                           setModelCombination(Speech::ModelCombination const& modelCombination) override;
-    void                           enterSegment(Bliss::SpeechSegment const* = nullptr) override;
-    void                           finishSegment() override;
-    void                           putFeature(Nn::DataView const& feature) override;
-    void                           putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Status                   enterSegment(Bliss::SpeechSegment const* = nullptr) override;
+    Core::Status                   finishSegment() override;
+    Core::Status                   putFeature(Nn::DataView const& feature) override;
+    Core::Status                   putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
 
     Core::Ref<const Traceback>      getCurrentBestTraceback() const override;
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
 
-    bool decodeStep() override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -162,6 +163,7 @@ private:
     std::vector<Score>  scoreThresholds_;
     Score               wordEndScoreThreshold_;
     Histogram           scoreHistogram_;
+    bool                histogramPruningEnabled_;
     Nn::LabelIndex      blankLabelIndex_;
     Nn::LabelIndex      silenceLabelIndex_;
     Bliss::Lemma const* blankLemma_;
@@ -224,6 +226,7 @@ private:
 
     size_t currentSearchStep_;
     bool   finishedSegment_;
+    bool   searchStepsOpen_;  // Whether the `search-steps` element of the current segment is open
 
     Core::StopWatch initializationTime_;
     Core::StopWatch featureProcessingTime_;
@@ -312,7 +315,7 @@ private:
      * with subsequent scorers, apply intermediate pruning after each scorer.
      * Populates `withinWordExtensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    bool scoreAndPruneExtensions();
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
@@ -341,21 +344,21 @@ private:
      * Create new beam hypotheses from the surviving within-word extensions.
      * Populates `newBeam_`.
      */
-    void buildNewBeamFromExtensions();
+    Core::Status buildNewBeamFromExtensions();
 
     /*
      * Expand within-word hypotheses in `newBeam_` to word-end hypotheses by applying
      * the language model. Prune and recombine the word-end hypotheses.
      * Populates `wordEndHypotheses_`.
      */
-    void expandAndPruneWordEndHypotheses();
+    Core::Status expandAndPruneWordEndHypotheses();
 
     /*
      * Create one word-end extension candidate per exit of every hypothesis in `newBeam_`,
      * applying the language model and the word-end transition scores.
      * Populates `wordEndExtensions_`.
      */
-    void createWordEndExtensions();
+    Core::Status createWordEndExtensions();
 
     /*
      * Create word-end hypotheses from the surviving extensions, updating the LM history and the
@@ -370,6 +373,16 @@ private:
      */
     void openStepStatistics();
     void closeStepStatistics();
+
+    /*
+     * The `search-steps` element wraps the step statistics of one segment in the stepwise statistics channel.
+     * `closeSearchSteps` does nothing if the element isn't open.
+     */
+    void openSearchSteps();
+    void closeSearchSteps();
+
+    // A segment with a failed step can't be continued, so close its `search-steps` element. Returns `status`.
+    Core::Status closeSearchStepsOnError(Core::Status status);
 
     /*
      * Log the per-step statistics and debug output for the current beam.
@@ -400,7 +413,7 @@ private:
      * If no such hypotheses exist, use sentence-end fallback or construct an empty hypothesis.
      * Score sentence-end with all label scorers for all final hypotheses and add the LM's sentence-end score
      */
-    void finalizeHypotheses();
+    Core::Status finalizeHypotheses();
 
     /*
      * Apply maximum-stable-delay-pruning to beam_

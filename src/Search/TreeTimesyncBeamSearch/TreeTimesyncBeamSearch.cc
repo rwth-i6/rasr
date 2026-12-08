@@ -205,6 +205,11 @@ const Core::ParameterInt TreeTimesyncBeamSearch::paramNumHistogramBins(
         100,
         2);
 
+const Core::ParameterBool TreeTimesyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterBool TreeTimesyncBeamSearch::paramCollapseRepeatedLabels(
         "collapse-repeated-labels",
         "Collapse repeated emission of the same label into one output. If false, every emission is treated like a new output.",
@@ -266,6 +271,7 @@ TreeTimesyncBeamSearch::TreeTimesyncBeamSearch(Core::Configuration const& config
           maxWordEndBeamSize_(paramMaxWordEndBeamSize(config)),
           wordEndScoreThreshold_(paramWordEndScoreThreshold(config)),
           scoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           blankLabelIndex_(Nn::invalidLabelIndex),
           silenceLabelIndex_(Nn::invalidLabelIndex),
           blankLemma_(),
@@ -298,6 +304,7 @@ TreeTimesyncBeamSearch::TreeTimesyncBeamSearch(Core::Configuration const& config
           tempHypotheses_(),
           currentSearchStep_(0ul),
           finishedSegment_(false),
+          searchStepsOpen_(false),
           initializationTime_(),
           featureProcessingTime_(),
           numInputHyps_("num-input-hyps"),
@@ -467,7 +474,10 @@ bool TreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination const&
     return true;
 }
 
-void TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+Core::Status TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+    // A previous segment that failed or was never finished may have left its element open
+    closeSearchSteps();
+
     initializationTime_.reset();
     featureProcessingTime_.reset();
     finalizeScoringTime_.reset();
@@ -517,7 +527,12 @@ void TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
     beam_.push_back(LabelHypothesis());
     beam_.front().scoringContexts.clear();
     for (auto& labelScorer : labelScorers_) {
-        beam_.front().scoringContexts.push_back(labelScorer->getInitialScoringContext());
+        auto initialContext = labelScorer->getInitialScoringContext();
+        if (not initialContext) {
+            initializationTime_.stop();
+            return initialContext.error();
+        }
+        beam_.front().scoringContexts.push_back(*initialContext);
     }
     beam_.front().currentState = network_->rootState;
     beam_.front().lmHistory    = languageModel_->startHistory();
@@ -548,42 +563,56 @@ void TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
         }
     }
 
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
-    }
+    openSearchSteps();
+    return Core::Status();
 }
 
-void TreeTimesyncBeamSearch::finishSegment() {
+Core::Status TreeTimesyncBeamSearch::finishSegment() {
     featureProcessingTime_.start();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->signalNoMoreFeatures();
+        auto status = labelScorer->signalNoMoreFeatures();
+        if (not status.ok()) {
+            featureProcessingTime_.stop();
+            return closeSearchStepsOnError(status);
+        }
     }
     featureProcessingTime_.stop();
-    decodeManySteps();
+    auto numSteps = decodeManySteps();
+    if (not numSteps) {
+        return closeSearchStepsOnError(numSteps.error());
+    }
     finalizeTime_.start();
-    finalizeHypotheses();
+    auto status = finalizeHypotheses();
     finalizeTime_.stop();
+    if (not status.ok()) {
+        return closeSearchStepsOnError(status);
+    }
     finishedSegment_ = true;
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
-    }
+    closeSearchSteps();
     logStatistics();
+    return Core::Status();
 }
 
-void TreeTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
-    featureProcessingTime_.start();
+Core::Status TreeTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInput(feature);
+        auto status = labelScorer->addInput(feature);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void TreeTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
-    featureProcessingTime_.start();
+Core::Status TreeTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInputs(features, nTimesteps);
+        auto status = labelScorer->addInputs(features, nTimesteps);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
 Core::Ref<const Traceback> TreeTimesyncBeamSearch::getCurrentBestTraceback() const {
@@ -625,24 +654,32 @@ Core::Ref<const LatticeTrace> TreeTimesyncBeamSearch::getCommonPrefix() const {
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool TreeTimesyncBeamSearch::decodeStep() {
+Core::Expected<bool> TreeTimesyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
         return false;
     }
 
     recognitionTime_.start();
 
-    bool hasExtensions = scoreAndPruneExtensions();
+    auto hasExtensions = scoreAndPruneExtensions();
 
-    if (not hasExtensions) {
+    if (not hasExtensions or not *hasExtensions) {
         closeStepStatistics();
         recognitionTime_.stop();
+        if (not hasExtensions) {
+            return std::unexpected(closeSearchStepsOnError(hasExtensions.error()));
+        }
         return false;
     }
 
     buildWithinWordHypsTime_.start();
-    buildNewBeamFromExtensions();
+    auto status = buildNewBeamFromExtensions();
     buildWithinWordHypsTime_.stop();
+    if (not status.ok()) {
+        closeStepStatistics();
+        recognitionTime_.stop();
+        return std::unexpected(closeSearchStepsOnError(status));
+    }
 
     // Recombine hypotheses at the same state with the same scoring context and LM history
     recombinationTime_.start();
@@ -662,8 +699,13 @@ bool TreeTimesyncBeamSearch::decodeStep() {
     }
 
     wordEndExpansionTime_.start();
-    expandAndPruneWordEndHypotheses();
+    status = expandAndPruneWordEndHypotheses();
     wordEndExpansionTime_.stop();
+    if (not status.ok()) {
+        closeStepStatistics();
+        recognitionTime_.stop();
+        return std::unexpected(closeSearchStepsOnError(status));
+    }
 
     beam_.swap(newBeam_);
     beam_.insert(beam_.end(), wordEndHypotheses_.begin(), wordEndHypotheses_.end());
@@ -848,13 +890,17 @@ void TreeTimesyncBeamSearch::scorePruning(std::vector<Element>& hypotheses, Scor
             std::remove_if(
                     hypotheses.begin(),
                     hypotheses.end(),
-                    [](auto const& hyp) {
-                        return Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max;
-                    }),
+                    [](auto const& hyp) { return isInfinite(hyp.score); }),
             hypotheses.end());
 
     if (hypotheses.empty()) {
         return;
+    }
+
+    if (not histogramPruningEnabled_ and hypotheses.size() > maxBeamSize) {
+        // Plain max beam size pruning: keep exactly the maxBeamSize best hypotheses
+        std::nth_element(hypotheses.begin(), hypotheses.begin() + maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.score < b.score; });
+        hypotheses.resize(maxBeamSize);
     }
 
     if (hypotheses.size() <= maxBeamSize and relativeThreshold == Core::Type<Score>::max) {
@@ -993,7 +1039,7 @@ void TreeTimesyncBeamSearch::recombination(std::vector<TreeTimesyncBeamSearch::L
     hypotheses.swap(tempHypotheses_);
 }
 
-bool TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
+Core::Expected<bool> TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
     /*
      * Collect all possible extensions for all hypotheses in the beam.
      * We build a list of all scoring contexts that need to be passed to the LabelScorer for scoring scored inside `scoringContexts_`.
@@ -1021,7 +1067,7 @@ bool TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_);
+            scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
         }
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
@@ -1202,30 +1248,31 @@ void TreeTimesyncBeamSearch::prepareNextScoringContexts(size_t scorerIdx) {
     }
 }
 
-void TreeTimesyncBeamSearch::buildNewBeamFromExtensions() {
+Core::Status TreeTimesyncBeamSearch::buildNewBeamFromExtensions() {
     newBeam_.clear();
     for (auto const& extension : withinWordExtensions_) {
         auto const& baseHyp = beam_[extension.baseHypIndex];
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
-                    baseHyp.scoringContexts[scorerIdx],
-                    extension.nextToken,
-                    extension.transitionType));
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(baseHyp.scoringContexts[scorerIdx], extension.nextToken, extension.transitionType)));
         }
 
         newBeam_.push_back({baseHyp, extension, newScoringContexts});
     }
+    return Core::Status();
 }
 
-void TreeTimesyncBeamSearch::expandAndPruneWordEndHypotheses() {
+Core::Status TreeTimesyncBeamSearch::expandAndPruneWordEndHypotheses() {
     /*
      * Expand hypotheses to word-end hypotheses and incorporate the language model
      */
     wordEndExtensionTime_.start();
-    createWordEndExtensions();
+    auto status = createWordEndExtensions();
     wordEndExtensionTime_.stop();
+    if (not status.ok()) {
+        return status;
+    }
 
     numWordEndExtensionsBeforePruning_ += wordEndExtensions_.size();
     if (stepwiseStatisticsChannel_.isOpen()) {
@@ -1263,9 +1310,10 @@ void TreeTimesyncBeamSearch::expandAndPruneWordEndHypotheses() {
     if (stepwiseStatisticsChannel_.isOpen()) {
         stepwiseStatisticsChannel_ << Core::XmlFull("num-word-end-hyps-after-beam-pruning", wordEndHypotheses_.size());
     }
+    return Core::Status();
 }
 
-void TreeTimesyncBeamSearch::createWordEndExtensions() {
+Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
     wordEndExtensions_.clear();
 
     for (size_t hypIndex = 0ul; hypIndex < newBeam_.size(); ++hypIndex) {
@@ -1314,7 +1362,7 @@ void TreeTimesyncBeamSearch::createWordEndExtensions() {
                 }
                 auto& scoreAccessor = wordEndScoreAccessors_[scorerIdx];
                 if (not scoreAccessor) {
-                    auto fetched = labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx]);
+                    std::optional<Nn::ScoreAccessorRef> fetched = TRY(labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx]));
                     if (not fetched) {
                         continue;
                     }
@@ -1332,6 +1380,7 @@ void TreeTimesyncBeamSearch::createWordEndExtensions() {
             });
         }
     }
+    return Core::Status();
 }
 
 void TreeTimesyncBeamSearch::buildWordEndHypotheses() {
@@ -1389,6 +1438,28 @@ void TreeTimesyncBeamSearch::closeStepStatistics() {
 
     stepwiseStatisticsChannel_ << Core::XmlClose("search-step-stats");
     stepStatisticsOpen_ = false;
+}
+
+void TreeTimesyncBeamSearch::openSearchSteps() {
+    if (stepwiseStatisticsChannel_.isOpen()) {
+        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
+        searchStepsOpen_ = true;
+    }
+}
+
+void TreeTimesyncBeamSearch::closeSearchSteps() {
+    if (not searchStepsOpen_) {
+        return;
+    }
+    stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
+    searchStepsOpen_ = false;
+}
+
+Core::Status TreeTimesyncBeamSearch::closeSearchStepsOnError(Core::Status status) {
+    if (not status.ok()) {
+        closeSearchSteps();
+    }
+    return status;
 }
 
 template void TreeTimesyncBeamSearch::scorePruning<TreeTimesyncBeamSearch::WithinWordExtensionCandidate>(std::vector<TreeTimesyncBeamSearch::WithinWordExtensionCandidate>&, Score, size_t);
@@ -1505,7 +1576,7 @@ void TreeTimesyncBeamSearch::createSuccessorLookups() {
     stateExitsOffset_[numStates]      = stateExits_.size();
 }
 
-void TreeTimesyncBeamSearch::finalizeHypotheses() {
+Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
     tempHypotheses_.clear();
     for (auto const& hyp : beam_) {
         if (network_->finalStates.contains(hyp.currentState)) {
@@ -1547,9 +1618,11 @@ void TreeTimesyncBeamSearch::finalizeHypotheses() {
                 scoringContexts_.push_back(hyp.scoringContexts[scorerIdx]);
             }
 
-            finalizeScoringTime_.start();
-            auto scoreAccessors = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_);
-            finalizeScoringTime_.stop();
+            std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
+            {
+                Core::StopWatch::Scope scoringTimer(finalizeScoringTime_);
+                scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
+            }
             std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
             std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
@@ -1635,6 +1708,7 @@ void TreeTimesyncBeamSearch::finalizeHypotheses() {
         ss << "\n";
         debugChannel_ << ss.str();
     }
+    return Core::Status();
 }
 
 void TreeTimesyncBeamSearch::maximumStableDelayPruning() {

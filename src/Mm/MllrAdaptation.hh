@@ -32,12 +32,12 @@
 #include "Types.hh"
 
 namespace Mm {
-typedef Core::BinaryTree::Id                                NodeId;
-typedef Core::BinaryTree::LeafNumber                        LeafNumber;
-typedef Core::Ref<Math::ReferenceCountedVector<LeafNumber>> LeafIndexVector;
-typedef Math::Matrix<double>                                Matrix;
-typedef std::map<NodeId, Matrix>::const_iterator            MatrixConstIterator;
-typedef std::map<NodeId, Matrix>::iterator                  MatrixIterator;
+typedef Core::BinaryTree::Id                                      NodeId;
+typedef Core::BinaryTree::LeafNumber                              LeafNumber;
+typedef std::shared_ptr<Math::ReferenceCountedVector<LeafNumber>> LeafIndexVector;
+typedef Math::Matrix<double>                                      Matrix;
+typedef std::map<NodeId, Matrix>::const_iterator                  MatrixConstIterator;
+typedef std::map<NodeId, Matrix>::iterator                        MatrixIterator;
 
 typedef div_t my_div_t;
 

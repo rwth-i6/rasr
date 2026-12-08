@@ -174,6 +174,24 @@ class FeatureExtractorTest(unittest.TestCase):
         run_corpus(visitor)
         self.assertGreater(extractor.count, 3)
 
+    def test_data_source_get_feature_ends_with_eos(self):
+        config = make_config()
+        config.set_selection("lib-rasr.feature-extractor.feature-extraction")
+        source = librasr.DataSource(config, True)
+        source.set_parameter("input-file", str(AUDIO_FILE))
+        source.set_parameter("start-time", "0.0")
+        source.set_parameter("end-time", "0.01")
+        source.set_parameter("track", "0")
+        source.configure_all()
+        rate, samples = read_wav_samples()
+        features = []
+        while feature := source.get_feature():
+            self.assertIsInstance(feature, librasr.Feature)
+            features.append(feature)
+        self.assertTrue(feature.is_eos())
+        self.assertEqual(len(features), round(0.01 * rate))
+        self.assertAlmostEqual(list(features[1].main_stream())[0], samples[1] * SAMPLE_SCALE, places=7)
+
     def test_data_extractor_cannot_be_instantiated(self):
         # DataExtractor has no trampoline: a Python subclass would be silently ignored by C++.
         with self.assertRaises(TypeError):

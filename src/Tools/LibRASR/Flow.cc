@@ -17,12 +17,14 @@
 
 #include <complex>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 // Before any Flow header: declares the Core::BinaryStream operators for std::complex that
 // Flow::Vector<std::complex<T>> needs.
 #include <Math/Complex.hh>
 
+#include <Flow/Attributes.hh>
 #include <Flow/Data.hh>
 #include <Flow/InputNode.hh>
 #include <Flow/Link.hh>
@@ -35,6 +37,74 @@ PYBIND11_DECLARE_HOLDER_TYPE(T, Core::TsRef<T>, true);
 PYBIND11_DECLARE_HOLDER_TYPE(T, Flow::DataPtr<T>, true);
 
 namespace {
+
+const char* const getDataDoc =
+        "Pull the next data object from `port`. When the network has no data, returns the end-of-stream "
+        "(Data.eos()) or out-of-data (Data.ood()) sentinel. Both are falsy, so `while data := source.get_data(port):` "
+        "stops at either; then `data.is_ood()` tells whether more input may follow. Raises RuntimeError if nothing "
+        "was produced (a node failed; see the RASR log), and IndexError for an invalid port.";
+
+// Publicist class that exposes Flow::Network's protected port checks. RASR require()s a valid port,
+// which aborts the process; the bindings check first and raise IndexError instead.
+struct NetworkPorts : public Flow::Network {
+    using Flow::Network::validInputPort;
+    using Flow::Network::validOutputPort;
+};
+
+void checkInputPort(Flow::Network const& network, Flow::PortId port) {
+    if (!(network.*(&NetworkPorts::validInputPort))(port)) {
+        throw py::index_error("invalid input port " + std::to_string(port));
+    }
+}
+
+void checkOutputPort(Flow::Network const& network, Flow::PortId port) {
+    if (!(network.*(&NetworkPorts::validOutputPort))(port)) {
+        throw py::index_error("invalid output port " + std::to_string(port));
+    }
+}
+
+/*
+ * What get_data and get_feature return when the network delivered no data: the EOS or OOD sentinel
+ * that `data` holds. Anything else means no output was produced (an invalid port, a node failure that
+ * RASR has logged, or data of a type the caller cannot take).
+ */
+template<class T>
+py::object sentinelOrThrow(Flow::DataPtr<T> const& data, Flow::PortId port) {
+    if (data == Flow::Data::eos()) {
+        return py::cast(Flow::DataPtr<Flow::Data>(Flow::Data::eos()));
+    }
+    if (data == Flow::Data::ood()) {
+        return py::cast(Flow::DataPtr<Flow::Data>(Flow::Data::ood()));
+    }
+    throw std::runtime_error("Flow network produced no data on port " + std::to_string(port) +
+                             ": a node failed (see the RASR log), or the data has an unexpected type");
+}
+
+template<class Source>
+py::object getData(Source& source, Flow::PortId port) {
+    checkOutputPort(source, port);
+    Flow::DataPtr<Flow::Data> data;
+    if (source.getData(port, data)) {
+        return py::cast(data);
+    }
+    return sentinelOrThrow(data, port);
+}
+
+/*
+ * Like Speech::DataSource::getData(PortId, Core::Ref<Feature>&), but returns the sentinel at the end
+ * instead of dropping it. Data that cannot be converted is skipped, as in RASR, which logs an error.
+ */
+py::object getFeature(Speech::DataSource& source, Flow::PortId port) {
+    checkOutputPort(source, port);
+    Flow::DataPtr<Flow::Timestamp> data;
+    while (source.getData(port, data)) {
+        Core::Ref<Speech::Feature> feature;
+        if (source.convert(data, feature)) {
+            return py::cast(feature);
+        }
+    }
+    return sentinelOrThrow(data, port);
+}
 
 /*
  * Bind Flow::Vector<T>, the data type Flow nodes pass between each other (samples, feature vectors).
@@ -57,6 +127,7 @@ void bindFlowVector(py::module_& m, const char* name) {
             })
             .def("__iter__", [](const V& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
             .def("to_list", [](const V& self) { return std::vector<T>(self.begin(), self.end()); })
+            .def_property_readonly_static("datatype_name", [](py::object) { return V::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.")
             .def_buffer([](V& self) { return py::buffer_info(self.data(), sizeof(T), py::format_descriptor<T>::format(), 1, {self.size()}, {sizeof(T)}, /*readonly=*/true); });
 }
 
@@ -66,7 +137,12 @@ void bindFlow(py::module_& m) {
     py::class_<Flow::Data, Flow::DataPtr<Flow::Data>>(m, "Data")
             .def(py::init<>())
             .def(py::init<const Flow::Data&>())
-            .def_static("eos", &Flow::Data::eos, py::return_value_policy::reference)
+            .def_static("eos", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::eos()); }, "The end-of-stream sentinel. Falsy.")
+            .def_static("ood", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::ood()); }, "The out-of-data sentinel: no input for now, more may follow. Falsy.")
+            .def("__bool__", [](const Flow::Data& self) { return Flow::Data::isNotSentinel(&self); }, "False for the EOS and OOD sentinels, true for data.")
+            .def("is_eos", [](const Flow::Data& self) { return &self == Flow::Data::eos(); })
+            .def("is_ood", [](const Flow::Data& self) { return &self == Flow::Data::ood(); })
+            .def("is_sentinel", [](const Flow::Data& self) { return Flow::Data::isSentinel(&self); })
             .def("is_same_object", [](Flow::Data& self, const Flow::Data* data) { return &self == data; })
             .def("__eq__", &Flow::Data::operator==, py::is_operator())
             .def("datatype", &Flow::Data::datatype, py::return_value_policy::reference_internal);
@@ -193,6 +269,14 @@ void bindFlow(py::module_& m) {
             .def("get_reset_sample_count", &Flow::InputNode::getResetSampleCount)
             .def("set_reset_sample_count", &Flow::InputNode::setResetSampleCount);
 
+    py::class_<Flow::Attributes, std::shared_ptr<Flow::Attributes>>(
+            m, "Attributes", "Flow attributes of a port, e.g. its \"datatype\" and \"sample-rate\". Pass to Network.put_attributes.")
+            .def(py::init<>())
+            .def("set", py::overload_cast<const std::string&, const std::string&>(&Flow::Attributes::set), py::arg("name"), py::arg("value"))
+            .def("get", &Flow::Attributes::get, py::arg("name"), "The value of `name`, or an empty string if it is not set.")
+            .def("remove", &Flow::Attributes::remove, py::arg("name"))
+            .def("merge", &Flow::Attributes::merge, py::arg("other"));
+
     py::class_<Flow::Network, Flow::AbstractNode>(m, "Network", py::multiple_inheritance())
             .def(py::init<const Core::Configuration&, bool>())
             .def("build_from_string", &Flow::Network::buildFromString)
@@ -212,23 +296,35 @@ void bindFlow(py::module_& m) {
             .def("get_input", &Flow::Network::getInput)
             .def("add_output", &Flow::Network::addOutput)
             .def("get_output", &Flow::Network::getOutput)
-            .def("output_name", &Flow::Network::outputName, py::return_value_policy::reference_internal)
+            .def("output_name", [](Flow::Network const& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        return self.outputName(port); }, py::arg("port"))
             .def("outputs", [](const Flow::Network& self) {
                 std::vector<std::pair<Flow::PortId, std::string>> outputs;
                 self.outputs(outputs);
                 return outputs; })
-            .def("activate_output", &Flow::Network::activateOutput)
-            .def("put_data", [](Flow::Network& self, Flow::PortId port, const Flow::DataPtr<Flow::Data>& data) { return self.putData(port, data.get()); }, py::arg("port"), py::arg("data"), "Put data on an input port. The network retains an intrusive reference while the data is queued.")
-            .def("put_eos", &Flow::Network::putEos)
-            .def("put_ood", &Flow::Network::putOod)
-            .def("get_port_link", &Flow::Network::getPortLink, py::return_value_policy::reference_internal)
-            .def("get_data", [](Flow::Network& self, Flow::PortId port) -> py::object {
-                Flow::DataPtr<Flow::Data> data;
-                if (!self.getData(port, data))
-                    return py::none();
-                return py::cast(data); }, py::arg("port"))
-            .def("put_attributes", &Flow::Network::putAttributes)
-            .def("get_attribute", &Flow::Network::getAttribute)
+            .def("activate_output", [](Flow::Network& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        self.activateOutput(port); }, py::arg("port"))
+            .def("put_data", [](Flow::Network& self, Flow::PortId port, const Flow::DataPtr<Flow::Data>& data) {
+                        checkInputPort(self, port);
+                        return self.putData(port, data.get()); }, py::arg("port"), py::arg("data"), "Put data, or the Data.eos()/Data.ood() sentinel, on input `port`. The network keeps a reference while the data is queued.")
+            .def("put_eos", [](Flow::Network& self, Flow::PortId port) {
+                        checkInputPort(self, port);
+                        return self.putEos(port); }, py::arg("port"), "Signal end of stream on input `port`.")
+            .def("put_ood", [](Flow::Network& self, Flow::PortId port) {
+                        checkInputPort(self, port);
+                        return self.putOod(port); }, py::arg("port"), "Signal on input `port` that no more input is available for now; more may follow.")
+            .def("get_port_link", [](Flow::Network& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        return self.getPortLink(port); }, py::arg("port"), py::return_value_policy::reference_internal)
+            .def("get_data", &getData<Flow::Network>, py::arg("port"), getDataDoc)
+            .def("put_attributes", [](Flow::Network& self, Flow::PortId port, const Flow::Attributes& attributes) {
+                        checkInputPort(self, port);
+                        return self.putAttributes(port, std::make_shared<const Flow::Attributes>(attributes)); }, py::arg("port"), py::arg("attributes"), "Declare the attributes (at least \"datatype\") of input `port`. Call before configure(). The network keeps a copy.")
+            .def("get_attribute", [](Flow::Network& self, Flow::PortId port, const std::string& name) {
+                        checkOutputPort(self, port);
+                        return self.getAttribute(port, name); }, py::arg("port"), py::arg("name"))
             .def("set_parameter", &Flow::Network::setParameter)
             .def("configure", &Flow::Network::configure)
             .def("work", &Flow::Network::work)
@@ -241,26 +337,16 @@ void bindFlow(py::module_& m) {
 
     py::class_<Flow::DataSource, Flow::Network>(m, "FlowDataSource", py::multiple_inheritance())
             .def(py::init<const Core::Configuration&, bool>())
-            .def("get_data", [](Flow::DataSource& self, Flow::PortId port) -> py::object {
-                Flow::DataPtr<Flow::Data> data;
-                if (!self.getData(port, data))
-                    return py::none();
-                return py::cast(data); }, py::arg("port"));
+            .def("get_data", &getData<Flow::DataSource>, py::arg("port"), getDataDoc);
 
     py::class_<Speech::DataSource, Flow::DataSource>(m, "DataSource")
             .def(py::init<const Core::Configuration&, bool>())
             .def("initialize", &Speech::DataSource::initialize)
             .def("finalize", &Speech::DataSource::finalize)
-            .def("get_feature", [](Speech::DataSource& self, Flow::PortId port) -> py::object {
-                Core::Ref<Speech::Feature> feature;
-                if (!self.getData(port, feature))
-                    return py::none();
-                return py::cast(feature); }, py::arg("port"))
-            .def("get_feature", [](Speech::DataSource& self) -> py::object {
-                Core::Ref<Speech::Feature> feature;
-                if (!self.getData(feature))
-                    return py::none();
-                return py::cast(feature); })
+            .def("get_feature", &getFeature, py::arg("port"), "Pull the next data object from `port` and convert it to a Feature. At the end, returns the EOS or OOD sentinel, as get_data does.")
+            .def(
+                    "get_feature", [](Speech::DataSource& self) { return getFeature(self, self.mainPortId()); },
+                    "get_feature on the main port.")
             .def("consume_data", static_cast<bool (Speech::DataSource::*)()>(&Speech::DataSource::getData))
             .def("convert", [](Speech::DataSource& self, Flow::DataPtr<Flow::Timestamp> data) -> py::object {
                 Core::Ref<Speech::Feature> feature;
@@ -271,14 +357,6 @@ void bindFlow(py::module_& m) {
             .def("num_frames", &Speech::DataSource::nFrames, py::return_value_policy::reference_internal)
             .def("real_time", &Speech::DataSource::realTime)
             .def("set_progress_indication", &Speech::DataSource::setProgressIndication)
-            .def("get_data", [](Speech::DataSource& self, Flow::PortId port) -> py::object {
-                Flow::DataPtr<Flow::Data> data;
-                if (!self.getData(port, data))
-                    return py::none();
-                return py::cast(data); }, py::arg("port"))
-            .def("get_data", [](Speech::DataSource& self) -> py::object {
-                Flow::DataPtr<Flow::Data> data;
-                if (!self.getData(self.mainPortId(), data))
-                    return py::none();
-                return py::cast(data); });
+            .def("get_data", &getData<Speech::DataSource>, py::arg("port"), getDataDoc)
+            .def("get_data", [](Speech::DataSource& self) { return getData(self, self.mainPortId()); }, "get_data on the main port.");
 }

@@ -31,6 +31,31 @@ def make_data_source(end_time: str) -> librasr.FlowDataSource:
     return source
 
 
+MULTIPLY_NETWORK = """
+<network name="network">
+  <in name="in"/>
+  <out name="out"/>
+  <node name="multiply" filter="generic-vector-f32-multiplication" value="2.0"/>
+  <link from="network:in" to="multiply"/>
+  <link from="multiply" to="network:out"/>
+</network>
+"""
+
+
+def make_multiply_network():
+    """A network fed from Python: one VectorF32 input, multiplied by 2."""
+    config = librasr.Configuration()
+    config.set("*.log.channel", "nil")
+    network = librasr.Network(config, False)
+    network.build_from_string(MULTIPLY_NETWORK)
+    port_in, port_out = network.get_input("in"), network.get_output("out")
+    attributes = librasr.Attributes()
+    attributes.set("datatype", librasr.VectorF32.datatype_name)
+    network.put_attributes(port_in, attributes)
+    network.configure()
+    return network, port_in, port_out
+
+
 class FlowTest(unittest.TestCase):
     def test_flow_value_types(self):
         timestamp = librasr.Timestamp(1.25, 2.5)
@@ -120,14 +145,15 @@ class FlowTest(unittest.TestCase):
         source.configure_all()
         self.assertIsInstance(source.get_data(0), librasr.Data)
 
-    def test_flow_data_source_yields_one_data_per_sample_then_none(self):
+    def test_flow_data_source_yields_one_data_per_sample_then_eos(self):
         with wave.open(str(AUDIO_FILE)) as audio:
             rate = audio.getframerate()
         source = make_data_source("0.1")
         source.configure_all()
         count = 0
-        while source.get_data(0) is not None:
+        while data := source.get_data(0):
             count += 1
+        self.assertTrue(data.is_eos())
         self.assertEqual(count, round(0.1 * rate))
 
     def test_network_node_ownership(self):
@@ -167,6 +193,7 @@ class FlowTest(unittest.TestCase):
     def test_flow_vector_is_read_only(self):
         vector = librasr.VectorF32([1.0, 2.0], 0.5, 1.5)
         self.assertEqual((vector.start_time(), vector.end_time()), (0.5, 1.5))
+        self.assertEqual(vector.datatype().name(), "vector-f32")
         self.assertEqual(list(vector), [1.0, 2.0])
         with self.assertRaises(IndexError):
             vector[2]
@@ -192,7 +219,7 @@ class FlowTest(unittest.TestCase):
         source = make_data_source("0.01")
         source.configure_all()
         values, starts = [], []
-        while (data := source.get_data(0)) is not None:
+        while data := source.get_data(0):
             self.assertIsInstance(data, librasr.VectorF32)
             values.extend(np.asarray(data).tolist())
             starts.append(data.start_time())
@@ -209,6 +236,95 @@ class FlowTest(unittest.TestCase):
         feature.take(librasr.VectorF32([3.0], 0.2, 0.3))
         self.assertEqual(list(feature.main_stream()), [3.0])
         self.assertEqual(feature.timestamp().start_time(), 0.2)
+
+    def test_sentinels(self):
+        eos, ood = librasr.Data.eos(), librasr.Data.ood()
+        self.assertFalse(eos)
+        self.assertFalse(ood)
+        self.assertTrue(eos.is_eos() and eos.is_sentinel() and not eos.is_ood())
+        self.assertTrue(ood.is_ood() and ood.is_sentinel() and not ood.is_eos())
+        self.assertTrue(librasr.Data.eos().is_eos())  # a second wrapper of the same sentinel
+
+        data = librasr.VectorF32([])
+        self.assertTrue(data)  # data is truthy even when empty
+        self.assertFalse(data.is_sentinel())
+
+    def test_attributes(self):
+        attributes = librasr.Attributes()
+        attributes.set("datatype", "vector-f32")
+        attributes.set("sample-rate", "16000")
+        self.assertEqual(attributes.get("datatype"), "vector-f32")
+        attributes.remove("sample-rate")
+        self.assertEqual(attributes.get("sample-rate"), "")
+        self.assertEqual(librasr.VectorF32.datatype_name, "vector-f32")
+        self.assertEqual(librasr.VectorS16.datatype_name, "vector-s16")
+
+    def test_push_data_ood_more_data_eos(self):
+        network, port_in, port_out = make_multiply_network()
+
+        self.assertTrue(network.put_data(port_in, librasr.VectorF32([1.0, 3.0], 0.0, 0.01)))
+        data = network.get_data(port_out)
+        self.assertIsInstance(data, librasr.VectorF32)
+        self.assertEqual(data.to_list(), [2.0, 6.0])
+        self.assertEqual((data.start_time(), data.end_time()), (0.0, 0.01))
+
+        network.put_ood(port_in)
+        data = network.get_data(port_out)
+        self.assertFalse(data)
+        self.assertTrue(data.is_ood())
+
+        network.put_data(port_in, librasr.VectorF32([5.0], 0.01, 0.02))
+        self.assertEqual(network.get_data(port_out).to_list(), [10.0])
+
+        network.put_eos(port_in)
+        data = network.get_data(port_out)
+        self.assertFalse(data)
+        self.assertTrue(data.is_eos())
+
+    def test_pull_without_queued_input_repeats_the_last_sentinel(self):
+        # Network::work re-sends the last sentinel put on the input; before any input that is EOS.
+        network, port_in, port_out = make_multiply_network()
+        self.assertTrue(network.get_data(port_out).is_eos())
+
+        network.put_data(port_in, librasr.VectorF32([1.0]))
+        network.put_ood(port_in)
+        self.assertEqual(network.get_data(port_out).to_list(), [2.0])
+        self.assertTrue(network.get_data(port_out).is_ood())
+        self.assertTrue(network.get_data(port_out).is_ood())
+
+        network.put_data(port_in, librasr.VectorF32([2.0]))
+        self.assertEqual(network.get_data(port_out).to_list(), [4.0])
+
+    def test_put_data_accepts_sentinels(self):
+        network, port_in, port_out = make_multiply_network()
+        network.put_data(port_in, librasr.VectorF32([1.0]))
+        network.put_data(port_in, librasr.Data.ood())
+        values = []
+        while data := network.get_data(port_out):
+            values.extend(data.to_list())
+        self.assertEqual(values, [2.0])
+        self.assertTrue(data.is_ood())
+
+        network.put_data(port_in, librasr.Data.eos())
+        self.assertTrue(network.get_data(port_out).is_eos())
+
+    def test_invalid_ports_raise_instead_of_aborting(self):
+        network, port_in, port_out = make_multiply_network()
+        for call in (
+            lambda: network.get_data(7),
+            lambda: network.output_name(7),
+            lambda: network.get_attribute(7, "datatype"),
+            lambda: network.put_data(7, librasr.VectorF32([1.0])),
+            lambda: network.put_eos(7),
+            lambda: network.put_ood(7),
+            lambda: network.put_attributes(7, librasr.Attributes()),
+        ):
+            with self.assertRaisesRegex(IndexError, "port 7"):
+                call()
+        # the network is still usable afterwards
+        network.put_data(port_in, librasr.VectorF32([1.0]))
+        self.assertEqual(network.get_data(port_out).to_list(), [2.0])
+
 
 if __name__ == "__main__":
     unittest.main()

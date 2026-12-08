@@ -153,8 +153,11 @@ Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size
 
     auto lattice = searchAlgorithm_->getCurrentBestWordLattice();
 
+    // Searches without LM (e.g. the lexicon-free ones) have no scale to undo
+    auto const lmScale = modelCombination_.languageModel() ? modelCombination_.languageModel()->scale() : 1.0;
+
     // Use Flf functions to convert search lattice to n-best lattice
-    auto flfLattice   = convertSearchLatticeToFlf(lexicon_, lattice, latticeHandler_.get(), "", modelCombination_.languageModel()->scale());
+    auto flfLattice   = convertSearchLatticeToFlf(lexicon_, lattice, latticeHandler_.get(), "", lmScale);
     auto mapLattice   = Flf::mapInput(flfLattice, Flf::MapToLemma);
     auto nBestLattice = Flf::nbest(mapLattice, nBestSize, true);
 
@@ -164,6 +167,10 @@ Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size
 
     auto amId = semiring->id("am");
     auto lmId = semiring->id("lm");
+
+    // The Flf lattice divides the LM part of the search lattice by the scale in its semiring. Multiply it back in to
+    // report the LM scores scaled, exactly as `getCurrentBestTraceback` does.
+    auto const flfLmScale = flfLattice->semiring()->scale(flfLattice->semiring()->id("lm"));
 
     std::vector<Traceback> result;
 
@@ -184,13 +191,13 @@ Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size
 
         while (true) {
             auto nextState = nBestLattice->getState(arc->target());
-            auto endTime   = boundaries->time(nextState);
+            auto endTime   = boundaries->time(nextState->id());
 
             if (arc->input() != Fsa::Epsilon) {
                 auto label = alphabet->symbol(arc->input());
 
                 amScore += arc->score(amId);
-                lmScore += arc->score(lmId);
+                lmScore += arc->score(lmId) * flfLmScale;
 
                 tb.push_back({.lemma     = label,
                               .amScore   = amScore,

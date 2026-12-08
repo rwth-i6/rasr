@@ -162,6 +162,9 @@ There are two ways to provide such a lexicon:
   The disadvantage of this format is that it has no way to mark special lemmata. Every line just becomes a plain label.
   So ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` cannot be inferred from a
   ``vocab-text``/``vocab-txt`` lexicon and must be passed explicitly as parameters to the search algorithm instead.
+  For the same reason, the blank is treated as a word like every other label: hypotheses that differ only in
+  where blanks occur count as different word sequences, for example as separate entries of an n-best list. To
+  treat the blank as a non-word, use an XML lexicon whose blank lemma has an empty ``<eval/>``.
 
 The "tree" searches, in contrast, always need a full pronunciation lexicon (the ``xml`` format). They build the
 prefix search tree directly from its pronunciations, so the ``vocab-text``/``vocab-txt`` format is not suitable
@@ -842,6 +845,8 @@ Built-in label scorer types include:
 * ``no-context-onnx``, ``fixed-context-onnx``, ``full-context-onnx``, ``stateful-onnx``,
   ``stateful-transducer-onnx``, ``state-managed-onnx``: forward features (and, depending on type, label
   history/hidden state) through an ONNX model.
+* ``prefix-speech-lm-onnx``: speech LLM that is prompted with text prompts and the encoder states before
+  decoding.
 * ``encoder-decoder`` / ``encoder-only``: wrap a separate encoder (see :ref:`Encoders` below) that
   pre-processes features, combined with a decoder label scorer (or no decoder, for encoder-only models).
 * ``ctc-prefix``: wraps a time-synchronous CTC scorer and derives label-synchronous prefix scores from it
@@ -932,6 +937,9 @@ single-model scorers):
   scorer (e.g. ``input-feature``, ``scores``, ``history``, see each scorer below) to the actual tensor name in
   the exported ONNX graph, since exporters rarely produce the same names RASR expects. No default -- required
   for every non-optional input/output of the model.
+* ``<model>.session.state-prefix`` (string) / ``<model>.session.remove-prefix-from-key`` (bool): how state
+  variables are found in the model's metadata, see :ref:`State variables in the ONNX metadata`. Default
+  ``STATE_`` / ``true``.
 
 .. code-block:: ini
 
@@ -941,6 +949,26 @@ single-model scorers):
     session.execution-provider-type = cpu
     io-map.input-feature            = source
     io-map.scores                   = log_softmax
+
+State variables in the ONNX metadata
+""""""""""""""""""""""""""""""""""""
+
+Label scorers that carry hidden states from step to step learn from the ONNX model's custom metadata which of its
+inputs and outputs hold those states. There are two conventions:
+
+* **State variables**, used by ``state-managed-onnx`` and ``prefix-speech-lm-onnx`` (and by the ``onnx`` and
+  ``chunked-onnx`` encoders): each state variable is one metadata entry ``<prefix><input name>`` =
+  ``<output name>``, e.g. ``STATE_past_key_0`` = ``present_key_0``, pairing the input that receives the previous
+  state with the output that produces the new one. The prefix is ``<model>.session.state-prefix`` (default
+  ``STATE_``); metadata keys without it are ignored, so other metadata can coexist. With
+  ``<model>.session.remove-prefix-from-key = false`` the whole key is the input name, e.g. ``state-prefix = past_``
+  and ``past_key_0`` = ``present_key_0``. The shapes of the states are taken from the model's inputs; which
+  dimensions may be dynamic depends on the ``state-manager``: for the ``transformer*`` variants the batch is at
+  dimension 0 and exactly one other dimension, the time axis, is dynamic (e.g. ``[B, heads, T, head_dim]``).
+* **State names**, used by ``stateful-onnx`` and ``stateful-transducer-onnx``: every input or output tensor that
+  holds a state has a metadata entry ``<tensor name>`` = ``<state name>`` in its model. Tensors with the same state
+  name are matched up across the state initializer, state updater and scorer, whose local tensor names may differ.
+  ``state-prefix`` does not apply here.
 
 no-context-onnx
 ^^^^^^^^^^^^^^^^
@@ -1073,7 +1101,8 @@ through ONNX models, and is built from **three** separate ONNX models instead of
 
 Every hidden state tensor is identified by a *state name* that must appear consistently in the ONNX metadata of
 all three models (mapping each model's own input/output tensor name to that shared state name), so the label
-scorer can match up state tensors across the three sessions even though their local input/output names differ.
+scorer can match up state tensors across the three sessions even though their local input/output names differ
+(see :ref:`State variables in the ONNX metadata`).
 A common use case is an attention encoder-decoder (AED) model with cross-attention over encoder states, or a
 stateful (recurrent) language model.
 
@@ -1099,10 +1128,10 @@ stateful-transducer-onnx
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Transducer counterpart of ``stateful-onnx``: uses the same three ONNX models (state initializer, state updater,
-scorer) and the same hidden-state metadata convention, but each scoring context additionally tracks the current
-time step, and the scorer receives the input feature of that step alongside the hidden state(s). A typical use
-case is a neural transducer whose prediction network has unlimited (recurrent) context, i.e. the counterpart of
-``fixed-context-onnx`` without a fixed history window.
+scorer) and the same hidden-state metadata convention (see :ref:`State variables in the ONNX metadata`), but each
+scoring context additionally tracks the current time step, and the scorer receives the input feature of that step
+alongside the hidden state(s). A typical use case is a neural transducer whose prediction network has unlimited
+(recurrent) context, i.e. the counterpart of ``fixed-context-onnx`` without a fixed history window.
 
 Differences to ``stateful-onnx``:
 
@@ -1151,7 +1180,8 @@ caches (splitting/merging/rebasing state across beam search steps) without quadr
 * ``onnx-model.*`` : the single wrapped ONNX model, following the same :ref:`ONNX model configuration` pattern.
   Relevant logical I/O names include ``token``, ``token-length``, ``prefix-length``, ``scores``,
   ``encoder-states`` and ``encoder-states-size`` (the latter two only if the model attends over encoder output
-  directly).
+  directly). The hidden states are the state variables declared in the model's metadata, see
+  :ref:`State variables in the ONNX metadata`.
 * ``state-manager.type`` (``lstm``/``transformer``/``transformer-16bit``/``transformer-8bit``): which state
   representation/caching strategy is used. Use ``lstm`` for simple recurrent states; the ``transformer*``
   variants implement KV-cache tree management, with the ``-16bit``/``-8bit`` variants storing the cache in
@@ -1169,6 +1199,84 @@ caches (splitting/merging/rebasing state across beam search steps) without quadr
     type                    = state-managed-onnx
     onnx-model.session.file = /path/to/aed_decoder.onnx
     state-manager.type      = transformer
+
+prefix-speech-lm-onnx
+^^^^^^^^^^^^^^^^^^^^^
+
+Label scorer for speech LLMs (decoder-only LMs conditioned on speech). The LM is first prefilled with the sequence
+``[initial prompt tokens, encoder states in LM embedding space, suffix prompt tokens]``, after which the hypothesis
+tokens are scored one by one. The encoder states are usually provided by an ``encoder-decoder`` label scorer that
+wraps this one as its ``decoder``. Like ``state-managed-onnx``, the KV cache is handled by a ``StateManager``.
+
+Two ONNX models are required:
+
+* ``initializer-model.*`` : prefills the prompt. Logical I/O names: ``initial-prompt``, ``initial-prompt-length``,
+  ``encoder-states``, ``encoder-states-size``, ``suffix-prompt``, ``suffix-prompt-length`` (inputs) and
+  ``scores`` (output). Everything except ``encoder-states`` and ``scores`` is optional. The state outputs
+  are the ones declared as state variables in the step model.
+* ``step-model.*`` : extends the cached states by one token. Logical I/O names: ``token``, ``token-length``,
+  ``prefix-length`` and ``scores``, plus the state variables declared in its metadata (see
+  :ref:`State variables in the ONNX metadata`).
+
+The models have to follow these conventions:
+
+* The state variables are declared in the step model's metadata (see
+  :ref:`State variables in the ONNX metadata`); the initializer's metadata is not read.
+* In a batch, the past states are left-padded to the longest prefix. ``prefix-length`` (``[B]``) gives the actual
+  length of each entry, so the model has to mask the padded positions and use ``prefix-length`` as the position of
+  the new token.
+* The state outputs of the step model are the past states with the new position appended along the time axis; only
+  the last position is kept.
+* The initializer outputs the states of the whole prefilled sequence under the step model's state *output* names,
+  in the same layout. The length of the prefix is taken from their time axis.
+* ``scores`` are negative log-probabilities over the full vocabulary: ``[1, V]`` from the initializer and
+  ``[B, 1, V]`` from the step model. Label index and token id are the same.
+* ``token`` is ``[B, 1]``, ``token-length`` is ``[B]``, the prompts are ``[1, N]`` with lengths ``[1]``, all
+  ``int32``; ``encoder-states`` is ``float`` ``[1, T, D]`` with ``D`` the LM's embedding dimension.
+* There is no separate start label: a start token the model expects before the first hypothesis token goes at the
+  end of the suffix prompt.
+
+The prompts are given either as text or directly as token ids:
+
+* ``initial-prompt`` / ``suffix-prompt`` (string): text of the prompt fed before/after the encoder states.
+  It is tokenized with the tokenizer configured in ``tokenizer.*`` (see :doc:`tokenizer`); the resulting tokens are
+  logged. Since RASR configuration values cannot contain newlines, lose leading and trailing whitespace and end at
+  ``#`` or ``"``, the escape sequences ``\n``, ``\t``, ``\r``, ``\\`` and ``\xHH`` (a byte in hex, e.g. ``\x20``
+  for a blank) are replaced before tokenization. Special tokens written in the text (e.g. ``<|endoftext|>``) are
+  only encoded as such with ``tokenizer.encode-special-tokens-as-text = false``.
+* ``initial-prompt-labels`` / ``suffix-prompt-labels`` (space-separated token ids, e.g. ``6448 25 220``): token
+  ids of the prompt fed before/after the encoder states. Can't be combined with the respective text parameter.
+* ``tokenizer.*`` : configuration of the tokenizer, only needed if a text prompt is set. Note that special tokens
+  added by the tokenizer itself (e.g. ``add-special-tokens-on-encode`` of the ``huggingface`` tokenizer) are
+  inserted into each prompt separately.
+* ``state-manager.type`` : as for ``state-managed-onnx``, typically one of the ``transformer*`` variants. ``lstm``
+  works for recurrent decoders whose states have no time axis; the step model then can't take ``prefix-length``.
+* ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): as above. Default ``false``.
+* ``max-batch-size`` (int): maximum number of scoring contexts forwarded through the step model at once. Default unbounded.
+* ``max-cached-score-vectors`` (int): size of the score-vector cache, as for ``stateful-onnx``.
+* Default :ref:`transition-preset <Transition types and presets>`: ``lm``.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    type = encoder-decoder
+
+    [*.search-algorithm.label-scorer.encoder]
+    type                    = onnx
+    onnx-model.session.file = /path/to/speech_encoder.onnx
+
+    [*.search-algorithm.label-scorer.decoder]
+    type                           = prefix-speech-lm-onnx
+    initializer-model.session.file = /path/to/llm_prefill.onnx
+    step-model.session.file        = /path/to/llm_step.onnx
+    state-manager.type             = transformer
+    initial-prompt                 = <|im_start|>user\n
+    suffix-prompt                  = Transcribe the audio.<|im_end|>\n<|im_start|>assistant\n
+
+    [*.search-algorithm.label-scorer.decoder.tokenizer]
+    type                          = huggingface
+    tokenizer-file                = /path/to/tokenizer.json
+    encode-special-tokens-as-text = false
 
 encoder-decoder / encoder-only
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

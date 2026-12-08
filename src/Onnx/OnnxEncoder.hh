@@ -67,7 +67,7 @@ protected:
 
     // Runs onnxModel_ on features from inputBuffer_[inputStartIndex : inputStartIndex + nInputs]
     // Potentially add zero-padding features to inputs before running session
-    Core::Status runSession(std::optional<SessionRunResult>& result, size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding = 0ul, size_t rightZeroPadding = 0ul);
+    Core::Expected<SessionRunResult> runSession(size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding = 0ul, size_t rightZeroPadding = 0ul);
 
     void logEncodeBreakdown() const override;
     void logAdditionalStatistics() const override;

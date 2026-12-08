@@ -162,6 +162,9 @@ There are two ways to provide such a lexicon:
   The disadvantage of this format is that it has no way to mark special lemmata. Every line just becomes a plain label.
   So ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` cannot be inferred from a
   ``vocab-text``/``vocab-txt`` lexicon and must be passed explicitly as parameters to the search algorithm instead.
+  For the same reason, the blank is treated as a word like every other label: hypotheses that differ only in
+  where blanks occur count as different word sequences, for example as separate entries of an n-best list. To
+  treat the blank as a non-word, use an XML lexicon whose blank lemma has an empty ``<eval/>``.
 
 The "tree" searches, in contrast, always need a full pronunciation lexicon (the ``xml`` format). They build the
 prefix search tree directly from its pronunciations, so the ``vocab-text``/``vocab-txt`` format is not suitable
@@ -196,7 +199,17 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
   with exactly one value per configured label scorer, fewer values than label scorers is an error.
 * ``score-threshold`` (float list): prune hypotheses whose score is worse than the current best by more than
   this amount. Also applied once per label scorer. Default: unset, i.e. no score-based pruning is applied.
+* ``max-extensions-per-hyp`` (int): maximum number of extensions created per hypothesis. Only the labels with the best
+  scores of the first label scorer are extended. This saves time for large vocabularies if only ``max-beam-size``
+  pruning and no ``score-threshold`` is used. Has no effect if the first label scorer does not provide dense scores.
+  Default: the first ``max-beam-size`` if the first ``score-threshold`` is unset, otherwise no limit. With
+  ``enable-histogram-pruning = false``, the default does not change the best hypotheses and their scores. With
+  histogram pruning, the kept set can shift slightly, because the histogram range depends on all extensions. With a
+  single label scorer, lattices can become sparser, because extensions that would only have been recombined into
+  surviving hypotheses are not created.
 * ``num-histogram-bins`` (int): number of bins used for histogram pruning (minor effect on results/speed). Default ``100``.
+* ``enable-histogram-pruning`` (bool): if true, ``max-beam-size``-pruning is approximated via histogram pruning, which
+  may keep slightly fewer hypotheses. If false, exactly the ``max-beam-size`` best hypotheses are kept. Default ``true``.
 * ``blank-label-index`` (int): lexicon index of the blank label. Inferred automatically from a lemma with
   ``special="blank"`` if present; if neither is set, blank handling is disabled. Default: disabled.
 * ``silence-label-index`` (int): lexicon index of the silence label, inferred from ``special="silence"`` if unset.
@@ -231,7 +244,8 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
 Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end).
+#. From the current beam, create one extension candidate for each hypothesis and vocab token (excluding sentence-end),
+   limited to the best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -260,12 +274,15 @@ transition model. Hypotheses are terminated by an explicit sentence-end symbol r
 input frames. Its main purpose is open-vocabulary search with attention encoder-decoder (AED) or similar
 models.
 
-* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``recombination-mode``,
+* ``max-beam-size`` (int list), ``num-histogram-bins`` (int), ``enable-histogram-pruning`` (bool), ``recombination-mode``,
   ``cache-cleanup-interval``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
 * ``score-threshold`` (float list): same meaning as for ``lexiconfree-timesync-beam-search`` above. Always
   expressed in un-normalized score units, regardless of ``length-norm-scale``. When comparing hypotheses of
   different lengths (e.g. active vs. already-terminated ones), the threshold is converted into the equivalent
   length-normalized-score gap using the current best hypothesis's length.
+* ``max-extensions-per-hyp`` (int): same meaning and default as for ``lexiconfree-timesync-beam-search`` above, but
+  for the extensions of each active hypothesis. With ``pruning-strategy-type = separate``, the sentence-end extension is
+  always created in addition, because terminated extensions are pruned in their own pool.
 * ``sentence-end-label-index`` (int): lexicon index of the sentence-end label that terminates a hypothesis.
   Inferred from ``special="sentence-end"``/``special="sentence-boundary"`` if unset.
 * ``length-norm-scale`` (float): exponent for length normalization; scaled scores are computed as
@@ -292,7 +309,8 @@ models.
 Order of operations for one label-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
-#. From the current beam, create one extension candidate for each active hypothesis and vocab token.
+#. From the current beam, create one extension candidate for each active hypothesis and vocab token, limited to the
+   best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1`` according to ``pruning-strategy-type``.
 #. Add the ``L_2`` score contribution to the surviving extensions.
@@ -323,8 +341,8 @@ can emit more than one non-blank label within the same input timestep, so the se
 each timestep: a hypothesis keeps being extended with further non-blank labels until it emits blank (finishing
 it for that timestep) or the per-timestep label limit is reached.
 
-* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``: same meaning as for
-  ``lexiconfree-timesync-beam-search`` above.
+* ``max-beam-size`` (int list), ``score-threshold`` (float list), ``num-histogram-bins``,
+  ``enable-histogram-pruning``: same meaning as for ``lexiconfree-timesync-beam-search`` above.
 * ``length-norm-scale`` (float): same meaning as for ``lexiconfree-labelsync-beam-search`` above.
   Only the beam pruning done at the end of each timestep (across that timestep's finished hypotheses)
   uses the length-normalized score, together with the last label scorer's ``score-threshold``;
@@ -418,6 +436,7 @@ and state tying, not for scoring) and a language model, in addition to the label
 * ``word-end-score-threshold`` (float): score-based pruning of *word-end* hypotheses, relative to
   ``score-threshold``. If unset, word-end hypotheses use global score pruning. Default: unset.
 * ``num-histogram-bins`` (int): see above. Default ``100``.
+* ``enable-histogram-pruning`` (bool): see above. Also applies to ``max-word-end-beam-size``. Default ``true``.
 * ``collapse-repeated-labels`` (bool): same meaning as above, but keep the search tree topology in mind: a
   label can only "loop" where the tree actually has a matching self-loop edge for it (controlled by
   ``tree-builder-type`` and the ``allow-label-loop`` parameter, see :ref:`Search tree types`), without one there is
@@ -584,8 +603,8 @@ pronunciation) rather than being configurable as a separate parameter, so that i
 index used for the search tree itself.
 
 * ``max-beam-size``, ``max-word-end-beam-size``, ``word-end-score-threshold``, ``num-histogram-bins``,
-  ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``: same meaning and defaults
-  as for ``tree-timesync-beam-search`` above.
+  ``enable-histogram-pruning``, ``sentence-end-fall-back``, ``recombination-mode``, ``cache-cleanup-interval``:
+  same meaning and defaults as for ``tree-timesync-beam-search`` above.
 * ``score-threshold``: same meaning as for ``tree-timesync-beam-search`` above. Also interacts with
   ``length-norm-scale`` the same way as for ``lexiconfree-labelsync-beam-search`` above -- always expressed in
   un-normalized score units.
@@ -823,9 +842,11 @@ built-in way to do this.
 
 Built-in label scorer types include:
 
-* ``no-context-onnx``, ``fixed-context-onnx``, ``stateful-onnx``, ``stateful-transducer-onnx``,
-  ``state-managed-onnx``: forward features (and, depending on type, label history/hidden state) through an ONNX
-  model.
+* ``no-context-onnx``, ``fixed-context-onnx``, ``full-context-onnx``, ``stateful-onnx``,
+  ``stateful-transducer-onnx``, ``state-managed-onnx``: forward features (and, depending on type, label
+  history/hidden state) through an ONNX model.
+* ``prefix-speech-lm-onnx``: speech LLM that is prompted with text prompts and the encoder states before
+  decoding.
 * ``encoder-decoder`` / ``encoder-only``: wrap a separate encoder (see :ref:`Encoders` below) that
   pre-processes features, combined with a decoder label scorer (or no decoder, for encoder-only models).
 * ``ctc-prefix``: wraps a time-synchronous CTC scorer and derives label-synchronous prefix scores from it
@@ -916,6 +937,9 @@ single-model scorers):
   scorer (e.g. ``input-feature``, ``scores``, ``history``, see each scorer below) to the actual tensor name in
   the exported ONNX graph, since exporters rarely produce the same names RASR expects. No default -- required
   for every non-optional input/output of the model.
+* ``<model>.session.state-prefix`` (string) / ``<model>.session.remove-prefix-from-key`` (bool): how state
+  variables are found in the model's metadata, see :ref:`State variables in the ONNX metadata`. Default
+  ``STATE_`` / ``true``.
 
 .. code-block:: ini
 
@@ -925,6 +949,26 @@ single-model scorers):
     session.execution-provider-type = cpu
     io-map.input-feature            = source
     io-map.scores                   = log_softmax
+
+State variables in the ONNX metadata
+""""""""""""""""""""""""""""""""""""
+
+Label scorers that carry hidden states from step to step learn from the ONNX model's custom metadata which of its
+inputs and outputs hold those states. There are two conventions:
+
+* **State variables**, used by ``state-managed-onnx`` and ``prefix-speech-lm-onnx`` (and by the ``onnx`` and
+  ``chunked-onnx`` encoders): each state variable is one metadata entry ``<prefix><input name>`` =
+  ``<output name>``, e.g. ``STATE_past_key_0`` = ``present_key_0``, pairing the input that receives the previous
+  state with the output that produces the new one. The prefix is ``<model>.session.state-prefix`` (default
+  ``STATE_``); metadata keys without it are ignored, so other metadata can coexist. With
+  ``<model>.session.remove-prefix-from-key = false`` the whole key is the input name, e.g. ``state-prefix = past_``
+  and ``past_key_0`` = ``present_key_0``. The shapes of the states are taken from the model's inputs; which
+  dimensions may be dynamic depends on the ``state-manager``: for the ``transformer*`` variants the batch is at
+  dimension 0 and exactly one other dimension, the time axis, is dynamic (e.g. ``[B, heads, T, head_dim]``).
+* **State names**, used by ``stateful-onnx`` and ``stateful-transducer-onnx``: every input or output tensor that
+  holds a state has a metadata entry ``<tensor name>`` = ``<state name>`` in its model. Tensors with the same state
+  name are matched up across the state initializer, state updater and scorer, whose local tensor names may differ.
+  ``state-prefix`` does not apply here.
 
 no-context-onnx
 ^^^^^^^^^^^^^^^^
@@ -949,12 +993,29 @@ single ``encoder-only`` label scorer instead.
 fixed-context-onnx
 ^^^^^^^^^^^^^^^^^^^^
 
-Forwards the input feature of the current timestep together with a fixed-size window of previous label-history
+Forwards some form of acoustic input together with a fixed-size window of previous label-history
 tokens through an ONNX model. A typical use case is a neural transducer prediction network with a fixed-size
-history instead of a recurrent state.
+history instead of a recurrent state. The acoustic input can be given to the model in one of two
+ways, depending on which inputs are mapped in the model's ONNX I/O spec (both can also be mapped at once, in
+which case the model receives both), or not at all:
 
-* ``onnx-model.io-map.input-feature`` / ``history`` / ``scores`` : ONNX tensor names for the current feature,
-  the history-token tensor and the resulting score vector, respectively.
+* ``input-feature``: only the input feature at the hypothesis' current timestep is fed in, re-selected on every
+  scoring call. This works incrementally as features arrive.
+* ``encoder-states`` / ``encoder-states-size``: the complete input sequence collected so far is fed in as one
+  tensor, optionally together with its length (``encoder-states-size`` can only be mapped together with
+  ``encoder-states``). Since this requires the whole sequence, scoring only starts once all
+  features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
+  input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
+* neither: the model is history-only, e.g. a feed-forward language model. The features are then neither buffered
+  nor waited for, and hypotheses are scored at any timestep. Such a model should use ``transition-preset = lm``.
+
+The acoustic inputs are passed once per batch, with batch dimension 1 (``input-feature`` [1, F],
+``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B histories of the ``history``
+input ([B, ``history-length``]).
+
+* ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
+  ``scores`` : ONNX tensor names for the respective inputs/outputs. ``history`` and ``scores`` are always
+  required, the acoustic inputs are optional.
 * ``start-label-index`` (int): label index used to pad the history before any label has been emitted. Default ``0``.
 * ``history-length`` (int): number of previous labels kept and passed as history. Default ``1``.
 * ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): whether a
@@ -975,6 +1036,57 @@ history instead of a recurrent state.
     loop-updates-history    = true
     onnx-model.session.file = /path/to/transducer_predictor.onnx
 
+full-context-onnx
+^^^^^^^^^^^^^^^^^^
+
+Like ``fixed-context-onnx``, but forwards the *entire* label history through the ONNX model instead of a
+fixed-size window -- the history is never truncated. The acoustic input can be given to the model in one of two
+ways, depending on which inputs are mapped in the model's ONNX I/O spec (both can also be mapped at once, in
+which case the model receives both), or not at all:
+
+* ``input-feature``: only the input feature at the hypothesis' current timestep is fed in, re-selected on every
+  scoring call. This works incrementally as features arrive.
+* ``encoder-states`` / ``encoder-states-size``: the complete input sequence collected so far is fed in as one
+  tensor, optionally together with its length (``encoder-states-size`` can only be mapped together with
+  ``encoder-states``). Since this requires the whole sequence, scoring only starts once all
+  features of the segment have been passed (i.e. after ``signalNoMoreFeatures``/``finishSegment``), and the
+  input buffer is never trimmed. Hypotheses can still only be scored for timesteps that exist in the input sequence.
+* neither: the model is history-only, e.g. a feed-forward language model. The features are then neither buffered
+  nor waited for, and hypotheses are scored at any timestep. Such a model should use ``transition-preset = lm``.
+
+Since histories in a batch generally differ in length, the ``history`` input ([B, L]) is right-padded with label
+index ``0`` up to the longest history in the batch, and the mandatory ``history-size`` input ([B]) holds the true
+length of each entry, including the initial ``start-label-index``. The model must mask the padding itself, since
+``0`` is usually a real label. The acoustic inputs are passed once per batch, with batch dimension 1
+(``input-feature`` [1, F], ``encoder-states`` [1, T, E], ``encoder-states-size`` [1]), and are shared by all B
+histories of the ``history`` input ([B, L]).
+
+The two input modes belong with different searches. ``encoder-states`` is the usual attention encoder-decoder
+setup (cross-attention over all encoder states) and is used with ``lexiconfree-labelsync-beam-search``.
+``input-feature`` feeds the encoder state of the hypothesis' current timestep, which is only meaningful when
+the timestep advances per frame, i.e. with a time-synchronous search such as ``lexiconfree-timesync-beam-search``.
+
+* ``onnx-model.io-map.input-feature`` / ``encoder-states`` / ``encoder-states-size`` / ``history`` /
+  ``history-size`` / ``scores``: ONNX tensor names for the respective inputs/outputs. ``history``,
+  ``history-size`` and ``scores`` are always required, the acoustic inputs are optional.
+* ``start-label-index`` (int): label index used to seed the very first scoring context, whose history then
+  consists of this single label. Default ``0``.
+* ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` / ``vertical-label-transition``
+  / ``max-batch-size``: same meaning and defaults as for ``fixed-context-onnx`` above.
+* Default :ref:`transition-preset <Transition types and presets>`: ``aed``.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    type                                   = full-context-onnx
+    start-label-index                      = 0
+    onnx-model.session.file                = /path/to/model.onnx
+    onnx-model.io-map.encoder-states       = encoder_states
+    onnx-model.io-map.encoder-states-size  = encoder_states_size
+    onnx-model.io-map.history              = history
+    onnx-model.io-map.history-size         = history_size
+    onnx-model.io-map.scores               = scores
+
 stateful-onnx
 ^^^^^^^^^^^^^^
 
@@ -989,7 +1101,8 @@ through ONNX models, and is built from **three** separate ONNX models instead of
 
 Every hidden state tensor is identified by a *state name* that must appear consistently in the ONNX metadata of
 all three models (mapping each model's own input/output tensor name to that shared state name), so the label
-scorer can match up state tensors across the three sessions even though their local input/output names differ.
+scorer can match up state tensors across the three sessions even though their local input/output names differ
+(see :ref:`State variables in the ONNX metadata`).
 A common use case is an attention encoder-decoder (AED) model with cross-attention over encoder states, or a
 stateful (recurrent) language model.
 
@@ -1015,10 +1128,10 @@ stateful-transducer-onnx
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Transducer counterpart of ``stateful-onnx``: uses the same three ONNX models (state initializer, state updater,
-scorer) and the same hidden-state metadata convention, but each scoring context additionally tracks the current
-time step, and the scorer receives the input feature of that step alongside the hidden state(s). A typical use
-case is a neural transducer whose prediction network has unlimited (recurrent) context, i.e. the counterpart of
-``fixed-context-onnx`` without a fixed history window.
+scorer) and the same hidden-state metadata convention (see :ref:`State variables in the ONNX metadata`), but each
+scoring context additionally tracks the current time step, and the scorer receives the input feature of that step
+alongside the hidden state(s). A typical use case is a neural transducer whose prediction network has unlimited
+(recurrent) context, i.e. the counterpart of ``fixed-context-onnx`` without a fixed history window.
 
 Differences to ``stateful-onnx``:
 
@@ -1067,7 +1180,8 @@ caches (splitting/merging/rebasing state across beam search steps) without quadr
 * ``onnx-model.*`` : the single wrapped ONNX model, following the same :ref:`ONNX model configuration` pattern.
   Relevant logical I/O names include ``token``, ``token-length``, ``prefix-length``, ``scores``,
   ``encoder-states`` and ``encoder-states-size`` (the latter two only if the model attends over encoder output
-  directly).
+  directly). The hidden states are the state variables declared in the model's metadata, see
+  :ref:`State variables in the ONNX metadata`.
 * ``state-manager.type`` (``lstm``/``transformer``/``transformer-16bit``/``transformer-8bit``): which state
   representation/caching strategy is used. Use ``lstm`` for simple recurrent states; the ``transformer*``
   variants implement KV-cache tree management, with the ``-16bit``/``-8bit`` variants storing the cache in
@@ -1085,6 +1199,84 @@ caches (splitting/merging/rebasing state across beam search steps) without quadr
     type                    = state-managed-onnx
     onnx-model.session.file = /path/to/aed_decoder.onnx
     state-manager.type      = transformer
+
+prefix-speech-lm-onnx
+^^^^^^^^^^^^^^^^^^^^^
+
+Label scorer for speech LLMs (decoder-only LMs conditioned on speech). The LM is first prefilled with the sequence
+``[initial prompt tokens, encoder states in LM embedding space, suffix prompt tokens]``, after which the hypothesis
+tokens are scored one by one. The encoder states are usually provided by an ``encoder-decoder`` label scorer that
+wraps this one as its ``decoder``. Like ``state-managed-onnx``, the KV cache is handled by a ``StateManager``.
+
+Two ONNX models are required:
+
+* ``initializer-model.*`` : prefills the prompt. Logical I/O names: ``initial-prompt``, ``initial-prompt-length``,
+  ``encoder-states``, ``encoder-states-size``, ``suffix-prompt``, ``suffix-prompt-length`` (inputs) and
+  ``scores`` (output). Everything except ``encoder-states`` and ``scores`` is optional. The state outputs
+  are the ones declared as state variables in the step model.
+* ``step-model.*`` : extends the cached states by one token. Logical I/O names: ``token``, ``token-length``,
+  ``prefix-length`` and ``scores``, plus the state variables declared in its metadata (see
+  :ref:`State variables in the ONNX metadata`).
+
+The models have to follow these conventions:
+
+* The state variables are declared in the step model's metadata (see
+  :ref:`State variables in the ONNX metadata`); the initializer's metadata is not read.
+* In a batch, the past states are left-padded to the longest prefix. ``prefix-length`` (``[B]``) gives the actual
+  length of each entry, so the model has to mask the padded positions and use ``prefix-length`` as the position of
+  the new token.
+* The state outputs of the step model are the past states with the new position appended along the time axis; only
+  the last position is kept.
+* The initializer outputs the states of the whole prefilled sequence under the step model's state *output* names,
+  in the same layout. The length of the prefix is taken from their time axis.
+* ``scores`` are negative log-probabilities over the full vocabulary: ``[1, V]`` from the initializer and
+  ``[B, 1, V]`` from the step model. Label index and token id are the same.
+* ``token`` is ``[B, 1]``, ``token-length`` is ``[B]``, the prompts are ``[1, N]`` with lengths ``[1]``, all
+  ``int32``; ``encoder-states`` is ``float`` ``[1, T, D]`` with ``D`` the LM's embedding dimension.
+* There is no separate start label: a start token the model expects before the first hypothesis token goes at the
+  end of the suffix prompt.
+
+The prompts are given either as text or directly as token ids:
+
+* ``initial-prompt`` / ``suffix-prompt`` (string): text of the prompt fed before/after the encoder states.
+  It is tokenized with the tokenizer configured in ``tokenizer.*`` (see :doc:`tokenizer`); the resulting tokens are
+  logged. Since RASR configuration values cannot contain newlines, lose leading and trailing whitespace and end at
+  ``#`` or ``"``, the escape sequences ``\n``, ``\t``, ``\r``, ``\\`` and ``\xHH`` (a byte in hex, e.g. ``\x20``
+  for a blank) are replaced before tokenization. Special tokens written in the text (e.g. ``<|endoftext|>``) are
+  only encoded as such with ``tokenizer.encode-special-tokens-as-text = false``.
+* ``initial-prompt-labels`` / ``suffix-prompt-labels`` (space-separated token ids, e.g. ``6448 25 220``): token
+  ids of the prompt fed before/after the encoder states. Can't be combined with the respective text parameter.
+* ``tokenizer.*`` : configuration of the tokenizer, only needed if a text prompt is set. Note that special tokens
+  added by the tokenizer itself (e.g. ``add-special-tokens-on-encode`` of the ``huggingface`` tokenizer) are
+  inserted into each prompt separately.
+* ``state-manager.type`` : as for ``state-managed-onnx``, typically one of the ``transformer*`` variants. ``lstm``
+  works for recurrent decoders whose states have no time axis; the step model then can't take ``prefix-length``.
+* ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): as above. Default ``false``.
+* ``max-batch-size`` (int): maximum number of scoring contexts forwarded through the step model at once. Default unbounded.
+* ``max-cached-score-vectors`` (int): size of the score-vector cache, as for ``stateful-onnx``.
+* Default :ref:`transition-preset <Transition types and presets>`: ``lm``.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    type = encoder-decoder
+
+    [*.search-algorithm.label-scorer.encoder]
+    type                    = onnx
+    onnx-model.session.file = /path/to/speech_encoder.onnx
+
+    [*.search-algorithm.label-scorer.decoder]
+    type                           = prefix-speech-lm-onnx
+    initializer-model.session.file = /path/to/llm_prefill.onnx
+    step-model.session.file        = /path/to/llm_step.onnx
+    state-manager.type             = transformer
+    initial-prompt                 = <|im_start|>user\n
+    suffix-prompt                  = Transcribe the audio.<|im_end|>\n<|im_start|>assistant\n
+
+    [*.search-algorithm.label-scorer.decoder.tokenizer]
+    type                          = huggingface
+    tokenizer-file                = /path/to/tokenizer.json
+    encode-special-tokens-as-text = false
 
 encoder-decoder / encoder-only
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1450,13 +1642,9 @@ and intermediate results:
 * ``SearchAlgorithm(config)`` : construct and initialize everything (lexicon, acoustic/language model, label
   scorer(s), search tree if needed) from a ``Configuration``.
 * ``enter_segment()`` : start a new segment; clears hypotheses/buffers left over from a previous segment.
-  Returns a ``Status``.
 * ``put_feature(feature_vector)`` : feed a single feature vector, numpy array of shape ``[F]`` or ``[1, F]``.
-  Returns a ``Status``.
 * ``put_features(feature_array)`` : feed multiple feature vectors at once, shape ``[T, F]`` or ``[1, T, F]``.
-  Returns a ``Status``.
 * ``finish_segment()`` : signal that all features for the segment have been passed; finalizes the search.
-  Returns a ``Status``.
 * ``get_current_best_traceback()`` : run any pending decode steps and return the current single-best
   ``Traceback`` (list of ``TracebackItem``). Safe to call mid-segment for streaming/partial results.
 * ``get_common_prefix()`` : return the ``Traceback`` of the stable common prefix shared by all currently active
@@ -1467,20 +1655,18 @@ and intermediate results:
 * ``recognize_segment_n_best(features, n)`` : same, but returns ``get_current_n_best_list(n)``.
 * ``model_combination()`` : return the underlying ``ModelCombination`` (see below) for accessing/adjusting
   scales at runtime.
-* ``status()`` : return the ``Status`` of the last call to one of the methods above.
 
-**Error handling:** errors during decoding, e.g. a failing ONNX model run, don't raise exceptions. Instead,
-the methods above return a ``librasr.Status`` (``ok()``, ``code()`` as a ``librasr.StatusCode`` and
-``message()``). Methods that return a result instead, such as ``get_current_best_traceback`` or
-``recognize_segment``, return an empty result on failure; check ``status()`` to tell the two apart. After a
-failure, the current segment can't be continued: until the next ``enter_segment()``, all other calls return the
-same status, or an empty result, without running the models again. Start a new segment with ``enter_segment()``:
+**Error handling:** errors during decoding, e.g. a failing ONNX model run or an exception in a Python label
+scorer, raise a ``RuntimeError``. After a failure, the current segment can't be continued: until the next
+``enter_segment()``, all other calls raise the same error without running the models again. Start a new segment
+with ``enter_segment()``:
 
 .. code-block:: python
 
-    traceback = search.recognize_segment(features)
-    if not search.status().ok():
-        print(f"Recognition failed: {search.status().message()}")
+    try:
+        traceback = search.recognize_segment(features)
+    except RuntimeError as error:
+        print(f"Recognition failed: {error}")
 
 **Traceback / TracebackItem:** a ``Traceback`` is a plain Python list of ``TracebackItem``, each with
 read/write attributes ``lemma`` (str), ``am_score`` (float), ``lm_score`` (float), ``start_time`` (int) and
@@ -1524,32 +1710,28 @@ subclassing ``librasr.LabelScorer`` and registering the class:
 
         def signal_no_more_features(self):
             # mark that no further add_inputs() calls will come for this segment, if relevant
-            return librasr.Status()
+            pass
 
         def get_initial_scoring_context(self):
             # any hashable python object representing "no history yet", e.g.:
-            return librasr.Status(), ()
+            return ()
 
         def allowed_transition_types(self):
             return [librasr.TransitionType.LABEL_TO_LABEL, librasr.TransitionType.LABEL_LOOP]
 
         def extended_scoring_context(self, context, next_token, transition_type):
-            return librasr.Status(), context + (next_token,)  # e.g. extend a label-history tuple
+            return context + (next_token,)  # e.g. extend a label-history tuple
 
         def add_inputs(self, inputs):
             # inputs: numpy array of shape [T, F]
             self.buffered_inputs.append(inputs)
-            return librasr.Status()
 
         def compute_scores_with_times(self, contexts):
             # contexts: list of scoring-context objects (as returned by get_initial_scoring_context /
             # extended_scoring_context) to score in one batch.
-            # Return a Status and a list with, for each context, either None (not enough input buffered yet
+            # Return a list with, for each context, either None (not enough input buffered yet
             # to score it) or a tuple (score_list, timestamp).
-            try:
-                return librasr.Status(), self.model.score_batch(contexts, self.buffered_inputs)
-            except RuntimeError as e:
-                return librasr.Status(librasr.StatusCode.INTERNAL, str(e)), []
+            return self.model.score_batch(contexts, self.buffered_inputs)
 
     librasr.register_label_scorer_type("my-torch-scorer", MyTorchLabelScorer)
 
@@ -1572,11 +1754,12 @@ scorer, or used as the ``decoder`` of an ``encoder-decoder`` label scorer.
 * Required overrides on a ``librasr.LabelScorer`` subclass: ``reset``, ``signal_no_more_features``,
   ``get_initial_scoring_context``, ``allowed_transition_types``, ``extended_scoring_context``, ``add_inputs``,
   ``compute_scores_with_times`` (signatures shown in the example above).
-* All of them except ``reset`` and ``allowed_transition_types`` return a ``librasr.Status``, either alone or as
-  the first element of a tuple together with their result. An error status makes the search stop the current
-  segment and report the status to the caller. Returning anything else, e.g. ``None`` from an override written for
-  an older version, raises a ``TypeError`` that names the method. Exceptions raised in these methods are not converted to a
-  ``Status``, so catch them and return an error status instead.
+* An exception raised in ``signal_no_more_features``, ``get_initial_scoring_context``, ``extended_scoring_context``,
+  ``add_inputs`` or ``compute_scores_with_times``, or a result of the wrong type, makes the search stop the current
+  segment and raise a ``RuntimeError`` with the exception's message, see the error handling of ``SearchAlgorithm``
+  above. ``KeyboardInterrupt``, ``SystemExit`` and other exceptions that don't derive from ``Exception`` propagate
+  unchanged and cancel the current segment: until the next ``enter_segment()``, all other calls raise a
+  ``RuntimeError``.
 * A native label scorer wrapping a Python one exposes ``get_sub_scorer(index=0)`` on ``ScaledLabelScorer``
   (e.g. to reach into a ``combine`` or ``encoder-decoder`` scorer instance from Python at runtime) and
   ``set_scale``/``scale`` for adjusting its log-linear weight without touching the config.

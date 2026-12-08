@@ -16,6 +16,7 @@
 #include "HuggingFaceTokenizer.hh"
 
 #include <fstream>
+#include <optional>
 
 #include <pybind11/gil.h>
 #include <pybind11/stl.h>
@@ -45,16 +46,16 @@ void initPython() {
     initializer.init();
 }
 
-// Runs `f` while holding the GIL. Python exceptions (e.g. for invalid UTF-8 input) are turned into a status.
+// Returns the result of `f`, which is run while holding the GIL. Python exceptions (e.g. for invalid UTF-8 input) are
+// turned into an error.
 template<typename F>
-Core::Status callPython(F&& f) {
+auto callPython(F&& f) -> Core::Expected<decltype(f())> {
     py::gil_scoped_acquire gil;
     try {
-        f();
-        return {};
+        return f();
     }
     catch (std::exception const& exception) {  // Python exceptions and pybind11 cast errors
-        return Core::Status(Core::StatusCode::Unknown, std::string("HuggingFace tokenizer error: ") + exception.what());
+        return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("HuggingFace tokenizer error: ") + exception.what()));
     }
 }
 
@@ -100,13 +101,10 @@ const Core::ParameterBool HuggingFaceTokenizer::paramEncodeSpecialTokensAsText(
         "e.g. \"<s>hi\" -> [\"<\", \"s\", \">\", \"hi\"] instead of [\"<s>\", \"hi\"]",
         true);
 
-Core::Status HuggingFaceTokenizer::create(Core::Configuration const& config, TokenizerRef& tokenizer) {
+Core::Expected<TokenizerRef> HuggingFaceTokenizer::create(Core::Configuration const& config) {
     std::shared_ptr<HuggingFaceTokenizer> huggingFace(new HuggingFaceTokenizer(config));
-    Core::Status                          status = huggingFace->load();
-    if (status.ok()) {
-        tokenizer = std::move(huggingFace);
-    }
-    return status;
+    TRY(huggingFace->load());
+    return huggingFace;
 }
 
 HuggingFaceTokenizer::~HuggingFaceTokenizer() {
@@ -116,94 +114,78 @@ HuggingFaceTokenizer::~HuggingFaceTokenizer() {
     }
 }
 
-Core::Status HuggingFaceTokenizer::encode(std::string const& text, std::vector<TokenId>& ids) const {
+Core::Expected<std::vector<AbstractTokenizer::TokenId>> HuggingFaceTokenizer::encode(std::string const& text) const {
     return callPython([&] {
-        ids = py::handle(tokenizer_).attr("encode")(text, py::arg("add_special_tokens") = addSpecialTokensOnEncode_).attr("ids").cast<std::vector<TokenId>>();
+        return py::handle(tokenizer_).attr("encode")(text, py::arg("add_special_tokens") = addSpecialTokensOnEncode_).attr("ids").cast<std::vector<TokenId>>();
     });
 }
 
-Core::Status HuggingFaceTokenizer::decode(std::vector<TokenId> const& ids, std::string& text) const {
+Core::Expected<std::string> HuggingFaceTokenizer::decode(std::vector<TokenId> const& ids) const {
     // `tokenizers` silently skips invalid ids
     for (auto id : ids) {
-        Core::Status status = checkTokenId(id);
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(checkTokenId(id));
     }
     return callPython([&] {
-        text = py::handle(tokenizer_).attr("decode")(ids, py::arg("skip_special_tokens") = removeSpecialTokensOnDecode_).cast<std::string>();
+        return py::handle(tokenizer_).attr("decode")(ids, py::arg("skip_special_tokens") = removeSpecialTokensOnDecode_).cast<std::string>();
     });
 }
 
-Core::Status HuggingFaceTokenizer::vocabularySize(u32& size) const {
-    size = vocabularySize_;
-    return {};
+Core::Expected<u32> HuggingFaceTokenizer::vocabularySize() const {
+    return vocabularySize_;
 }
 
-Core::Status HuggingFaceTokenizer::tokenStrToId(std::string const& token, TokenId& id) const {
-    bool         found  = false;
-    Core::Status status = callPython([&] {
+Core::Expected<AbstractTokenizer::TokenId> HuggingFaceTokenizer::tokenStrToId(std::string const& token) const {
+    auto lookup = [&]() -> std::optional<TokenId> {
         py::object pyToken = py::reinterpret_steal<py::object>(PyUnicode_DecodeUTF8(token.data(), token.size(), nullptr));
         if (not pyToken) {  // Invalid UTF-8 cannot be part of the vocabulary
             PyErr_Clear();
-            return;
+            return std::nullopt;
         }
         py::object result = py::handle(tokenizer_).attr("token_to_id")(pyToken);
-        found             = not result.is_none();
-        if (found) {
-            id = result.cast<TokenId>();
+        if (result.is_none()) {
+            return std::nullopt;
         }
-    });
-    if (status.ok() and not found) {
-        return Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary");
+        return result.cast<TokenId>();
+    };
+    std::optional<TokenId> id = TRY(callPython(lookup));
+    if (not id) {
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Token '" + token + "' is not part of the vocabulary"));
     }
-    return status;
+    return *id;
 }
 
-Core::Status HuggingFaceTokenizer::tokenIdToStr(TokenId id, std::string& token) const {
-    Core::Status status = checkTokenId(id);
-    if (not status.ok()) {
-        return status;
-    }
+Core::Expected<std::string> HuggingFaceTokenizer::tokenIdToStr(TokenId id) const {
+    TRY(checkTokenId(id));
     return callPython([&] {
-        token = py::handle(tokenizer_).attr("id_to_token")(id).cast<std::string>();
+        return py::handle(tokenizer_).attr("id_to_token")(id).cast<std::string>();
     });
 }
 
-Core::Status HuggingFaceTokenizer::wordBoundaryMarks(TokenId id, WordBoundaryMarks& marks) const {
-    std::string  token;
-    Core::Status status = tokenIdToStr(id, token);
-    if (not status.ok()) {
-        return status;
-    }
+Core::Expected<AbstractTokenizer::WordBoundaryMarks> HuggingFaceTokenizer::wordBoundaryMarks(TokenId id) const {
+    std::string token = TRY(tokenIdToStr(id));
     if (specialTokenIds_.count(id) > 0ul) {
-        marks = {true, true};
-        return {};
+        return WordBoundaryMarks{true, true};
     }
     std::string const& marker     = wordBoundaryMarking_.marker;
     bool               whitespace = whitespaceTokens_[id];
     switch (wordBoundaryMarking_.type) {
         case WordBoundaryMarking::Type::ByteLevel:
-            marks = {startsWithByteLevelWhitespace(token), endsWithByteLevelWhitespace(token), whitespace};
-            return {};
+            return WordBoundaryMarks{startsWithByteLevelWhitespace(token), endsWithByteLevelWhitespace(token), whitespace};
         case WordBoundaryMarking::Type::Prefix:
-            marks = {Core::startsWith(token, marker), false, whitespace};
-            return {};
+            return WordBoundaryMarks{Core::startsWith(token, marker), false, whitespace};
         case WordBoundaryMarking::Type::ContinuationPrefix:
-            marks = {not Core::startsWith(token, marker), false, whitespace};
-            return {};
+            return WordBoundaryMarks{not Core::startsWith(token, marker), false, whitespace};
         case WordBoundaryMarking::Type::Suffix:
-            marks = {false, token.size() >= marker.size() and token.compare(token.size() - marker.size(), marker.size(), marker) == 0, whitespace};
-            return {};
+            return WordBoundaryMarks{false, token.size() >= marker.size() and token.compare(token.size() - marker.size(), marker.size(), marker) == 0, whitespace};
         case WordBoundaryMarking::Type::Unknown:
             break;
     }
-    return Core::Status(Core::StatusCode::Unimplemented, "Word boundaries are not supported for the decoder of this HuggingFace tokenizer");
+    return std::unexpected(Core::Status(Core::StatusCode::Unimplemented, "Word boundaries are not supported for the decoder of this HuggingFace tokenizer"));
 }
 
-Core::Status HuggingFaceTokenizer::tokenize(std::string const& text, std::vector<std::string>& tokens) const {
+Core::Expected<std::vector<std::string>> HuggingFaceTokenizer::tokenize(std::string const& text) const {
     return callPython([&] {
-        tokens = py::handle(tokenizer_).attr("encode")(text, py::arg("add_special_tokens") = addSpecialTokensOnEncode_).attr("tokens").cast<std::vector<std::string>>();
+        return py::handle(tokenizer_).attr("encode")(text, py::arg("add_special_tokens") = addSpecialTokensOnEncode_).attr("tokens").cast<std::vector<std::string>>();
     });
 }
 

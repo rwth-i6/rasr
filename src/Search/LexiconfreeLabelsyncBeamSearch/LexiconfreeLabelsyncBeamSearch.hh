@@ -17,6 +17,7 @@
 #define LEXICONFREE_LABELSYNC_BEAM_SEARCH_HH
 
 #include <optional>
+#include <span>
 
 #include <Bliss/Lexicon.hh>
 #include <Core/Channel.hh>
@@ -47,7 +48,9 @@ public:
     static const Core::ParameterIntVector   paramMaxBeamSizes;
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterInt         paramSentenceEndLabelIndex;
+    static const Core::ParameterInt         paramMaxExtensionsPerHyp;
     static const Core::ParameterInt         paramCacheCleanupInterval;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterFloat       paramMaxLabelsPerTimestep;
@@ -70,7 +73,7 @@ public:
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
-    Core::Status                    decodeStep(bool& stepMade) override;
+    Core::Expected<bool>            decodeStep() override;
 
 protected:
     /*
@@ -151,11 +154,13 @@ private:
     Histogram           scoreHistogram_;
     Histogram           activeScoreHistogram_;
     Histogram           terminatedScoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     float               maxLabelsPerTimestep_;
     Nn::LabelIndex      sentenceEndLabelIndex_;
     Core::Choice::Value pruningStrategyType_;
     bool                recombinationEnabled_;
+    size_t              maxExtensionsPerHyp_;
     // Timing and beam statistics, per segment and per search step. Both are disabled unless a
     // target is configured.
     mutable Core::XmlChannel statisticsChannel_;
@@ -175,6 +180,11 @@ private:
     std::vector<LabelHypothesis>       newBeam_;
     std::vector<Nn::ScoringContextRef> scoringContexts_;
     std::vector<LabelHypothesis>       tempHypotheses_;
+
+    // Indices of all tokens and work buffers of `selectTokens`
+    std::vector<Nn::LabelIndex>                   allTokens_;
+    std::vector<std::pair<Score, Nn::LabelIndex>> tokenSelectionHeap_;
+    std::vector<Nn::LabelIndex>                   selectedTokens_;
 
     Core::StopWatch initializationTime_;
     Core::StopWatch featureProcessingTime_;
@@ -228,9 +238,9 @@ private:
     /*
      * Run the multi-scorer loop: create extensions from the first scorer, update scores with
      * subsequent scorers, apply intermediate pruning after each scorer.
-     * Populates `extensions_`. `hasExtensions` is false if no extensions survive (decode step should abort).
+     * Populates `extensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    Core::Status scoreAndPruneExtensions(bool& hasExtensions);
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
@@ -243,6 +253,13 @@ private:
      * pre-pruning by score while they are created.
      */
     void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+
+    /*
+     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
+     * plus the tokens that can't be ranked by it (no dense score or transition not scored, sentence-end with separate pruning).
+     * If the tokens can't or need not be limited, all tokens are returned. The result is valid until the next call.
+     */
+    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing extension candidates.

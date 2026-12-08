@@ -982,7 +982,7 @@ Lattice::ConstWordLatticeRef PosteriorLatticeRescorer::work(Lattice::ConstWordLa
     if (!pNormalized_) {
         fsa = Fsa::extend(fsa, totalInv);
     }
-    Core::Ref<Lattice::WordLattice> result(new Lattice::WordLattice);
+    auto result = std::make_shared<Lattice::WordLattice>();
     result->setWordBoundaries(lattice->wordBoundaries());
     result->setFsa(fsa, Lattice::WordLattice::posteriorFsa);
     return result;
@@ -1042,7 +1042,7 @@ Lattice::ConstWordLatticeRef ExpectationPosteriorLatticeRescorer::work(Lattice::
         Fsa::posterior64(fsa, totalInv, tolerance_);
         fsa = Fsa::extend(fsa, totalInv);
     }
-    Core::Ref<Lattice::WordLattice> result(new Lattice::WordLattice);
+    auto result = std::make_shared<Lattice::WordLattice>();
     result->setWordBoundaries(lattice->wordBoundaries());
     result->setFsa(fsa, Lattice::WordLattice::posteriorFsa);
     return result;
@@ -1088,7 +1088,7 @@ Lattice::ConstWordLatticeRef CombinedPosteriorLatticeRescorer::work(Lattice::Con
     fsa                          = Fsa::extend(fsa, combinedTotalInv);
     accumulate(f32(combinedTotalInv));
 
-    Core::Ref<Lattice::WordLattice> result(new Lattice::WordLattice);
+    auto result = std::make_shared<Lattice::WordLattice>();
     result->setWordBoundaries(lattice->wordBoundaries());
     result->setFsa(fsa, Lattice::WordLattice::posteriorFsa);
     return result;
@@ -1181,7 +1181,7 @@ Lattice::ConstWordLatticeRef RecognizerWithConstrainedLanguageModel::extract(Lat
     Search::LatticeHandler*                 handler  = Search::Module::instance().createLatticeHandler(config);
     Core::Ref<const Search::LatticeAdaptor> l        = recognizer_->getCurrentWordLattice();
     Lattice::ConstWordLatticeRef            rescored = l->wordLattice(handler);
-    Core::Ref<Lattice::WordLattice>         result(new Lattice::WordLattice);
+    auto                                    result   = std::make_shared<Lattice::WordLattice>();
     result->setWordBoundaries(rescored->wordBoundaries());
     result->setFsa(rescored->part(Lattice::WordLattice::acousticFsa),
                    Lattice::WordLattice::acousticFsa);

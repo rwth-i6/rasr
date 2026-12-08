@@ -80,12 +80,8 @@ Core::Status OnnxEncoder::encode() {
 
     size_t nInputs = inputBuffer_.size();
 
-    std::optional<SessionRunResult> runResult;
-    auto                            status = runSession(runResult, 0ul, nInputs);
-    if (not status.ok()) {
-        return status;
-    }
-    auto [outputView, nOutputs, outputSize] = *runResult;
+    SessionRunResult runResult              = TRY(runSession(0ul, nInputs));
+    auto [outputView, nOutputs, outputSize] = runResult;
 
     size_t inputsPerOutput = (inputsPerOutput_ != 0ul) ? inputsPerOutput_ : (nInputs / nOutputs + (nInputs % nOutputs != 0ul));
     size_t inputStep       = (inputStepSize_ != 0ul) ? inputStepSize_ : inputsPerOutput;
@@ -103,7 +99,7 @@ Core::Status OnnxEncoder::encode() {
     return Core::Status();
 }
 
-Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding, size_t rightZeroPadding) {
+Core::Expected<OnnxEncoder::SessionRunResult> OnnxEncoder::runSession(size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding, size_t rightZeroPadding) {
     verify(inputStartIndex + nInputs <= inputBuffer_.size());
     verify(nInputs > 0ul);
 
@@ -135,13 +131,10 @@ Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, si
     stateManager_->extendTargets(outputNames, stateVariables_);
 
     // Run session
-    std::vector<Value> sessionOutputs;
     onnxSessionTime_.start();
-    auto status = onnxModel_->session.run(std::move(sessionInputs), outputNames, sessionOutputs);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), outputNames);
     onnxSessionTime_.stop();
-    if (not status.ok()) {
-        return status;
-    }
+    std::vector<Value> sessionOutputs = TRY(std::move(runResult));
     ++numSessionRuns_;
 
     // Retrieve outputs
@@ -156,8 +149,7 @@ Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, si
     }
     stateManager_->updateStates(outputStates);
 
-    result = SessionRunResult{.outputView = std::move(outputView), .nOutputs = T_out, .outputSize = outputSize};
-    return Core::Status();
+    return SessionRunResult{.outputView = std::move(outputView), .nOutputs = T_out, .outputSize = outputSize};
 }
 
 void OnnxEncoder::logEncodeBreakdown() const {
@@ -286,12 +278,8 @@ Core::Status ChunkedOnnxEncoder::encode() {
     size_t inputStartIndex = chunkStart - numDiscardedFeatures_;
     size_t nInputs         = chunkEnd - chunkStart;
 
-    std::optional<SessionRunResult> runResult;
-    auto                            status = runSession(runResult, inputStartIndex, nInputs, prependZeroCount, appendZeroCount);
-    if (not status.ok()) {
-        return status;
-    }
-    auto [outputView, nOutputs, outputSize] = *runResult;
+    SessionRunResult runResult              = TRY(runSession(inputStartIndex, nInputs, prependZeroCount, appendZeroCount));
+    auto [outputView, nOutputs, outputSize] = runResult;
 
     size_t totalSessionInputs = prependZeroCount + nInputs + appendZeroCount;
     size_t inputsPerOutput    = (inputsPerOutput_ != 0ul) ? inputsPerOutput_ : (totalSessionInputs / nOutputs + (totalSessionInputs % nOutputs != 0ul));

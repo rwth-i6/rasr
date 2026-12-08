@@ -50,15 +50,13 @@ NoContextOnnxLabelScorer::NoContextOnnxLabelScorer(Core::Configuration const& co
     scoresName_             = onnxModel_->mapping.getOnnxName("scores");
 }
 
-Core::Status NoContextOnnxLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
-    initialScoringContext = Core::ref(new StepScoringContext());
-    return Core::Status();
+Core::Expected<ScoringContextRef> NoContextOnnxLabelScorer::getInitialScoringContext() {
+    return Core::ref(new StepScoringContext());
 }
 
-Core::Status NoContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
+Core::Expected<ScoringContextRef> NoContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
-    extendedContext = Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
-    return Core::Status();
+    return Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
 }
 
 void NoContextOnnxLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
@@ -82,8 +80,8 @@ void NoContextOnnxLabelScorer::resetInternal() {
     scoreCache_.clear();
 }
 
-Core::Status NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
-    scoreAccessors.assign(scoringContexts.size(), std::nullopt);
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
 
     size_t numComputed = 0ul;
 
@@ -94,10 +92,7 @@ Core::Status NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<Scoring
             continue;
         }
         if (scoreCache_.find(stepScoringContext) == scoreCache_.end()) {
-            auto status = forwardContext(stepScoringContext);
-            if (not status.ok()) {
-                return status;
-            }
+            TRY(forwardContext(stepScoringContext));
             ++numComputed;
         }
 
@@ -106,14 +101,12 @@ Core::Status NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<Scoring
 
     countUncomputedAccessors(scoringContexts.size() - numComputed);
 
-    return Core::Status();
+    return scoreAccessors;
 }
 
-Core::Status NoContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
-    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
-    auto                                         status = computeScoreAccessors({scoringContext}, scoreAccessors);
-    scoreAccessor                                       = scoreAccessors.front();
-    return status;
+Core::Expected<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
 size_t NoContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
@@ -144,13 +137,10 @@ Core::Status NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef cons
     /*
      * Run session
      */
-    std::vector<Onnx::Value> sessionOutputs;
     onnxSessionTime_.start();
-    auto status = onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), {scoresName_});
     onnxSessionTime_.stop();
-    if (not status.ok()) {
-        return status;
-    }
+    std::vector<Onnx::Value> sessionOutputs = TRY(std::move(runResult));
 
     /*
      * Put resulting scores into cache map

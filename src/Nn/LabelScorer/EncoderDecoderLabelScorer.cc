@@ -38,19 +38,16 @@ Core::Status EncoderDecoderLabelScorer::signalNoMoreFeatures() {
     encoder_->signalNoMoreFeatures();
     // Call `passEncoderOutputsToDecoder()` before signaling segment end to the decoder since the decoder
     // is supposed to receive all available encoder outputs before this signal
-    auto status = passEncoderOutputsToDecoder();
-    if (not status.ok()) {
-        return status;
-    }
+    TRY(passEncoderOutputsToDecoder());
     return decoder_->signalNoMoreFeatures();
 }
 
-Core::Status EncoderDecoderLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
-    return decoder_->getInitialScoringContext(initialScoringContext);
+Core::Expected<ScoringContextRef> EncoderDecoderLabelScorer::getInitialScoringContext() {
+    return decoder_->getInitialScoringContext();
 }
 
-Core::Status EncoderDecoderLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
-    return decoder_->extendedScoringContext(scoringContext, nextToken, transitionType, extendedContext);
+Core::Expected<ScoringContextRef> EncoderDecoderLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+    return decoder_->extendedScoringContext(scoringContext, nextToken, transitionType);
 }
 
 void EncoderDecoderLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
@@ -72,25 +69,21 @@ void EncoderDecoderLabelScorer::reset() {
     decoder_->reset();
 }
 
-Core::Status EncoderDecoderLabelScorer::getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
-    return decoder_->getScoreAccessor(scoringContext, scoreAccessor);
+Core::Expected<std::optional<ScoreAccessorRef>> EncoderDecoderLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+    return decoder_->getScoreAccessor(scoringContext);
 }
 
-Core::Status EncoderDecoderLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
-    return decoder_->getScoreAccessors(scoringContexts, scoreAccessors);
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> EncoderDecoderLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    return decoder_->getScoreAccessors(scoringContexts);
 }
 
 Core::Status EncoderDecoderLabelScorer::passEncoderOutputsToDecoder() {
-    std::optional<EncodedSpan> encoderOutput;
     while (true) {
-        auto status = encoder_->getNextOutput(encoderOutput);
-        if (not status.ok() or not encoderOutput) {
-            return status;
+        std::optional<EncodedSpan> encoderOutput = TRY(encoder_->getNextOutput());
+        if (not encoderOutput) {
+            return Core::Status();
         }
-        status = decoder_->addInput(encoderOutput->encoding);
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(decoder_->addInput(encoderOutput->encoding));
     }
 }
 

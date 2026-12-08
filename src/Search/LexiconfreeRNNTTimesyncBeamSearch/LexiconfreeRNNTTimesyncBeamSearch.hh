@@ -49,6 +49,7 @@ public:
     static const Core::ParameterIntVector   paramMaxBeamSizes;
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterInt         paramMaxLabelsPerFrame;
     static const Core::ParameterInt         paramBlankLabelIndex;
@@ -76,7 +77,7 @@ public:
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
 
-    Core::Status decodeStep(bool& stepMade) override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -127,6 +128,7 @@ private:
     std::vector<bool>   useScorePruning_;
     std::vector<Score>  scoreThresholds_;
     Histogram           scoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     size_t              maxLabelsPerFrame_;
     Nn::LabelIndex      blankLabelIndex_;
@@ -220,10 +222,10 @@ private:
      * Score `extensions` (raw score) with labelScorers_[1..], applying intermediate score-threshold
      * and max-beam-size pruning after each of them except the last.
      * `countStatistics` enables the intermediate pruning statistics.
-     * `scored` is false if one of these label scorers can't score any of the needed contexts yet, e.g. because it
+     * Returns false if one of these label scorers can't score any of the needed contexts yet, e.g. because it
      * hasn't received enough input. Then the timestep has to be redone later.
      */
-    Core::Status scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics, bool& scored);
+    Core::Expected<bool> scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics);
 
     /*
      * Append a new hypothesis to `hyps` for every extension in `extensions_` on top of its base hyp in `innerHyps_`

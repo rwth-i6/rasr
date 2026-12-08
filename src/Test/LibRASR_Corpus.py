@@ -148,7 +148,7 @@ class CorpusTest(unittest.TestCase):
         self.assertEqual(corpus.level(), 0)
 
     def test_set_orth_accepts_unnormalized_text(self):
-        # Aborts the interpreter at d0bf57fe: set_orth requires pre-normalized whitespace.
+        # Aborted the interpreter at d0bf57fe: the setters required pre-normalized whitespace.
         result = run_isolated(
             """
             import librasr
@@ -156,6 +156,10 @@ class CorpusTest(unittest.TestCase):
             segment = librasr.SpeechSegment(librasr.Recording(corpus))
             segment.set_orth("HELLO  WORLD")
             assert segment.orth() == "HELLO WORLD ", repr(segment.orth())
+            segment.set_left_context_orth(" BEFORE")
+            assert segment.left_context_orth() == "BEFORE ", repr(segment.left_context_orth())
+            segment.set_right_context_orth("AFTER\tTHAT")
+            assert segment.right_context_orth() == "AFTER THAT ", repr(segment.right_context_orth())
             print("ok")
             """
         )
@@ -230,7 +234,7 @@ class CorpusTest(unittest.TestCase):
         self.assertEqual(extractor.num_features, 0)
 
     def test_python_corpus_processor_overrides_are_called(self):
-        # Fails at d0bf57fe: CorpusProcessor has no trampoline.
+        # Failed at d0bf57fe: CorpusProcessor had no trampoline, so the overrides were ignored.
         calls = []
 
         class Processor(librasr.CorpusProcessor):

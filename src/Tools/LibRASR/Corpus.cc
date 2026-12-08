@@ -59,6 +59,42 @@ public:
     }
 };
 
+class PyCorpusProcessor : public Speech::CorpusProcessor {
+public:
+    PyCorpusProcessor(const Core::Configuration& c)
+            : Core::Component(c), Speech::CorpusProcessor(c) {}
+    void enterCorpus(Bliss::Corpus* c) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "enter_corpus", enterCorpus, c);
+    }
+    void leaveCorpus(Bliss::Corpus* c) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "leave_corpus", leaveCorpus, c);
+    }
+    void enterRecording(Bliss::Recording* r) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "enter_recording", enterRecording, r);
+    }
+    void leaveRecording(Bliss::Recording* r) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "leave_recording", leaveRecording, r);
+    }
+    void enterSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "enter_segment", enterSegment, s);
+    }
+    void processSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "process_segment", processSegment, s);
+    }
+    void leaveSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "leave_segment", leaveSegment, s);
+    }
+    void enterSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "enter_speech_segment", enterSpeechSegment, s);
+    }
+    void processSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "process_speech_segment", processSpeechSegment, s);
+    }
+    void leaveSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "leave_speech_segment", leaveSpeechSegment, s);
+    }
+};
+
 void bindCorpus(py::module_& m) {
     py::class_<Bliss::NamedCorpusEntity>(m, "NamedCorpusEntity")
             .def("parent", &Bliss::NamedCorpusEntity::parent, py::return_value_policy::reference_internal)
@@ -138,11 +174,11 @@ void bindCorpus(py::module_& m) {
     py::class_<Bliss::SpeechSegment, Bliss::Segment>(m, "SpeechSegment")
             .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>())
             .def("orth", &Bliss::SpeechSegment::orth, py::return_value_policy::reference_internal)
-            .def("set_orth", &Bliss::SpeechSegment::setOrth)
+            .def("set_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setOrth(Bliss::Orthography::fromRaw(o).str()); })
             .def("left_context_orth", &Bliss::SpeechSegment::leftContextOrth, py::return_value_policy::reference_internal)
-            .def("set_left_context_orth", &Bliss::SpeechSegment::setLeftContextOrth)
+            .def("set_left_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setLeftContextOrth(Bliss::Orthography::fromRaw(o).str()); })
             .def("right_context_orth", &Bliss::SpeechSegment::rightContextOrth, py::return_value_policy::reference_internal)
-            .def("set_right_context_orth", &Bliss::SpeechSegment::setRightContextOrth)
+            .def("set_right_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setRightContextOrth(Bliss::Orthography::fromRaw(o).str()); })
             .def("speaker", &Bliss::SpeechSegment::speaker, py::return_value_policy::reference_internal)
             .def("set_speaker", &Bliss::SpeechSegment::setSpeaker, py::keep_alive<1, 2>())
             .def("accept", &Bliss::SpeechSegment::accept);
@@ -218,7 +254,8 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_gemenize_transcriptions", &Bliss::CorpusDescriptionParser::paramGemenizeTranscriptions)
             .def_readonly_static("param_progress", &Bliss::CorpusDescriptionParser::paramProgress);
 
-    py::class_<Speech::CorpusVisitor, Bliss::CorpusVisitor, PyCorpusVisitor>(m, "SpeechCorpusVisitor", py::multiple_inheritance())
+    py::class_<Speech::CorpusVisitor, Bliss::CorpusVisitor, PyCorpusVisitor>(m, "SpeechCorpusVisitor", py::multiple_inheritance(),
+                                                                             "Drives corpus traversal and the processors and data sources signed on to it. Override enter_corpus, enter_recording, visit_speech_segment, ... in a subclass; call the base method to keep driving the signed-on processors. The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need (name(), orth(), start(), ...) instead of storing the object.")
             .def(py::init<const Core::Configuration&>())
             .def("enter_corpus", &PublicCorpusVisitor::enterCorpus)
             .def("leave_corpus", &PublicCorpusVisitor::leaveCorpus)
@@ -241,7 +278,8 @@ void bindCorpus(py::module_& m) {
                     static_cast<void (Speech::CorpusVisitor::*)(Core::Ref<Bliss::CorpusKey>)>(&Speech::CorpusVisitor::signOn),
                     py::keep_alive<1, 2>());
 
-    py::class_<Speech::CorpusProcessor>(m, "CorpusProcessor")
+    py::class_<Speech::CorpusProcessor, PyCorpusProcessor>(m, "CorpusProcessor",
+                                                           "Base class for algorithms driven by a SpeechCorpusVisitor; override its callbacks in a subclass and call sign_on(visitor). The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need instead of storing the object.")
             .def(py::init<const Core::Configuration&>())
             .def("sign_on", &Speech::CorpusProcessor::signOn, py::keep_alive<2, 1>())
             .def("enter_corpus", &Speech::CorpusProcessor::enterCorpus)

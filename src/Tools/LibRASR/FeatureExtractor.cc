@@ -51,8 +51,9 @@ void bindFeatureExtractor(py::module_& m) {
             .def_readonly_static("dimension_attribute", &Mm::FeatureDescription::nameDimension)
             .def_readonly_static("port_name_attribute", &Mm::FeatureDescription::namePortName);
 
+    // No constructor: DataExtractor has no trampoline, so a Python subclass would be ignored by C++. Subclass
+    // FeatureExtractor instead.
     py::class_<Speech::DataExtractor, Speech::CorpusProcessor>(m, "DataExtractor")
-            .def(py::init<const Core::Configuration&, bool>())
             .def("sign_on", &Speech::DataExtractor::signOn, py::keep_alive<2, 1>())
             .def("enter_corpus", &Speech::DataExtractor::enterCorpus)
             .def("leave_corpus", &Speech::DataExtractor::leaveCorpus)
@@ -61,7 +62,8 @@ void bindFeatureExtractor(py::module_& m) {
             .def("leave_segment", &Speech::DataExtractor::leaveSegment)
             .def("process_segment", &Speech::DataExtractor::processSegment);
 
-    py::class_<Speech::FeatureExtractor, Speech::DataExtractor, PyFeatureExtractor>(m, "FeatureExtractor")
+    py::class_<Speech::FeatureExtractor, Speech::DataExtractor, PyFeatureExtractor>(m, "FeatureExtractor",
+                                                                                    "Corpus processor that runs the feature-extraction flow network on each segment and passes every feature to process_feature. Override set_feature_description, process_feature and process_segment in a subclass. The Segment passed to process_segment is owned by the corpus parser and is only valid during the call; the Feature objects passed to process_feature are reference counted and may be kept.")
             .def(py::init<const Core::Configuration&, bool>())
             .def("process_segment", &Speech::FeatureExtractor::processSegment)
             .def("process_feature", &PublicFeatureExtractor::processFeature)

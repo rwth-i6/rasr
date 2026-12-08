@@ -174,6 +174,11 @@ class FeatureExtractorTest(unittest.TestCase):
         run_corpus(visitor)
         self.assertGreater(extractor.count, 3)
 
+    def test_data_extractor_cannot_be_instantiated(self):
+        # DataExtractor has no trampoline: a Python subclass would be silently ignored by C++.
+        with self.assertRaises(TypeError):
+            librasr.DataExtractor(make_config(), True)
+
     def test_extractor_outlives_python_reference_while_signed_on(self):
         config = make_config()
         config.set_selection("lib-rasr.feature-extractor")

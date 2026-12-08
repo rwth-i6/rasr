@@ -127,8 +127,8 @@ private:
 
 /*
  * Common prefix of the hypotheses of a segment. Each call only walks back to the common prefix of the previous call,
- * unless some hypothesis doesn't descend from it, e.g. at the start of a segment, where loop transitions copy the start
- * trace. Call `reset` at the start of a segment.
+ * unless some hypothesis doesn't descend from it, e.g. after `finishSegment` replaced the beam by a fresh hypothesis.
+ * Call `reset` at the start of a segment.
  */
 class CommonPrefixCache {
 public:

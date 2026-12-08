@@ -91,8 +91,14 @@ public:
     // Return common prefix of all active traces.
     virtual Core::Ref<const LatticeTrace> getCommonPrefix() const = 0;
 
-    // Drop history before `trace` to keep it bounded. Should be a common prefix of all current hypotheses.
+    // Drop the history before `trace` to keep it bounded in long segments. `trace` must be a common prefix of all
+    // current hypotheses, e.g. the result of `getCommonPrefix`. Afterwards, tracebacks of the current segment start at
+    // `trace`, and its word lattice may mix the remaining history with older history kept alive by recombined
+    // hypotheses. Does nothing if `trace` is empty.
     virtual void cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+        if (not trace) {
+            return;
+        }
         // The traces belong to the search, which only hands them out as const
         const_cast<LatticeTrace&>(*trace).predecessor.reset();
     }

@@ -82,13 +82,14 @@ class RnntScorer(FrameScorer):
 
 
 class FailingScorer(FrameScorer):
-    """Raises in the method named by `failing_method` while it is set."""
+    """Raises `failing_exception` in the method named by `failing_method` while it is set."""
 
     failing_method: str | None = None
+    failing_exception: type[BaseException] = RuntimeError
 
     def check(self, name: str) -> None:
         if name == FailingScorer.failing_method:
-            raise RuntimeError(f"boom in {name}")
+            raise FailingScorer.failing_exception(f"boom in {name}")
 
     def signal_no_more_features(self) -> None:
         self.check("signal_no_more_features")
@@ -168,6 +169,21 @@ def fail(directory: str, method: str) -> object:
     return {"error": error, "error_after_failure": error_after_failure, "next_segment": lemmas(search.recognize_segment(features))}
 
 
+def interrupt(directory: str, method: str) -> object:
+    FailingScorer.failing_method = method
+    FailingScorer.failing_exception = KeyboardInterrupt
+    search = create_search(BLANK_VOCAB, FailingScorer, "lexiconfree-timesync-beam-search", directory, **{"blank-label-index": "0"})
+    features = frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])
+    interrupted = None
+    try:
+        search.recognize_segment(features)
+    except KeyboardInterrupt as exception:
+        interrupted = str(exception)
+    FailingScorer.failing_method = None
+    error_after_interrupt = error_of(search.get_current_best_traceback)
+    return {"interrupted": interrupted, "error_after_interrupt": error_after_interrupt, "next_segment": lemmas(search.recognize_segment(features))}
+
+
 def run_scenario(name: str, *args: str) -> object:
     process = subprocess.run([sys.executable, __file__, SCENARIO_FLAG, name, *args], capture_output=True, text=True, timeout=60)
     if process.returncode != 0:
@@ -200,6 +216,15 @@ class PythonLabelScorerSearchTest(unittest.TestCase):
                 result = run_scenario("fail", method)
                 self.assertIn(f"boom in {method}", result["error"])
                 self.assertEqual(result["error_after_failure"], result["error"])
+                self.assertEqual(result["next_segment"], ["A", "<blank>", "B"])
+
+    # A KeyboardInterrupt in the label scorer propagates unchanged and cancels the segment, the next segment works
+    def test_interrupt_in_label_scorer(self) -> None:
+        for method in FAILING_METHODS:
+            with self.subTest(method=method):
+                result = run_scenario("interrupt", method)
+                self.assertEqual(result["interrupted"], f"boom in {method}")
+                self.assertIn("CANCELLED", result["error_after_interrupt"])
                 self.assertEqual(result["next_segment"], ["A", "<blank>", "B"])
 
 

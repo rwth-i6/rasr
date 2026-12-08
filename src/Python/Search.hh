@@ -99,6 +99,12 @@ private:
     // Decode as many steps as possible, unless the current segment already failed
     Core::Status decode();
 
+    // Runs `f`, a call into the search that may run python code (e.g. a python label scorer). Python exceptions that
+    // are not turned into an error, such as `KeyboardInterrupt`, leave the search in the middle of a step: the segment
+    // is then cancelled before the exception is passed on, so that it can't be continued until the next `enterSegment`.
+    template<typename F>
+    auto interruptible(F&& f) -> decltype(f());
+
     Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
 
     // Close the currently open `segment` log element, if there is one

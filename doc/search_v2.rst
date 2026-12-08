@@ -1650,7 +1650,8 @@ scorer, or used as the ``decoder`` of an ``encoder-decoder`` label scorer.
   ``add_inputs`` or ``compute_scores_with_times``, or a result of the wrong type, makes the search stop the current
   segment and raise a ``RuntimeError`` with the exception's message, see the error handling of ``SearchAlgorithm``
   above. ``KeyboardInterrupt``, ``SystemExit`` and other exceptions that don't derive from ``Exception`` propagate
-  unchanged.
+  unchanged and cancel the current segment: until the next ``enter_segment()``, all other calls raise a
+  ``RuntimeError``.
 * A native label scorer wrapping a Python one exposes ``get_sub_scorer(index=0)`` on ``ScaledLabelScorer``
   (e.g. to reach into a ``combine`` or ``encoder-decoder`` scorer instance from Python at runtime) and
   ``set_scale``/``scale`` for adjusting its log-linear weight without touching the config.

@@ -60,10 +60,11 @@ public:
             inputs.emplace_back(mapping.getOnnxName("features-size"), Onnx::Value::create(seq_length));
 
             auto start  = std::chrono::steady_clock::now();
-            auto status = session.run(std::move(inputs), output_names, outputs);
-            if (not status.ok()) {
-                criticalError() << status.message();
+            auto result = session.run(std::move(inputs), output_names);
+            if (not result) {
+                criticalError() << result.error().message();
             }
+            outputs                                            = std::move(*result);
             auto                                      end      = std::chrono::steady_clock::now();
             std::chrono::duration<double, std::milli> duration = end - start;
             total += duration.count();

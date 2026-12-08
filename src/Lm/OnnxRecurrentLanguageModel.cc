@@ -106,10 +106,11 @@ void OnnxRecurrentLanguageModel::extendTargets(std::vector<std::string>& targets
 void OnnxRecurrentLanguageModel::getOutputs(std::vector<std::pair<std::string, Onnx::Value>>& inputs,
                                             std::vector<Onnx::Value>&                         outputs,
                                             std::vector<std::string> const&                   targets) const {
-    auto status = session_.run(std::move(inputs), targets, outputs);
-    if (not status.ok()) {
-        throw std::runtime_error(status.message());
+    auto result = session_.run(std::move(inputs), targets);
+    if (not result) {
+        throw std::runtime_error(result.error().message());
     }
+    outputs = std::move(*result);
 }
 
 std::vector<Onnx::Value> OnnxRecurrentLanguageModel::fetchStates(std::vector<Onnx::Value>& outputs) const {

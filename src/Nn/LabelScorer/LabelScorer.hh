@@ -22,9 +22,9 @@
 #include <Core/CollapsedVector.hh>
 #include <Core/Component.hh>
 #include <Core/Configuration.hh>
+#include <Core/Expected.hh>
 #include <Core/Parameter.hh>
 #include <Core/ReferenceCounting.hh>
-#include <Core/Status.hh>
 #include <Core/StopWatch.hh>
 #include <Core/Types.hh>
 #include <Core/XmlStream.hh>
@@ -75,8 +75,8 @@ namespace Nn {
  *    to clean up any internal data (e.g. feature buffer) or reset flags of the LabelScorer. Afterwards
  *    it is ready to receive features for the next segment.
  *
- * Methods that may run a model return a `Core::Status` and their result via an out-parameter.
- * After a non-OK status, the segment can't be continued and `reset` has to be called.
+ * Methods that may run a model return a `Core::Status`, or a `Core::Expected` if they produce a result.
+ * After an error, the segment can't be continued and `reset` has to be called.
  *
  * Each concrete subclass internally implements a concrete type of scoring context which the outside
  * search algorithm is agnostic to. Depending on the model, this scoring context can consist of things like
@@ -98,10 +98,10 @@ public:
     virtual Core::Status signalNoMoreFeatures() = 0;
 
     // Gets initial scoring context to use for the hypotheses in the first search step
-    virtual Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) = 0;
+    virtual Core::Expected<ScoringContextRef> getInitialScoringContext() = 0;
 
     // Creates a copy of the context in the request that is extended using the given token and transition type
-    virtual Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) = 0;
+    virtual Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) = 0;
 
     // Given a collection of currently active contexts, this function can clean up values in any internal caches
     // or buffers that are saved for scoring contexts which no longer are active.
@@ -116,11 +116,11 @@ public:
     // Perform scoring computation for a single context and return a score accessor
     // that allows retrieving the scores of specific labels or transition types as well
     // as the associated timeframe.
-    // `scoreAccessor` is std::nullopt if the LabelScorer is not ready to score the context yet.
-    virtual Core::Status getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) = 0;
+    // The score accessor is std::nullopt if the LabelScorer is not ready to score the context yet.
+    virtual Core::Expected<std::optional<ScoreAccessorRef>> getScoreAccessor(ScoringContextRef scoringContext) = 0;
 
     // Same for a batch of contexts, possibly utilizing batched computation.
-    virtual Core::Status getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) = 0;
+    virtual Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) = 0;
 
     // Check whether the given transition type can be scored by this LabelScorer
     inline bool scoresTransition(TransitionType transitionType) const {
@@ -150,8 +150,8 @@ public:
     void reset() final;
     void logStatistics() const override;
 
-    Core::Status getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) final;
-    Core::Status getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) final;
+    Core::Expected<std::optional<ScoreAccessorRef>>              getScoreAccessor(ScoringContextRef scoringContext) final;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) final;
 
 protected:
     // Time spent in `computeScoreAccessor(s)`. Scorers that compute scores lazily add those
@@ -170,11 +170,11 @@ protected:
     virtual void resetInternal() = 0;
 
     // Compute the score accessor for a single context.
-    virtual Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) = 0;
+    virtual Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) = 0;
 
     // Same for a batch of contexts. By default loops over the single-context version;
     // override to exploit batched computation.
-    virtual Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors);
+    virtual Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts);
 
     // Hook for subclasses to break down `scoring-time`. Called inside that element, so only
     // timers whose intervals are contained in it belong here.

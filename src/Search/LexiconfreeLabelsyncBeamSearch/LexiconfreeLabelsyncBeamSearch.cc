@@ -385,11 +385,12 @@ Core::Status LexiconfreeLabelsyncBeamSearch::enterSegment(Bliss::SpeechSegment c
     beam_.push_back(LabelHypothesis());
     beam_.front().scoringContexts.clear();
     for (auto& labelScorer : labelScorers_) {
-        auto status = labelScorer->getInitialScoringContext(beam_.front().scoringContexts.emplace_back());
-        if (not status.ok()) {
+        auto initialContext = labelScorer->getInitialScoringContext();
+        if (not initialContext) {
             initializationTime_.stop();
-            return status;
+            return initialContext.error();
         }
+        beam_.front().scoringContexts.push_back(*initialContext);
     }
 
     finishedSegment_    = false;
@@ -413,10 +414,9 @@ Core::Status LexiconfreeLabelsyncBeamSearch::finishSegment() {
         }
     }
     featureProcessingTime_.stop();
-    unsigned numSteps;
-    auto     status = decodeManySteps(numSteps);
-    if (not status.ok()) {
-        return closeSearchStepsOnError(status);
+    auto numSteps = decodeManySteps();
+    if (not numSteps) {
+        return closeSearchStepsOnError(numSteps.error());
     }
     closeSearchSteps();
     logStatistics();
@@ -486,40 +486,41 @@ Core::Ref<const LatticeTrace> LexiconfreeLabelsyncBeamSearch::getCommonPrefix() 
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-Core::Status LexiconfreeLabelsyncBeamSearch::decodeStep(bool& stepMade) {
-    stepMade = false;
+Core::Expected<bool> LexiconfreeLabelsyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
-        return Core::Status();
+        return false;
     }
     if (currentSearchStep_ >= maxLabelsPerTimestep_ * totalTimesteps_) {
         warning() << "Terminated search due to reaching max number of label outputs given input count";
         finishedSegment_ = true;
-        return Core::Status();
+        return false;
     }
     if (std::all_of(beam_.begin(), beam_.end(), [](LabelHypothesis const& hyp) { return not hyp.isActive; })) {
         log() << "Terminated search because all hypotheses reached sentence-end";
         finishedSegment_ = true;
-        return Core::Status();
+        return false;
     }
 
     recognitionTime_.start();
 
-    bool hasExtensions = false;
-    auto status        = scoreAndPruneExtensions(hasExtensions);
+    auto hasExtensions = scoreAndPruneExtensions();
 
-    if (not status.ok() or not hasExtensions) {
+    if (not hasExtensions or not *hasExtensions) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return closeSearchStepsOnError(status);
+        if (not hasExtensions) {
+            return std::unexpected(closeSearchStepsOnError(hasExtensions.error()));
+        }
+        return false;
     }
 
     buildNewBeamTime_.start();
-    status = buildNewBeamFromExtensions();
+    auto status = buildNewBeamFromExtensions();
     buildNewBeamTime_.stop();
     if (not status.ok()) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return closeSearchStepsOnError(status);
+        return std::unexpected(closeSearchStepsOnError(status));
     }
 
     // Prune terminated and active hypotheses by score according to the selected pruning strategy
@@ -589,8 +590,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::decodeStep(bool& stepMade) {
     recognitionTime_.stop();
 
     logStepStatistics();
-    stepMade = true;
-    return Core::Status();
+    return true;
 }
 
 template<typename Element>
@@ -697,8 +697,7 @@ void LexiconfreeLabelsyncBeamSearch::logOwnStatistics() const {
     statisticsChannel_ << Core::XmlClose("search-statistics");
 }
 
-Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions) {
-    hasExtensions = false;
+Core::Expected<bool> LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions() {
     /*
      * We collect the scoring contexts that need to be passed to the LabelScorer into `scoringContexts_`.
      * `hypIndexToContextIndexMap_` maps a beam index to the position of its context in `scoringContexts_`,
@@ -733,10 +732,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasEx
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            auto                   status = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_, scoreAccessors);
-            if (not status.ok()) {
-                return status;
-            }
+            scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
         }
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
@@ -758,7 +754,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasEx
         }
 
         if (extensions_.empty()) {
-            return Core::Status();
+            return false;
         }
 
         if (scorerIdx == 0ul) {
@@ -784,7 +780,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasEx
             stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-after-intermediate-pruning", extensions_.size()) + Core::XmlAttribute("scorer", scorerIdx + 1);
         }
         if (extensions_.empty()) {
-            return Core::Status();
+            return false;
         }
 
         if (not isLastScorer) {
@@ -792,8 +788,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::scoreAndPruneExtensions(bool& hasEx
         }
     }
 
-    hasExtensions = not extensions_.empty();
-    return Core::Status();
+    return not extensions_.empty();
 }
 
 void LexiconfreeLabelsyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
@@ -1043,14 +1038,7 @@ Core::Status LexiconfreeLabelsyncBeamSearch::buildNewBeamFromExtensions() {
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         newScoringContexts.reserve(labelScorers_.size());
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            auto status = labelScorers_[scorerIdx]->extendedScoringContext(
-                    baseHyp.scoringContexts[scorerIdx],
-                    extension.nextToken,
-                    extension.transitionType,
-                    newScoringContexts.emplace_back());
-            if (not status.ok()) {
-                return status;
-            }
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(baseHyp.scoringContexts[scorerIdx], extension.nextToken, extension.transitionType)));
         }
         newBeam_.push_back({baseHyp, extension, newScoringContexts, lengthNormScale_});
     }

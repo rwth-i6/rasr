@@ -21,7 +21,7 @@
 
 #include <Core/Channel.hh>
 #include <Core/Component.hh>
-#include <Core/Status.hh>
+#include <Core/Expected.hh>
 #include <Core/StopWatch.hh>
 
 #include "DataView.hh"
@@ -66,8 +66,8 @@ public:
 
     // Retrieve the next encoder output frame
     // Performs encoder forwarding internally if necessary
-    // `output` is None if not enough input features are available yet
-    Core::Status getNextOutput(std::optional<EncodedSpan>& output);
+    // None if not enough input features are available yet
+    Core::Expected<std::optional<EncodedSpan>> getNextOutput();
 
 protected:
     std::deque<DataView>    inputBuffer_;

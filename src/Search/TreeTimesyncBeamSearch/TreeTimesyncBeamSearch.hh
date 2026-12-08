@@ -83,7 +83,7 @@ public:
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
 
-    Core::Status decodeStep(bool& stepMade) override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -106,11 +106,12 @@ protected:
     };
 
     struct WordEndExtensionCandidate {
-        Bliss::LemmaPronunciation const* pron;            // Proposed lemma pronunciation
-        StateId                          rootState;       // Proposed root-state to transition to
-        Score                            score;           // Would-be total score of the full hypothesis after LM score contribution
-        Nn::TransitionType               transitionType;  // Type of transition towward `rootState`
-        size_t                           baseHypIndex;    // Index of base hypothesis in beam
+        Bliss::LemmaPronunciation const* pron;             // Proposed lemma pronunciation
+        StateId                          rootState;        // Proposed root-state to transition to
+        Score                            score;            // Would-be total score of the full hypothesis after LM score contribution
+        Nn::TransitionType               transitionType;   // Type of transition towward `rootState`
+        size_t                           baseHypIndex;     // Index of base hypothesis in beam
+        Lm::History                      lmPrefixHistory;  // LM history of the base hypothesis extended by all but the last syntactic token of `pron`
 
         bool operator<(WordEndExtensionCandidate const& other) {
             return score < other.score;
@@ -313,9 +314,9 @@ private:
     /*
      * Run the multi-scorer loop: create within-word extensions from the first scorer, update scores
      * with subsequent scorers, apply intermediate pruning after each scorer.
-     * Populates `withinWordExtensions_`. `hasExtensions` is false if no extensions survive (decode step should abort).
+     * Populates `withinWordExtensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    Core::Status scoreAndPruneExtensions(bool& hasExtensions);
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and

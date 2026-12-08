@@ -22,28 +22,24 @@ StepwiseNoOpLabelScorer::StepwiseNoOpLabelScorer(Core::Configuration const& conf
         : Core::Component(config),
           Precursor(config, TransitionPresetType::CTC) {}
 
-Core::Status StepwiseNoOpLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
-    initialScoringContext = Core::ref(new StepScoringContext());
-    return Core::Status();
+Core::Expected<ScoringContextRef> StepwiseNoOpLabelScorer::getInitialScoringContext() {
+    return Core::ref(new StepScoringContext());
 }
 
-Core::Status StepwiseNoOpLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
+Core::Expected<ScoringContextRef> StepwiseNoOpLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
-    extendedContext = Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
-    return Core::Status();
+    return Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
 }
 
-Core::Status StepwiseNoOpLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+Core::Expected<std::optional<ScoreAccessorRef>> StepwiseNoOpLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
     auto                  input = getInput(stepScoringContext->currentStep);
     if (not input) {
         countUncomputedAccessors();
-        scoreAccessor = std::nullopt;
-        return Core::Status();
+        return std::nullopt;
     }
 
-    scoreAccessor = Core::ref(new DataViewScoreAccessor(*input, stepScoringContext->currentStep));
-    return Core::Status();
+    return Core::ref(new DataViewScoreAccessor(*input, stepScoringContext->currentStep));
 }
 
 size_t StepwiseNoOpLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {

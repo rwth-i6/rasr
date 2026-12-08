@@ -9,7 +9,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include <Core/Component.hh>
-#include <Core/Status.hh>
+#include <Core/Expected.hh>
 
 #include "OnnxStateVariable.hh"
 #include "Value.hh"
@@ -48,19 +48,17 @@ public:
     std::vector<int64_t> getOutputShape(std::string const& name) const;
 
     // Same as the overload below with all outputs at their DEFAULT location
-    Core::Status run(std::vector<std::pair<std::string, Value>>&& inputs,
-                     std::vector<std::string> const&              output_names,
-                     std::vector<Value>&                          outputs);
+    Core::Expected<std::vector<Value>> run(std::vector<std::pair<std::string, Value>>&& inputs,
+                                           std::vector<std::string> const&              output_names);
 
     /*
      * Run with a memory location per output (empty: all DEFAULT)
      * DEFAULT: state outputs go to the device if their state input is there, all other outputs to the host
      * Device inputs or outputs require the CUDA execution provider
      */
-    Core::Status run(std::vector<std::pair<std::string, Value>>&& inputs,
-                     std::vector<std::string> const&              output_names,
-                     std::vector<Value>&                          outputs,
-                     std::vector<MemoryLocation> const&           output_locations);
+    Core::Expected<std::vector<Value>> run(std::vector<std::pair<std::string, Value>>&& inputs,
+                                           std::vector<std::string> const&              output_names,
+                                           std::vector<MemoryLocation> const&           output_locations);
 
     /*
      * cudaStream_t of this session (nullptr without the CUDA execution provider)
@@ -101,14 +99,12 @@ private:
     void initializeStateVariablesMetadata();
 
     // Run without IO binding (all inputs and outputs in host memory)
-    Core::Status runPlain(std::vector<std::pair<std::string, Value>>&& inputs,
-                          std::vector<std::string> const&              output_names,
-                          std::vector<Value>&                          outputs);
+    Core::Expected<std::vector<Value>> runPlain(std::vector<std::pair<std::string, Value>>&& inputs,
+                                                std::vector<std::string> const&              output_names);
 
-    Core::Status runWithBinding(std::vector<std::pair<std::string, Value>>& inputs,
-                                std::vector<std::string> const&             output_names,
-                                std::vector<Value>&                         outputs,
-                                std::vector<MemoryLocation> const&          output_locations);
+    Core::Expected<std::vector<Value>> runWithBinding(std::vector<std::pair<std::string, Value>>& inputs,
+                                                      std::vector<std::string> const&             output_names,
+                                                      std::vector<MemoryLocation> const&          output_locations);
 };
 
 }  // namespace Onnx

@@ -112,8 +112,11 @@ bool OnnxForwardNode::work(Flow::PortId p) {
         // Run session to compute outputs
         auto t_start = std::chrono::steady_clock::now();
 
-        std::vector<Value> session_outputs;
-        session_.run(std::move(inputs), output_onnx_names_, session_outputs);
+        auto result = session_.run(std::move(inputs), output_onnx_names_);
+        if (not result) {
+            criticalError() << result.error().message();
+        }
+        std::vector<Value> session_outputs = std::move(*result);
 
         // Print AM timing statistics
         auto t_end     = std::chrono::steady_clock::now();

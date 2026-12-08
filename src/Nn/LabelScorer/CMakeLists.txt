@@ -21,10 +21,12 @@ target_sources(
 if(${MODULE_ONNX})
     target_sources(
         RasrNn
-        PRIVATE FixedContextOnnxLabelScorer.cc NoContextOnnxLabelScorer.cc
         PRIVATE FixedContextOnnxLabelScorer.cc
+                FullContextOnnxLabelScorer.cc
                 NoContextOnnxLabelScorer.cc
+                PrefixSpeechLmOnnxLabelScorer.cc
                 StatefulOnnxLabelScorer.cc
+                StatefulTransducerOnnxLabelScorer.cc
                 StateManagedOnnxLabelScorer.cc
     )
 endif()
@@ -37,5 +39,6 @@ if(${MODULE_PYTHON})
 endif()
 
 if(${MODULE_ONNX})
-    target_link_libraries(RasrNn PUBLIC RasrOnnx)
+    # RasrTokenizer is only needed by PrefixSpeechLmOnnxLabelScorer
+    target_link_libraries(RasrNn PUBLIC RasrOnnx RasrTokenizer)
 endif()

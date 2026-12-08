@@ -22,20 +22,21 @@ StepwiseNoOpLabelScorer::StepwiseNoOpLabelScorer(Core::Configuration const& conf
         : Core::Component(config),
           Precursor(config, TransitionPresetType::CTC) {}
 
-ScoringContextRef StepwiseNoOpLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> StepwiseNoOpLabelScorer::getInitialScoringContext() {
     return Core::ref(new StepScoringContext());
 }
 
-ScoringContextRef StepwiseNoOpLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> StepwiseNoOpLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
     return Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
 }
 
-std::optional<ScoreAccessorRef> StepwiseNoOpLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+Core::Expected<std::optional<ScoreAccessorRef>> StepwiseNoOpLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
     auto                  input = getInput(stepScoringContext->currentStep);
     if (not input) {
-        return {};
+        countUncomputedAccessors();
+        return std::nullopt;
     }
 
     return Core::ref(new DataViewScoreAccessor(*input, stepScoringContext->currentStep));

@@ -60,21 +60,25 @@ TransitionLabelScorer::TransitionLabelScorer(Core::Configuration const& config)
     }
 }
 
-void TransitionLabelScorer::reset() {}
+Core::Status TransitionLabelScorer::signalNoMoreFeatures() {
+    return Core::Status();
+}
 
-void TransitionLabelScorer::signalNoMoreFeatures() {}
-
-ScoringContextRef TransitionLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> TransitionLabelScorer::getInitialScoringContext() {
     return Core::ref(new ScoringContext());
 }
 
-void TransitionLabelScorer::addInput(DataView const& input) {}
-
-ScoringContextRef TransitionLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> TransitionLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     return Core::ref(new ScoringContext());
 }
 
-std::optional<ScoreAccessorRef> TransitionLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+Core::Status TransitionLabelScorer::addInput(DataView const& input) {
+    return Core::Status();
+}
+
+void TransitionLabelScorer::resetInternal() {}
+
+Core::Expected<std::optional<ScoreAccessorRef>> TransitionLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     return transitionScoreAccessor_;
 }
 

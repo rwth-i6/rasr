@@ -18,12 +18,16 @@
 
 #include <optional>
 
+#include <Core/Channel.hh>
 #include <Core/CollapsedVector.hh>
 #include <Core/Component.hh>
 #include <Core/Configuration.hh>
+#include <Core/Expected.hh>
 #include <Core/Parameter.hh>
 #include <Core/ReferenceCounting.hh>
+#include <Core/StopWatch.hh>
 #include <Core/Types.hh>
+#include <Core/XmlStream.hh>
 #include <Flow/Timestamp.hh>
 #include <Flow/Vector.hh>
 #include <Mm/FeatureScorer.hh>
@@ -71,6 +75,9 @@ namespace Nn {
  *    to clean up any internal data (e.g. feature buffer) or reset flags of the LabelScorer. Afterwards
  *    it is ready to receive features for the next segment.
  *
+ * Methods that may run a model return a `Core::Status`, or a `Core::Expected` if they produce a result.
+ * After an error, the segment can't be continued and `reset` has to be called.
+ *
  * Each concrete subclass internally implements a concrete type of scoring context which the outside
  * search algorithm is agnostic to. Depending on the model, this scoring context can consist of things like
  * the current timestep, a label history, a hidden state or other values.
@@ -81,41 +88,39 @@ public:
     LabelScorer(Core::Configuration const& config, TransitionPresetType defaultPreset = TransitionPresetType::NONE);
     virtual ~LabelScorer() = default;
 
-    // Prepares the LabelScorer to receive new inputs
-    // e.g. by resetting input buffers and segmentEnd flags
+    // Prepare the LabelScorer to receive the inputs of a new segment
     virtual void reset() = 0;
 
+    // Log the statistics accumulated since the last `reset`
+    virtual void logStatistics() const = 0;
+
     // Tells the LabelScorer that there will be no more input features coming in the current segment
-    virtual void signalNoMoreFeatures() = 0;
+    virtual Core::Status signalNoMoreFeatures() = 0;
 
     // Gets initial scoring context to use for the hypotheses in the first search step
-    virtual ScoringContextRef getInitialScoringContext() = 0;
+    virtual Core::Expected<ScoringContextRef> getInitialScoringContext() = 0;
 
     // Creates a copy of the context in the request that is extended using the given token and transition type
-    virtual ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) = 0;
+    virtual Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) = 0;
 
     // Given a collection of currently active contexts, this function can clean up values in any internal caches
     // or buffers that are saved for scoring contexts which no longer are active.
     virtual void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {};
 
     // Add a single input feature
-    virtual void addInput(DataView const& input) = 0;
+    virtual Core::Status addInput(DataView const& input) = 0;
 
     // Add input features for multiple time steps at once
-    virtual void addInputs(DataView const& input, size_t nTimesteps);
+    virtual Core::Status addInputs(DataView const& input, size_t nTimesteps);
 
     // Perform scoring computation for a single context and return a score accessor
     // that allows retrieving the scores of specific labels or transition types as well
     // as the associated timeframe.
-    // Returns std::nullopt if the LabelScorer is not ready to score the context yet
-    virtual std::optional<ScoreAccessorRef> getScoreAccessor(ScoringContextRef scoringContext) = 0;
+    // The score accessor is std::nullopt if the LabelScorer is not ready to score the context yet.
+    virtual Core::Expected<std::optional<ScoreAccessorRef>> getScoreAccessor(ScoringContextRef scoringContext) = 0;
 
-    // Perform scoring computation for a batch of contexts and return score accessors for each
-    // that allow retrieving the scores of specific labels or transition types as well
-    // as the associated timeframes.
-    // By default loops over the single-context version if not overridden in concrete LabelScorer
-    // Returns std::nullopt for a context if the LabelScorer is not ready to score it yet
-    virtual std::vector<std::optional<ScoreAccessorRef>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts);
+    // Same for a batch of contexts, possibly utilizing batched computation.
+    virtual Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) = 0;
 
     // Check whether the given transition type can be scored by this LabelScorer
     inline bool scoresTransition(TransitionType transitionType) const {
@@ -127,6 +132,60 @@ public:
 
 protected:
     TransitionSet enabledTransitions_;
+};
+
+/*
+ * Base class for LabelScorers that report their own timing and statistics.
+ *
+ * `reset` and `getScoreAccessor(s)` maintain the statistics and delegate to `resetInternal` and
+ * `computeScoreAccessor(s)`, which subclasses implement instead.
+ *
+ * LabelScorers that only forward to sub-scorers derive from `LabelScorer` directly, so that they
+ * neither pay for nor report statistics of their own.
+ */
+class StatTrackingLabelScorer : public LabelScorer {
+public:
+    StatTrackingLabelScorer(Core::Configuration const& config, TransitionPresetType defaultPreset = TransitionPresetType::NONE);
+
+    void reset() final;
+    void logStatistics() const override;
+
+    Core::Expected<std::optional<ScoreAccessorRef>>              getScoreAccessor(ScoringContextRef scoringContext) final;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) final;
+
+protected:
+    // Time spent in `computeScoreAccessor(s)`. Scorers that compute scores lazily add those
+    // intervals as well.
+    Core::StopWatch scoringTime_;
+
+    size_t numScoreAccessorsRequested_ = 0ul;
+    // Scorers that compute lazily count from const paths, hence mutable.
+    mutable size_t numScoreAccessorsComputed_ = 0ul;
+
+    // Channel that `logStatistics` writes to. Disabled unless a target is configured.
+    mutable Core::XmlChannel statisticsChannel_;
+
+    // Reset the state that belongs to the concrete LabelScorer, e.g. input buffers and
+    // segment-end flags. `reset` handles the statistics, so implementations must not touch them.
+    virtual void resetInternal() = 0;
+
+    // Compute the score accessor for a single context.
+    virtual Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) = 0;
+
+    // Same for a batch of contexts. By default loops over the single-context version;
+    // override to exploit batched computation.
+    virtual Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts);
+
+    // Hook for subclasses to break down `scoring-time`. Called inside that element, so only
+    // timers whose intervals are contained in it belong here.
+    virtual void logScoringBreakdown() const {}
+
+    // Hook for subclasses to add statistics that are not part of `scoring-time`.
+    virtual void logAdditionalStatistics() const {}
+
+    // `getScoreAccessor(s)` counts one computation per request. Subclasses report requests that
+    // needed none, because they were served from a cache or could not be scored.
+    void countUncomputedAccessors(size_t num = 1ul) const;
 };
 
 }  // namespace Nn

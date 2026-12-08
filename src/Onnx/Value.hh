@@ -29,6 +29,7 @@ enum class ValueDataType : int {
     EMPTY = -1,
 
     FLOAT      = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+    UINT8      = ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8,
     INT8       = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8,
     UINT16     = ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16,
     INT16      = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16,
@@ -43,6 +44,13 @@ enum class ValueDataType : int {
     COMPLEX64  = ONNX_TENSOR_ELEMENT_DATA_TYPE_COMPLEX64,
     COMPLEX128 = ONNX_TENSOR_ELEMENT_DATA_TYPE_COMPLEX128,
     BFLOAT16   = ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16,
+};
+
+// Where the data of a tensor is (or should be) stored
+enum class MemoryLocation : int {
+    DEFAULT,  // decided by the callee, see `Session::run`
+    HOST,
+    DEVICE,  // CUDA device memory
 };
 
 class Value {
@@ -69,12 +77,12 @@ public:
 
     Value();
     Value(Value const& other);
-    Value(Value&& value);
+    Value(Value&& value) noexcept;
     ~Value() = default;
 
     bool empty() const;
 
-    Value& operator=(Value&& other);
+    Value& operator=(Value&& other) noexcept;
 
     /* -------------------- Getters -------------------- */
 
@@ -179,6 +187,30 @@ public:
     template<typename T>
     void save(std::string const& path) const;
 
+    /* -------------------- Memory location -------------------- */
+
+    // Whether the tensor data is in CUDA device memory
+    bool isOnDevice() const;
+
+    // Copy of the tensor in host memory (a plain copy for host tensors)
+    Value toHost() const;
+
+    // Raw data pointer regardless of the memory location, i.e. a device pointer for tensors on the device
+    template<typename T>
+    T* rawData();
+
+    template<typename T>
+    T const* rawData() const;
+
+    /*
+     * Wrap existing CUDA device memory of the current device as a tensor, without taking ownership.
+     * The memory must stay valid as long as the returned value is used (including session runs with it).
+     * The device is the current one (cudaGetDevice) at the time of the call, sessions use the device that was
+     * current when they were created (both must be the same, i.e. don't switch devices in between).
+     */
+    template<typename T>
+    static Value wrapDeviceMemory(T* data, std::vector<int64_t> const& dim);
+
 protected:
     Ort::Value value_;
 
@@ -186,6 +218,9 @@ protected:
 
     template<typename T>
     void copyFrom(Ort::Value const& v);
+
+    // Aborts with a clear message if the tensor data is in device memory
+    void requireOnHost() const;
 
     Ort::Value const* rawValue() const;
 };
@@ -203,7 +238,7 @@ inline Value::Value()
         : value_(nullptr) {
 }
 
-inline Value::Value(Value&& value)
+inline Value::Value(Value&& value) noexcept
         : value_(std::move(value.value_)) {
 }
 
@@ -211,7 +246,7 @@ inline bool Value::empty() const {
     return value_ == nullptr or not value_.HasValue();
 }
 
-inline Value& Value::operator=(Value&& other) {
+inline Value& Value::operator=(Value&& other) noexcept {
     value_ = std::move(other.value_);
     return *this;
 }

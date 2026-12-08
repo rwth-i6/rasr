@@ -185,20 +185,21 @@ void bindFlow(py::module_& m) {
     bindFlowVector<std::complex<f32>>(m, "VectorComplexF32");
     bindFlowVector<std::complex<f64>>(m, "VectorComplexF64");
 
-    py::class_<Mm::Feature::Vector, Core::TsRef<Mm::Feature::Vector>>(m, "FeatureVector")
-            .def(py::init<size_t>())
+    // Read-only from Python: Mm::Feature holds its streams as TsRef<const Vector> and may share one vector
+    // between streams, features and C++ consumers, so writing into a stream would change all of them.
+    py::class_<Mm::Feature::Vector, Core::TsRef<Mm::Feature::Vector>>(m, "FeatureVector", py::buffer_protocol())
+            .def(py::init([](const Mm::FeatureVector& values) { return Core::TsRef<Mm::Feature::Vector>(new Mm::Feature::Vector(values)); }),
+                 py::arg("values"))
             .def("__len__", &Mm::Feature::Vector::size)
             .def("__getitem__", [](const Mm::Feature::Vector& self, size_t index) {
                 if (index >= self.size())
                     throw py::index_error();
                 return self[index];
             })
-            .def("__setitem__", [](Mm::Feature::Vector& self, size_t index, Mm::FeatureType value) {
-                if (index >= self.size())
-                    throw py::index_error();
-                self[index] = value;
-            })
-            .def("__iter__", [](const Mm::Feature::Vector& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>());
+            .def("__iter__", [](const Mm::Feature::Vector& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def("to_list", [](const Mm::Feature::Vector& self) { return Mm::FeatureVector(self.begin(), self.end()); })
+            .def_buffer([](Mm::Feature::Vector& self) { return py::buffer_info(self.data(), sizeof(Mm::FeatureType), py::format_descriptor<Mm::FeatureType>::format(), 1,
+                                                                               {self.size()}, {sizeof(Mm::FeatureType)}, /*readonly=*/true); });
 
     py::class_<Mm::Feature, Core::Ref<Mm::Feature>>(m, "MmFeature")
             .def(py::init<size_t>())

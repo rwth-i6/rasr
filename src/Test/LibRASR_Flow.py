@@ -64,10 +64,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(timestamp.start_time(), 1.25)
         self.assertEqual(timestamp.end_time(), 2.5)
 
-        vector = librasr.FeatureVector(3)
-        vector[0] = 1.0
-        vector[1] = 2.0
-        vector[2] = 3.0
+        vector = librasr.FeatureVector([1.0, 2.0, 3.0])
         self.assertEqual(list(vector), [1.0, 2.0, 3.0])
 
         feature = librasr.MmFeature(1)
@@ -95,18 +92,14 @@ class FlowTest(unittest.TestCase):
         self.assertFalse(timestamp.is_valid_timestamp())
 
     def test_feature_vector_bounds(self):
-        vector = librasr.FeatureVector(2)
+        vector = librasr.FeatureVector([1.0, 2.0])
         self.assertEqual(len(vector), 2)
         with self.assertRaises(IndexError):
             vector[2]
-        with self.assertRaises(IndexError):
-            vector[2] = 1.0
 
     def test_mm_feature_streams(self):
-        first = librasr.FeatureVector(1)
-        first[0] = 1.0
-        second = librasr.FeatureVector(2)
-        second[0], second[1] = 2.0, 3.0
+        first = librasr.FeatureVector([1.0])
+        second = librasr.FeatureVector([2.0, 3.0])
 
         feature = librasr.MmFeature(0)
         self.assertEqual(feature.add(first), 0)
@@ -124,15 +117,22 @@ class FlowTest(unittest.TestCase):
         snapshot.set_start_time(5.0)
         self.assertEqual(feature.timestamp().start_time(), 1.0)
 
-    def test_main_stream_of_a_feature_is_not_writable_through_python(self):
-        # Fails at d0bf57fe: main_stream hands out the frame's shared const vector.
-        vector = librasr.FeatureVector(1)
-        vector[0] = 1.0
-        feature = librasr.MmFeature(1)
-        feature.set(0, vector)
+    def test_feature_vectors_are_read_only(self):
+        # Mm::Feature holds its streams as TsRef<const Vector> and may share them; Python must not write into them.
+        vector = librasr.FeatureVector([1.0, 2.0])
+        feature = librasr.MmFeature(2)
+        feature.set([0, 1], vector)  # one vector shared by two streams
         stream = feature.main_stream()
-        stream[0] = 123.0
-        self.assertEqual(list(feature.main_stream()), [1.0])
+        with self.assertRaises(TypeError):
+            stream[0] = 123.0
+        view = np.asarray(stream)
+        self.assertEqual(view.dtype, np.float32)
+        self.assertFalse(view.flags.writeable)
+        with self.assertRaises(ValueError):
+            view[0] = 123.0
+        self.assertTrue(np.shares_memory(view, np.asarray(vector)))  # zero-copy
+        self.assertEqual(vector.to_list(), [1.0, 2.0])
+        self.assertEqual(list(feature.main_stream()), [1.0, 2.0])
 
     def test_flow_network_introspection(self):
         source = make_data_source("0.1")

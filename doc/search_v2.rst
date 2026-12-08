@@ -159,12 +159,24 @@ There are two ways to provide such a lexicon:
       B
       C
 
-  The disadvantage of this format is that it has no way to mark special lemmata. Every line just becomes a plain label.
-  So ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` cannot be inferred from a
-  ``vocab-text``/``vocab-txt`` lexicon and must be passed explicitly as parameters to the search algorithm instead.
-  For the same reason, the blank is treated as a word like every other label: hypotheses that differ only in
-  where blanks occur count as different word sequences, for example as separate entries of an n-best list. To
-  treat the blank as a non-word, use an XML lexicon whose blank lemma has an empty ``<eval/>``.
+  Every line becomes a lemma that is its own evaluation and syntactic token, i.e. a word, like a lemma of an XML
+  lexicon without ``<eval>`` or ``<synt>``. Special lemmata and non-words are set with parameters of the lexicon:
+
+  .. code-block:: ini
+
+      [*.lexicon]
+      file                         = vocab-text:/path/to/labels.txt
+      special-lemma-blank          = <blank>
+      special-lemma-sentence-end   = </s>
+      empty-eval-tokens            = <blank> </s>
+
+  ``special-lemma-blank``, ``special-lemma-silence``, ``special-lemma-unknown``, ``special-lemma-sentence-begin``,
+  ``special-lemma-sentence-end`` and ``special-lemma-sentence-boundary`` each name the label of that special lemma, so
+  ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` can be inferred from the lexicon.
+  ``empty-eval-tokens`` and ``empty-synt-tokens`` list labels that get an empty evaluation or syntactic token
+  sequence, like ``<eval/>`` and ``<synt/>`` in an XML lexicon. A special lemma is still a word, so list the blank and
+  the sentence end in ``empty-eval-tokens`` too; otherwise they count as words, e.g. in n-best lists and CTM output. A
+  label that is not in the file is an error.
 
 The "tree" searches, in contrast, always need a full pronunciation lexicon (the ``xml`` format). They build the
 prefix search tree directly from its pronunciations, so the ``vocab-text``/``vocab-txt`` format is not suitable

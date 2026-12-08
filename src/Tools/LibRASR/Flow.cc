@@ -39,24 +39,6 @@ void bindFlow(py::module_& m) {
     py::class_<Flow::Datatype>(m, "Datatype")
             .def("name", &Flow::Datatype::name, py::return_value_policy::reference_internal);
 
-    py::class_<Core::Choice>(m, "Choice")
-            .def("num_choices", &Core::Choice::nChoices)
-            .def("identifiers", [](const Core::Choice& self) {
-                std::vector<std::string> identifiers;
-                self.getIdentifiers(identifiers);
-                return identifiers;
-            })
-            .def("values", [](const Core::Choice& self) {
-                std::vector<Core::Choice::Value> values;
-                self.getValues(values);
-                return values;
-            })
-            .def("value", py::overload_cast<const std::string&>(&Core::Choice::operator[], py::const_))
-            .def("identifier", py::overload_cast<const Core::Choice::Value&>(&Core::Choice::operator[], py::const_), py::return_value_policy::reference_internal);
-
-    py::class_<Core::ParameterChoice>(m, "ParameterChoice")
-            .def("choice", &Core::ParameterChoice::choice, py::return_value_policy::reference_internal);
-
     py::class_<Flow::Link>(m, "Link")
             .def("clear", &Flow::Link::clear)
             .def("is_data_available", &Flow::Link::isDataAvailable)

@@ -171,14 +171,6 @@ void bindCorpus(py::module_& m) {
             .def("enter_corpus", &Bliss::CorpusVisitor::enterCorpus)
             .def("leave_corpus", &Bliss::CorpusVisitor::leaveCorpus);
 
-    py::class_<Core::ParameterString>(m, "ParameterString");
-
-    py::class_<Core::ParameterBool>(m, "ParameterBool");
-
-    py::class_<Core::ParameterInt>(m, "ParameterInt");
-
-    py::class_<Core::ParameterStringVector>(m, "ParameterStringVector");
-
     py::class_<Bliss::CorpusDescription>(m, "CorpusDescription")
             .def(py::init<const Core::Configuration&>())
             .def("file", &Bliss::CorpusDescription::file, py::return_value_policy::reference_internal)

@@ -45,6 +45,7 @@ private:
 
 protected:
     Timestamp(const Datatype* dt);
+    Timestamp(const Datatype* dt, Time start, Time end);
 
     Core::XmlOpen xmlOpen() const;
 

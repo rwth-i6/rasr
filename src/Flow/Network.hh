@@ -355,13 +355,13 @@ public:
 
     /** Put data on input port of network. */
     virtual bool putData(PortId in, Data* d);
-    /** Send end-of-stream on output port. */
-    bool putEos(PortId out) {
-        return putData(out, lastNonData_);
+    /** Send end-of-stream on input port of network. */
+    bool putEos(PortId in) {
+        return putData(in, Data::eos());
     }
-    /** Send out-of-data on output port. */
-    bool putOod(PortId out) {
-        return putData(out, lastNonData_);
+    /** Send out-of-data on input port of network. */
+    bool putOod(PortId in) {
+        return putData(in, Data::ood());
     }
 
     Link* getPortLink(PortId out) {

@@ -1335,14 +1335,11 @@ Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
             auto const*                     lemmaPron = lexicon_->lemmaPronunciation(exit.pronunciation);
             auto const*                     lemma     = lemmaPron->lemma();
 
-            Score                               lmScore = 0;
-            const Bliss::SyntacticTokenSequence sts     = lemma->syntacticTokenSequence();
-            if (sts.size() != 0) {
-                require(sts.size() == 1);
-                wordEndExtensionLmTime_.start();
-                lmScore = languageModel_->score(hyp.lmHistory, sts.front());
-                wordEndExtensionLmTime_.stop();
-            }
+            // The last token is only appended to the LM history after pruning
+            Lm::History lmPrefixHistory;
+            wordEndExtensionLmTime_.start();
+            Score lmScore = languageModel_->scoreTokenSequence(hyp.lmHistory, lemma->syntacticTokenSequence(), lmPrefixHistory);
+            wordEndExtensionLmTime_.stop();
 
             Nn::TransitionType wordEndTransitionType = Nn::TransitionType::WORD_EXIT;
             if (lemma == blankLemma_) {
@@ -1372,11 +1369,12 @@ Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
             }
 
             wordEndExtensions_.push_back({
-                    .pron           = lemmaPron,
-                    .rootState      = exit.transitState,
-                    .score          = hyp.score + lmScore + penalty,
-                    .transitionType = wordEndTransitionType,
-                    .baseHypIndex   = hypIndex,
+                    .pron            = lemmaPron,
+                    .rootState       = exit.transitState,
+                    .score           = hyp.score + lmScore + penalty,
+                    .transitionType  = wordEndTransitionType,
+                    .baseHypIndex    = hypIndex,
+                    .lmPrefixHistory = lmPrefixHistory,
             });
         }
     }
@@ -1390,32 +1388,30 @@ void TreeTimesyncBeamSearch::buildWordEndHypotheses() {
     for (auto const& extension : wordEndExtensions_) {
         auto const& baseHyp = newBeam_[extension.baseHypIndex];
 
-        auto        newLmHistory = baseHyp.lmHistory;
+        // The preceding syntactic tokens have already been appended during scoring
+        auto        newLmHistory = extension.lmPrefixHistory;
         auto const& sts          = extension.pron->lemma()->syntacticTokenSequence();
+        if (sts.size() != 0) {
+            lmHistoryExtensionTime_.start();
+            newLmHistory = languageModel_->extendedHistory(newLmHistory, sts[sts.size() - 1]);
+            lmHistoryExtensionTime_.stop();
+        }
 
         LanguageModelLookahead::ContextLookaheadReference newLookahead        = baseHyp.lookahead;
         Lm::History                                       newLookaheadHistory = baseHyp.lookaheadHistory;
         Score                                             newLookaheadBackOff = baseHyp.lookaheadBackOff;
 
-        if (sts.size() != 0) {
-            require(sts.size() == 1);
-            const Bliss::SyntacticToken* st = sts.front();
-            lmHistoryExtensionTime_.start();
-            newLmHistory = languageModel_->extendedHistory(newLmHistory, st);
-            lmHistoryExtensionTime_.stop();
+        if (enableLmLookahead_) {
+            wordEndLmLookaheadTime_.start();
+            Lm::extendHistoryByLemma(lookaheadLm_, extension.pron->lemma(), newLookaheadHistory);
 
-            if (enableLmLookahead_) {
-                wordEndLmLookaheadTime_.start();
-                newLookaheadHistory = lookaheadLm_->extendedHistory(baseHyp.lookaheadHistory, st);
-
-                if (!(newLookaheadHistory == baseHyp.lookaheadHistory)) {
-                    // The lookahead context changed, so a table the base may have backed off to no
-                    // longer applies: start the new word from the table for the new context.
-                    getLmLookahead(newLookahead, newLookaheadHistory);
-                    newLookaheadBackOff = 0.0;
-                }
-                wordEndLmLookaheadTime_.stop();
+            if (!(newLookaheadHistory == baseHyp.lookaheadHistory)) {
+                // The lookahead context changed, so a table the base may have backed off to no
+                // longer applies: start the new word from the table for the new context.
+                getLmLookahead(newLookahead, newLookaheadHistory);
+                newLookaheadBackOff = 0.0;
             }
+            wordEndLmLookaheadTime_.stop();
         }
 
         wordEndHypotheses_.push_back({baseHyp, extension, newLmHistory, newLookahead, newLookaheadHistory, newLookaheadBackOff});

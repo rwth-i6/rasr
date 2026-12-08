@@ -162,6 +162,9 @@ There are two ways to provide such a lexicon:
   The disadvantage of this format is that it has no way to mark special lemmata. Every line just becomes a plain label.
   So ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` cannot be inferred from a
   ``vocab-text``/``vocab-txt`` lexicon and must be passed explicitly as parameters to the search algorithm instead.
+  For the same reason, the blank is treated as a word like every other label: hypotheses that differ only in
+  where blanks occur count as different word sequences, for example as separate entries of an n-best list. To
+  treat the blank as a non-word, use an XML lexicon whose blank lemma has an empty ``<eval/>``.
 
 The "tree" searches, in contrast, always need a full pronunciation lexicon (the ``xml`` format). They build the
 prefix search tree directly from its pronunciations, so the ``vocab-text``/``vocab-txt`` format is not suitable

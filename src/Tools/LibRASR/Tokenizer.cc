@@ -50,7 +50,13 @@ void registerPythonTokenizer(std::string const& name, py::object const& pyTokeni
                     // Call constructor of `pyTokenizerClass`. The returned pointer keeps the python object alive.
                     return (*callable)(config).cast<Tokenizer::TokenizerRef>();
                 }
-                catch (std::exception const& exception) {  // Python exceptions and pybind11 cast errors
+                catch (py::error_already_set& exception) {
+                    if (not exception.matches(PyExc_Exception)) {
+                        throw;  // KeyboardInterrupt, SystemExit: not errors of the tokenizer
+                    }
+                    return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Failed to create python tokenizer: ") + exception.what()));
+                }
+                catch (std::exception const& exception) {  // pybind11 cast errors
                     return std::unexpected(Core::Status(Core::StatusCode::Unknown, std::string("Failed to create python tokenizer: ") + exception.what()));
                 }
             });

@@ -269,6 +269,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
      */
     size_t           numComputed = 0ul;
     ResolvedStateMap resolvedStates;
+    ResolvedScoreMap resolvedScores;
     for (auto const& [timestep, contextIndices] : contextsWithTimestep) {
         /*
          * Identify unique scoring contexts that still need session runs
@@ -291,7 +292,15 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
                 }
             }
 
-            if (stateMissing or not scoreCache_.contains(scoringContextRef)) {
+            // Take cached scores out now for the same reason
+            if (not stateMissing and resolvedScores.find(scoringContextRef) == resolvedScores.end()) {
+                auto cachedScores = scoreCache_.get(scoringContextRef);
+                if (cachedScores) {
+                    resolvedScores.emplace(scoringContextRef, *cachedScores);
+                }
+            }
+
+            if (stateMissing or resolvedScores.find(scoringContextRef) == resolvedScores.end()) {
                 // Group by unique scoringContext
                 uniqueUncachedScoringContexts.emplace(scoringContextRef);
             }
@@ -310,7 +319,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
             if (scoringContextBatch.size() == maxBatchSize_) {  // Batch is full -> forward now
                 auto status = cacheStates(scoringContextBatch, resolvedStates);
                 if (status.ok()) {
-                    status = cacheScores(scoringContextBatch, resolvedStates);
+                    status = cacheScores(scoringContextBatch, resolvedStates, resolvedScores);
                 }
                 if (not status.ok()) {
                     return status;
@@ -322,7 +331,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
         // Forward remaining scoring contexts
         auto status = cacheStates(scoringContextBatch, resolvedStates);
         if (status.ok()) {
-            status = cacheScores(scoringContextBatch, resolvedStates);
+            status = cacheScores(scoringContextBatch, resolvedStates, resolvedScores);
         }
         if (not status.ok()) {
             return status;
@@ -332,7 +341,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
     countUncomputedAccessors(scoringContexts.size() - numComputed);
 
     /*
-     * Assign resolved states to scoring contexts and scores from cache to result vector
+     * Assign resolved states to scoring contexts and resolved scores to result vector
      */
     contextPreparationTime_.start();
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
@@ -344,14 +353,20 @@ Core::Status StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vecto
 
         if (scoringContext->requiresFinalize) {
             auto hiddenState = resolvedStates.find(scoringContext);
-            verify(hiddenState != resolvedStates.end());
+            if (hiddenState == resolvedStates.end()) {
+                contextPreparationTime_.stop();
+                return Core::Status(Core::StatusCode::Internal, "No hidden state computed for scoring context");
+            }
             scoringContext->hiddenState      = hiddenState->second;
             scoringContext->requiresFinalize = false;
         }
 
-        verify(scoreCache_.contains(scoringContext));
-        auto const& scoreVec         = scoreCache_.get(scoringContext)->get();
-        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, scoringContext->currentStep));
+        auto scoreVec = resolvedScores.find(scoringContext);
+        if (scoreVec == resolvedScores.end()) {
+            contextPreparationTime_.stop();
+            return Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context");
+        }
+        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec->second, scoringContext->currentStep));
     }
     contextPreparationTime_.stop();
 
@@ -368,7 +383,7 @@ size_t StatefulTransducerOnnxLabelScorer::getMinActiveInputIndex(Core::Collapsed
     return minTimeIndex;
 }
 
-Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates) {
+Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates, ResolvedScoreMap& resolvedScores) {
     if (scoringContextBatch.empty()) {
         return Core::Status();
     }
@@ -401,7 +416,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnx
     }
 
     /*
-     * Run scorer and put resulting scores into cache map
+     * Run scorer and put resulting scores into cache map and resolved scores
      */
     std::vector<std::shared_ptr<std::vector<Score>>> scoreVecs;
     auto                                             status = initUpdateScoreBundle_.scores(hiddenStates, scoreVecs, std::move(sessionInputs));
@@ -413,6 +428,7 @@ Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnx
     Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         scoreCache_.put(scoringContextBatch[b], scoreVecs[b]);
+        resolvedScores.emplace(scoringContextBatch[b], scoreVecs[b]);
     }
     return Core::Status();
 }

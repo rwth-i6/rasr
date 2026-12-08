@@ -74,10 +74,10 @@ public:
     virtual ~StatefulOnnxLabelScorer() = default;
 
     // Returns an empty-history context; its hidden state is computed lazily by the state initializer
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Append the new token to the label sequence; does not update the hidden-state. This is only done once the scoringContext is used for scoring again.
-    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Add a single input feature to buffer
     Core::Status addInput(DataView const& input) override;
@@ -86,11 +86,11 @@ protected:
     void resetInternal() override;
 
     // Update hidden state, run scorer and get an accessor for the output score vector
-    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
     // Update hidden states (batched), run scorers (batched) and get accessor for the output score vectors
-    Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
-    size_t       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    size_t                                                       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
     using Precursor = BufferedLabelScorer;
@@ -134,7 +134,7 @@ private:
     Core::Status cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
 
     // Computes new hidden state based on previous hidden state and next token with batched state-updater call
-    Core::Status updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch, std::vector<Onnx::OnnxNamedValuesRef>& newHiddenStates);
+    Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch);
 
     // Compute updated states for all non-finalized scoring contexts and put them into the state cache
     Core::Status cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
@@ -142,7 +142,7 @@ private:
     // Since the hidden-state matrix depends on the encoder time axis, we cannot create properly create hidden-states until all encoder states have been passed.
     // So getInitialScoringContext sets the initial hidden-state to a sentinel value (empty Ref) and when other functions such as `extendedScoringContext` and `getScoresWithTime`
     // encounter this sentinel value they call `computeInitialHiddenState` instead to get a usable hidden-state.
-    Core::Status computeInitialHiddenState(Onnx::OnnxNamedValuesRef& hiddenState);
+    Core::Expected<Onnx::OnnxNamedValuesRef> computeInitialHiddenState();
 
     // Whether the ONNX models take the encoder states as input
     bool usesEncoderStates() const;

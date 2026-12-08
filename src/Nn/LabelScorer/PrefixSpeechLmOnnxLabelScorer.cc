@@ -246,9 +246,12 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
     // Only needed to tokenize the prompts, hence not kept beyond the constructor
     Tokenizer::TokenizerRef tokenizer;
     if (not paramInitialPrompt(config).empty() or not paramSuffixPrompt(config).empty()) {
-        auto status = Tokenizer::Module::instance().tokenizerFactory().createTokenizer(select("tokenizer"), tokenizer);
-        if (not status.ok()) {
-            criticalError("Failed to create the tokenizer for the prompts: %s", status.message().c_str());
+        auto created = Tokenizer::Module::instance().tokenizerFactory().createTokenizer(select("tokenizer"));
+        if (not created) {
+            criticalError("Failed to create the tokenizer for the prompts: %s", created.error().message().c_str());
+        }
+        else {
+            tokenizer = std::move(*created);
         }
     }
     initialPromptLabels_ = getPromptLabels(paramInitialPrompt, paramInitialPromptLabels, tokenizer.get());
@@ -269,15 +272,14 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::addInput(DataView const& input) {
     return status;
 }
 
-Core::Status PrefixSpeechLmOnnxLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
+Core::Expected<ScoringContextRef> PrefixSpeechLmOnnxLabelScorer::getInitialScoringContext() {
     if (not initialContext_) {
         initialContext_ = Core::ref(new PrefixSpeechLmScoringContext());
     }
-    initialScoringContext = initialContext_;
-    return Core::Status();
+    return initialContext_;
 }
 
-Core::Status PrefixSpeechLmOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
+Core::Expected<ScoringContextRef> PrefixSpeechLmOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     bool updateState = false;
     switch (transitionType) {
         case TransitionType::BLANK_LOOP:
@@ -308,8 +310,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::extendedScoringContext(ScoringContex
             error() << "Unknown transition type " << transitionType;
     }
     if (not updateState) {
-        extendedContext = scoringContext;
-        return Core::Status();
+        return scoringContext;
     }
 
     PrefixSpeechLmScoringContextRef context(dynamic_cast<PrefixSpeechLmScoringContext const*>(scoringContext.get()));
@@ -317,8 +318,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::extendedScoringContext(ScoringContex
 
     std::vector<LabelIndex> labelSeq(context->labelSeq);
     labelSeq.push_back(nextToken);
-    extendedContext = Core::ref(new PrefixSpeechLmScoringContext(std::move(labelSeq), context));
-    return Core::Status();
+    return Core::ref(new PrefixSpeechLmScoringContext(std::move(labelSeq), context));
 }
 
 void PrefixSpeechLmOnnxLabelScorer::resetInternal() {
@@ -332,28 +332,23 @@ void PrefixSpeechLmOnnxLabelScorer::resetInternal() {
     stateCache_.clear();
 }
 
-Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
-    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
-    auto                                         status = computeScoreAccessors({scoringContext}, scoreAccessors);
-    scoreAccessor                                       = scoreAccessors.front();
-    return status;
+Core::Expected<std::optional<ScoreAccessorRef>> PrefixSpeechLmOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
-Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
-    scoreAccessors.assign(scoringContexts.size(), std::nullopt);
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
     if (scoringContexts.empty()) {
-        return Core::Status();
+        return scoreAccessors;
     }
 
     if (not isPrefilled() and (expectMoreFeatures_ or bufferSize() == 0ul)) {
         countUncomputedAccessors(scoringContexts.size());
-        return Core::Status();
+        return scoreAccessors;
     }
 
-    auto status = setupInitialStates();
-    if (not status.ok()) {
-        return status;
-    }
+    TRY(setupInitialStates());
 
     /*
      * Identify unique scoring contexts that still need session runs
@@ -404,17 +399,11 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<Sc
     for (auto const& scoringContext : uniqueUncachedScoringContexts) {
         scoringContextBatch.push_back(scoringContext);
         if (scoringContextBatch.size() == maxBatchSize_) {
-            status = cacheStatesAndScores(scoringContextBatch, resolvedEntries);
-            if (not status.ok()) {
-                return status;
-            }
+            TRY(cacheStatesAndScores(scoringContextBatch, resolvedEntries));
             scoringContextBatch.clear();
         }
     }
-    status = cacheStatesAndScores(scoringContextBatch, resolvedEntries);
-    if (not status.ok()) {
-        return status;
-    }
+    TRY(cacheStatesAndScores(scoringContextBatch, resolvedEntries));
 
     /*
      * Assign resolved scores to result vector and states to contexts that are equal to a computed or cached one
@@ -425,7 +414,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<Sc
         auto                            entry = resolvedEntries.find(context);
         if (entry == resolvedEntries.end()) {
             contextPreparationTime_.stop();
-            return Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context");
+            return std::unexpected(Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context"));
         }
         if (not context->state) {
             verify(context->parent);
@@ -436,7 +425,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::computeScoreAccessors(std::vector<Sc
     }
     contextPreparationTime_.stop();
 
-    return Core::Status();
+    return scoreAccessors;
 }
 
 size_t PrefixSpeechLmOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
@@ -464,21 +453,21 @@ std::vector<s32> PrefixSpeechLmOnnxLabelScorer::getPromptLabels(Core::ParameterS
     }
 
     verify(tokenizer);
-    std::vector<Tokenizer::AbstractTokenizer::TokenId> ids;
-    auto                                               status = tokenizer->encode(unescapePrompt(text), ids);
-    if (not status.ok()) {
-        criticalError("Failed to tokenize %s: %s", textParam.name().c_str(), status.message().c_str());
+    auto encoded = tokenizer->encode(unescapePrompt(text));
+    if (not encoded) {
+        criticalError("Failed to tokenize %s: %s", textParam.name().c_str(), encoded.error().message().c_str());
         return {};
     }
+    std::vector<Tokenizer::AbstractTokenizer::TokenId> const& ids = *encoded;
 
     std::vector<s32> result;
     result.reserve(ids.size());
     auto logChannel = log("Tokenized %s into %zu tokens:", textParam.name().c_str(), ids.size());
     for (auto id : ids) {
         result.push_back(static_cast<s32>(id));
-        std::string token;
-        if (tokenizer->tokenIdToStr(id, token).ok()) {
-            logChannel << " " << id << " (" << token << ")";
+        auto token = tokenizer->tokenIdToStr(id);
+        if (token) {
+            logChannel << " " << id << " (" << *token << ")";
         }
         else {
             logChannel << " " << id;
@@ -590,13 +579,10 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         targets.emplace_back(stateVariable.output_state_key);
     }
 
-    std::vector<Onnx::Value> outputs;
     initializerSessionTime_.start();
-    auto status = initializerOnnxModel_->session.run(std::move(inputs), targets, outputs);
+    auto runResult = initializerOnnxModel_->session.run(std::move(inputs), targets);
     initializerSessionTime_.stop();
-    if (not status.ok()) {
-        return status;
-    }
+    std::vector<Onnx::Value> outputs = TRY(std::move(runResult));
 
     verify(not stateVariables_.empty());
     verify_ge(outputs.size(), 2ul);
@@ -717,13 +703,10 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::cacheStatesAndScores(std::vector<Pre
 
     targets.emplace(targets.begin(), stepScoresName_);
 
-    std::vector<Onnx::Value> outputs;
     stepSessionTime_.start();
-    auto status = stepOnnxModel_->session.run(std::move(inputs), targets, outputs);
+    auto runResult = stepOnnxModel_->session.run(std::move(inputs), targets);
     stepSessionTime_.stop();
-    if (not status.ok()) {
-        return status;
-    }
+    std::vector<Onnx::Value> outputs = TRY(std::move(runResult));
 
     std::vector<std::shared_ptr<std::vector<Score>>> batchScores;
     batchScores.reserve(scoringContextBatch.size());

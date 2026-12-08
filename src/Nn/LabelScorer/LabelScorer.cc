@@ -32,10 +32,7 @@ LabelScorer::LabelScorer(Core::Configuration const& config, TransitionPresetType
 Core::Status LabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
     auto featureSize = input.size() / nTimesteps;
     for (size_t t = 0ul; t < nTimesteps; ++t) {
-        auto status = addInput({input, featureSize, t * featureSize});
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(addInput({input, featureSize, t * featureSize}));
     }
     return Core::Status();
 }
@@ -77,30 +74,27 @@ void StatTrackingLabelScorer::logStatistics() const {
     statisticsChannel_ << Core::XmlClose("label-scorer-statistics");
 }
 
-Core::Status StatTrackingLabelScorer::getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+Core::Expected<std::optional<ScoreAccessorRef>> StatTrackingLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
     ++numScoreAccessorsRequested_;
     ++numScoreAccessorsComputed_;
     Core::StopWatch::Scope timer(scoringTime_);
-    return computeScoreAccessor(scoringContext, scoreAccessor);
+    return computeScoreAccessor(scoringContext);
 }
 
-Core::Status StatTrackingLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatTrackingLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     numScoreAccessorsRequested_ += scoringContexts.size();
     numScoreAccessorsComputed_ += scoringContexts.size();
     Core::StopWatch::Scope timer(scoringTime_);
-    return computeScoreAccessors(scoringContexts, scoreAccessors);
+    return computeScoreAccessors(scoringContexts);
 }
 
-Core::Status StatTrackingLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
-    scoreAccessors.clear();
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatTrackingLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
     scoreAccessors.reserve(scoringContexts.size());
     for (auto const& scoringContext : scoringContexts) {
-        auto status = computeScoreAccessor(scoringContext, scoreAccessors.emplace_back());
-        if (not status.ok()) {
-            return status;
-        }
+        scoreAccessors.push_back(TRY(computeScoreAccessor(scoringContext)));
     }
-    return Core::Status();
+    return scoreAccessors;
 }
 
 void StatTrackingLabelScorer::countUncomputedAccessors(size_t num) const {

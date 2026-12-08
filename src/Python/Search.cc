@@ -38,12 +38,20 @@ SearchAlgorithm::~SearchAlgorithm() {
     closeSegmentLog();
 }
 
-Speech::ModelCombination& SearchAlgorithm::modelCombination() {
-    return modelCombination_;
+template<typename F>
+auto SearchAlgorithm::interruptible(F&& f) -> decltype(f()) {
+    try {
+        return f();
+    }
+    catch (py::error_already_set&) {
+        status_ = Core::Status(Core::StatusCode::Cancelled, "Segment interrupted by a python exception, start a new one with enter_segment");
+        closeSegmentLog();
+        throw;
+    }
 }
 
-Core::Status SearchAlgorithm::status() const {
-    return status_;
+Speech::ModelCombination& SearchAlgorithm::modelCombination() {
+    return modelCombination_;
 }
 
 Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
@@ -59,7 +67,7 @@ Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
     clog() << open;
     segmentOpen_ = true;
 
-    status_ = searchAlgorithm_->enterSegment();
+    status_ = interruptible([&] { return searchAlgorithm_->enterSegment(); });
     return status_;
 }
 
@@ -71,7 +79,7 @@ Core::Status SearchAlgorithm::finishSegment() {
     }
 
     // Run the search first so that its statistics are logged inside the segment element
-    status_ = searchAlgorithm_->finishSegment();
+    status_ = interruptible([&] { return searchAlgorithm_->finishSegment(); });
 
     if (not segmentOpen_) {
         warning() << "finish_segment was called without a matching enter_segment";
@@ -100,7 +108,7 @@ Core::Status SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
         error() << "Received feature vector of invalid dim " << feature.ndim() << "; should be 1 or 2";
     }
 
-    status_ = searchAlgorithm_->putFeature({feature, F});
+    status_ = interruptible([&] { return searchAlgorithm_->putFeature({feature, F}); });
     return status_;
 }
 
@@ -126,43 +134,22 @@ Core::Status SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
         error() << "Received feature tensor of invalid dim " << features.ndim() << "; should be 2 or 3";
     }
 
-    status_ = searchAlgorithm_->putFeatures({features, T * F}, T);
+    status_ = interruptible([&] { return searchAlgorithm_->putFeatures({features, T * F}, T); });
     return status_;
 }
 
-Traceback SearchAlgorithm::getCurrentBestTraceback() {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<Traceback> SearchAlgorithm::getCurrentBestTraceback() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback());
 }
 
-Traceback SearchAlgorithm::getCommonPrefix() {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix()->performTraceback());
 }
 
-std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
-    if (not status_.ok()) {
-        return {};
-    }
-    unsigned numSteps;
-    status_ = searchAlgorithm_->decodeManySteps(numSteps);
-    if (not status_.ok()) {
-        return {};
-    }
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
+    TRY(decode());
 
     auto lattice = searchAlgorithm_->getCurrentBestWordLattice();
 
@@ -235,20 +222,31 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
     return result;
 }
 
-Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
+Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
-        return {};
+        return std::unexpected(status_);
     }
     return getCurrentBestTraceback();
 }
 
-std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
-        return {};
+        return std::unexpected(status_);
     }
     return getCurrentNBestList(nBestSize);
+}
+
+Core::Status SearchAlgorithm::decode() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    Core::Expected<unsigned> numSteps = interruptible([&] { return searchAlgorithm_->decodeManySteps(); });
+    if (not numSteps) {
+        status_ = numSteps.error();
+    }
+    return status_;
 }
 
 Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {

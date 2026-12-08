@@ -95,13 +95,13 @@ public:
     Core::Status addInput(DataView const& input) override;
     Core::Status addInputs(DataView const& inputs, size_t nTimesteps) override;
 
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
-    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
     void resetInternal() override;
 
-    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     using Precursor = StatTrackingLabelScorer;

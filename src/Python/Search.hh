@@ -73,6 +73,11 @@ public:
     // Return the current stable result, i.e. common prefix of all current search hypotheses.
     Traceback getCommonPrefix();
 
+    // Drop the search history before the result of the last `getCommonPrefix` call, to keep it bounded in long segments.
+    // Afterwards, tracebacks of this segment only contain the words after that prefix, and the lattices behind n-best
+    // lists may combine the remaining history with older history kept by recombined hypotheses.
+    void cutTracesBeforeCommonPrefix();
+
     // Return the current best n-best list. May contain unstable results.
     std::vector<Traceback> getCurrentNBestList(size_t nBestSize);
 
@@ -91,6 +96,9 @@ private:
     Speech::ModelCombination                   modelCombination_;
 
     Core::Status status_;
+
+    Core::Ref<Search::LatticeTrace const> lastCommonPrefix_;  // Result of the last `getCommonPrefix` call in this segment
+    Core::Ref<Search::LatticeTrace const> cutTrace_;          // Where the history of this segment was last cut, if it was
 
     bool   segmentOpen_  = false;  // Whether a `segment` log element is currently open
     size_t segmentIndex_ = 0ul;    // Running index of the current segment, used to identify it in the log

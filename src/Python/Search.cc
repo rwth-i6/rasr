@@ -59,6 +59,9 @@ Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
     clog() << open;
     segmentOpen_ = true;
 
+    lastCommonPrefix_.reset();
+    cutTrace_.reset();
+
     status_ = searchAlgorithm_->enterSegment();
     return status_;
 }
@@ -151,7 +154,19 @@ Traceback SearchAlgorithm::getCommonPrefix() {
     if (not status_.ok()) {
         return {};
     }
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix()->performTraceback());
+    lastCommonPrefix_ = searchAlgorithm_->getCommonPrefix();
+    if (not lastCommonPrefix_) {
+        return {};
+    }
+    return searchTracebackToPythonTraceback(lastCommonPrefix_->performTraceback());
+}
+
+void SearchAlgorithm::cutTracesBeforeCommonPrefix() {
+    if (not status_.ok() or not lastCommonPrefix_) {
+        return;
+    }
+    searchAlgorithm_->cutTracesBefore(lastCommonPrefix_);
+    cutTrace_ = lastCommonPrefix_;
 }
 
 std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
@@ -248,9 +263,15 @@ Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Tr
     std::vector<TracebackItem> result;
     result.reserve(traceback->size());
 
-    u32 prevTime = 0;
+    auto begin    = traceback->begin();
+    u32  prevTime = 0;
+    if (cutTrace_ and begin != traceback->end()) {
+        // After a cut, tracebacks start at the cut trace, whose word was already returned by `getCommonPrefix`
+        prevTime = begin->time;
+        ++begin;
+    }
 
-    for (auto it = traceback->begin(); it != traceback->end(); ++it) {
+    for (auto it = begin; it != traceback->end(); ++it) {
         if (not it->pronunciation or not it->pronunciation->lemma()) {
             continue;
         }

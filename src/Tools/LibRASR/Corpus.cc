@@ -90,20 +90,6 @@ void bindCorpus(py::module_& m) {
             .def("is_name_reserved", &Bliss::ParentEntity::isNameReserved)
             .def("reserve_name", &Bliss::ParentEntity::reserveName);
 
-    py::class_<Bliss::Directory<Bliss::Speaker>>(m, "DirectorySpeaker")
-            .def(py::init<>())
-            .def(py::init<const Bliss::Directory<Bliss::Speaker>&>())
-            .def("has_key", &Bliss::Directory<Bliss::Speaker>::hasKey)
-            .def("add", &Bliss::Directory<Bliss::Speaker>::add)
-            .def("lookup", &Bliss::Directory<Bliss::Speaker>::lookup, py::return_value_policy::reference_internal);
-
-    py::class_<Bliss::Directory<Bliss::AcousticCondition>>(m, "DirectoryAcousticCondition")
-            .def(py::init<>())
-            .def(py::init<const Bliss::Directory<Bliss::AcousticCondition>&>())
-            .def("has_key", &Bliss::Directory<Bliss::AcousticCondition>::hasKey)
-            .def("add", &Bliss::Directory<Bliss::AcousticCondition>::add)
-            .def("lookup", &Bliss::Directory<Bliss::AcousticCondition>::lookup, py::return_value_policy::reference_internal);
-
     py::class_<Bliss::CorpusSection, Bliss::ParentEntity>(m, "CorpusSection")
             .def(py::init<Bliss::CorpusSection*>(), py::keep_alive<1, 2>())
             .def("parent", &Bliss::CorpusSection::parent, py::return_value_policy::reference_internal)

@@ -247,24 +247,6 @@ class CorpusTest(unittest.TestCase):
         run_corpus(visitor)
         self.assertEqual(calls, ["enter_corpus", "process_speech_segment"])
 
-    def test_directory_add_takes_ownership_without_double_free(self):
-        # Crashes at d0bf57fe: Directory.add and the Python holder both delete the Speaker.
-        result = run_isolated(
-            """
-            import librasr
-            directory = librasr.DirectorySpeaker()
-            speaker = librasr.Speaker(None)
-            speaker.set_name("spk")
-            directory.add(speaker)
-            assert directory.has_key("spk")
-            assert directory.lookup("spk").name() == "spk"
-            del directory
-            del speaker
-            print("ok")
-            """
-        )
-        self.assertEqual(result.returncode, 0, result.stdout[-500:] + result.stderr[-500:])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -74,8 +74,9 @@ public:
     Traceback getCommonPrefix();
 
     // Drop the search history before the result of the last `getCommonPrefix` call, to keep it bounded in long segments.
-    // Afterwards, tracebacks of this segment only contain the words after that prefix, and the lattices behind n-best
-    // lists may combine the remaining history with older history kept by recombined hypotheses.
+    // Afterwards, tracebacks of this segment only contain the words after that prefix. N-best lists of this segment are
+    // distorted: they only reach back to that prefix or an earlier cut, and their times are shifted by the time of one
+    // of these.
     void cutTracesBeforeCommonPrefix();
 
     // Return the current best n-best list. May contain unstable results.

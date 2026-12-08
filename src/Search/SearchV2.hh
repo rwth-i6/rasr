@@ -93,8 +93,9 @@ public:
 
     // Drop the history before `trace` to keep it bounded in long segments. `trace` must be a common prefix of all
     // current hypotheses, e.g. the result of `getCommonPrefix`. Afterwards, tracebacks of the current segment start at
-    // `trace`, and its word lattice may mix the remaining history with older history kept alive by recombined
-    // hypotheses. Does nothing if `trace` is empty.
+    // `trace`. Word lattices of the segment are distorted: they start at `trace` or, through recombined hypotheses, at
+    // the trace of an earlier cut, and their initial state takes the time of one of these, so lattices converted to
+    // Flf (e.g. for n-best lists) have their times shifted. Does nothing if `trace` is empty.
     virtual void cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
         if (not trace) {
             return;

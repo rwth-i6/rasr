@@ -15,6 +15,7 @@
 
 #include <string>
 
+#include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
 #include <Search/TracebackHelper.hh>
 #include <Test/UnitTest.hh>
@@ -42,6 +43,48 @@ std::string times(TracebackRef const& traceback) {
     return result;
 }
 
+// Search without decoding, to call the `cutTracesBefore` of `SearchAlgorithmV2`
+class CuttingSearch : public Search::SearchAlgorithmV2 {
+public:
+    CuttingSearch()
+            : Core::Component(Core::Configuration()), Search::SearchAlgorithmV2(Core::Configuration()) {}
+
+    Speech::ModelCombination::Mode requiredModelCombination() const override {
+        return Speech::ModelCombination::complete;
+    }
+    bool setModelCombination(Speech::ModelCombination const&) override {
+        return true;
+    }
+    Core::Status enterSegment(Bliss::SpeechSegment const*) override {
+        return {};
+    }
+    Core::Status finishSegment() override {
+        return {};
+    }
+    Core::Status putFeature(Nn::DataView const&) override {
+        return {};
+    }
+    Core::Status putFeatures(Nn::DataView const&, size_t) override {
+        return {};
+    }
+    Core::Ref<const Search::Traceback> getCurrentBestTraceback() const override {
+        return {};
+    }
+    Core::Ref<const Search::LatticeAdaptor> getCurrentBestWordLattice() const override {
+        return {};
+    }
+    Core::Ref<const LatticeTrace> getCurrentBestLatticeTrace() const override {
+        return {};
+    }
+    Core::Ref<const LatticeTrace> getCommonPrefix() const override {
+        return {};
+    }
+    Core::Status decodeStep(bool& stepMade) override {
+        stepMade = false;
+        return {};
+    }
+};
+
 }  // namespace
 
 TEST(Search, Traceback, PerformTracebackRunsFromStartToEnd) {
@@ -58,6 +101,20 @@ TEST(Search, Traceback, ReleasingAChainKeepsTracesThatAreStillReferenced) {
     }
 
     EXPECT_EQ(times(shared->performTraceback()), std::string("0 1 2"));
+}
+
+TEST(Search, Traceback, LongChainDoesNotOverflowTheStack) {
+    // Deep enough to overflow the default 8 MB stack with one stack frame per trace
+    size_t const length = 1000000ul;
+    auto         head   = start();
+    for (size_t time = 1ul; time < length; ++time) {
+        head = extend(head, time);
+    }
+
+    EXPECT_EQ(head->performTraceback()->size(), length);
+    Search::CommonPrefixCache cache;
+    EXPECT_EQ(cache.commonPrefix({head}, true).get(), head.get());
+    head.reset();  // Releases the chain
 }
 
 TEST(Search, Traceback, CommonPrefixIsTheLastTraceSharedByAllHypotheses) {
@@ -104,4 +161,37 @@ TEST(Search, Traceback, CommonPrefixExcludesReplaceableHeadTraces) {
     Search::CommonPrefixCache cache;
     EXPECT_EQ(cache.commonPrefix({head, a}).get(), shared.get());
     EXPECT_EQ(cache.commonPrefix({head, a}, true).get(), head.get());
+}
+
+TEST(Search, Traceback, CommonPrefixAfterACutAtThePreviousPrefix) {
+    auto first = extend(extend(start(), 1), 2);
+    auto a     = extend(first, 3);
+    auto b     = extend(first, 4);
+
+    Search::CommonPrefixCache cache;
+    auto                      prefix = cache.commonPrefix({a, b});
+    CuttingSearch().cutTracesBefore(prefix);
+    EXPECT_EQ(times(a->performTraceback()), std::string("2 3"));
+
+    auto second = extend(a, 5);
+    auto c      = extend(second, 6);
+    auto d      = extend(second, 7);
+    EXPECT_EQ(cache.commonPrefix({c, d}).get(), second.get());
+    EXPECT_EQ(times(second->performTraceback()), std::string("2 3 5"));
+}
+
+TEST(Search, Traceback, CommonPrefixAfterACutBeyondThePreviousPrefix) {
+    auto first = extend(extend(start(), 1), 2);
+
+    Search::CommonPrefixCache cache;
+    EXPECT_EQ(cache.commonPrefix({extend(first, 3), extend(first, 4)}).get(), first.get());
+
+    // A common prefix that the cache hasn't returned
+    auto later = extend(extend(first, 3), 5);
+    auto a     = extend(later, 6);
+    auto b     = extend(later, 7);
+    CuttingSearch().cutTracesBefore(later);
+
+    EXPECT_EQ(cache.commonPrefix({a, b}).get(), later.get());
+    EXPECT_EQ(times(a->performTraceback()), std::string("5 6"));
 }

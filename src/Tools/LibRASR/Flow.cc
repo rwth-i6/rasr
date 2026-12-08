@@ -15,17 +15,52 @@
 
 #include "Flow.hh"
 
+#include <complex>
 #include <memory>
+#include <vector>
+
+// Before any Flow header: declares the Core::BinaryStream operators for std::complex that
+// Flow::Vector<std::complex<T>> needs.
+#include <Math/Complex.hh>
 
 #include <Flow/Data.hh>
 #include <Flow/InputNode.hh>
 #include <Flow/Link.hh>
 #include <Flow/Module.hh>
+#include <Flow/Vector.hh>
 #include <Speech/Module.hh>
 
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::TsRef<T>, true);
 PYBIND11_DECLARE_HOLDER_TYPE(T, Flow::DataPtr<T>, true);
+
+namespace {
+
+/*
+ * Bind Flow::Vector<T>, the data type Flow nodes pass between each other (samples, feature vectors).
+ * Read-only from Python: a node's output can be shared by several downstream links, so writing into
+ * it would change the data for all of them. Supports the buffer protocol, so numpy.asarray() gives a
+ * read-only view without copying.
+ */
+template<class T>
+void bindFlowVector(py::module_& m, const char* name) {
+    using V = Flow::Vector<T>;
+    py::class_<V, Flow::Timestamp, Flow::DataPtr<V>>(m, name, py::buffer_protocol())
+            .def(py::init<>())
+            .def(py::init<const std::vector<T>&>(), py::arg("values"))
+            .def(py::init<const std::vector<T>&, Flow::Time, Flow::Time>(), py::arg("values"), py::arg("start_time"), py::arg("end_time"))
+            .def("__len__", [](const V& self) { return self.size(); })
+            .def("__getitem__", [](const V& self, size_t index) {
+                if (index >= self.size())
+                    throw py::index_error();
+                return self[index];
+            })
+            .def("__iter__", [](const V& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def("to_list", [](const V& self) { return std::vector<T>(self.begin(), self.end()); })
+            .def_buffer([](V& self) { return py::buffer_info(self.data(), sizeof(T), py::format_descriptor<T>::format(), 1, {self.size()}, {sizeof(T)}, /*readonly=*/true); });
+}
+
+}  // namespace
 
 void bindFlow(py::module_& m) {
     py::class_<Flow::Data, Flow::DataPtr<Flow::Data>>(m, "Data")
@@ -63,6 +98,16 @@ void bindFlow(py::module_& m) {
             .def("contains", (bool(Flow::Timestamp::*)(Flow::Time) const) & Flow::Timestamp::contains)
             .def("contains", (bool(Flow::Timestamp::*)(const Flow::Timestamp&) const) & Flow::Timestamp::contains)
             .def("overlap", &Flow::Timestamp::overlap);
+
+    bindFlowVector<u8>(m, "VectorU8");
+    bindFlowVector<s8>(m, "VectorS8");
+    bindFlowVector<u16>(m, "VectorU16");
+    bindFlowVector<s16>(m, "VectorS16");
+    bindFlowVector<u32>(m, "VectorU32");
+    bindFlowVector<f32>(m, "VectorF32");
+    bindFlowVector<f64>(m, "VectorF64");
+    bindFlowVector<std::complex<f32>>(m, "VectorComplexF32");
+    bindFlowVector<std::complex<f64>>(m, "VectorComplexF64");
 
     py::class_<Mm::Feature::Vector, Core::TsRef<Mm::Feature::Vector>>(m, "FeatureVector")
             .def(py::init<size_t>())

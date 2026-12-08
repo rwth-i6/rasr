@@ -6,13 +6,17 @@ Run with: python3 src/Test/LibRASR_Flow.py
 
 import unittest
 import wave
+from array import array
 from pathlib import Path
+
+import numpy as np
 
 import librasr
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "librispeech_single_segment"
 FLOW_FILE = DATA_DIR / "feature.flow"
 AUDIO_FILE = DATA_DIR / "8288-274162-0066.wav"
+SAMPLE_SCALE = 3.0517578125e-05  # "scale" node in feature.flow, 1 / 2**15
 
 
 def make_data_source(end_time: str) -> librasr.FlowDataSource:
@@ -140,6 +144,71 @@ class FlowTest(unittest.TestCase):
         # reference_internal keeps the network alive while the node is referenced
         self.assertEqual(node.get_eos(), node.get_eos())
 
+
+    def test_flow_vector_types(self):
+        for name, dtype in (
+            ("VectorU8", np.uint8),
+            ("VectorS8", np.int8),
+            ("VectorU16", np.uint16),
+            ("VectorS16", np.int16),
+            ("VectorU32", np.uint32),
+            ("VectorF32", np.float32),
+            ("VectorF64", np.float64),
+            ("VectorComplexF32", np.complex64),
+            ("VectorComplexF64", np.complex128),
+        ):
+            with self.subTest(name=name):
+                vector = getattr(librasr, name)([1, 2, 3])
+                self.assertIsInstance(vector, librasr.Timestamp)
+                self.assertEqual(len(vector), 3)
+                self.assertEqual(vector.to_list(), [1, 2, 3])
+                self.assertEqual(np.asarray(vector).dtype, dtype)
+
+    def test_flow_vector_is_read_only(self):
+        vector = librasr.VectorF32([1.0, 2.0], 0.5, 1.5)
+        self.assertEqual((vector.start_time(), vector.end_time()), (0.5, 1.5))
+        self.assertEqual(list(vector), [1.0, 2.0])
+        with self.assertRaises(IndexError):
+            vector[2]
+        with self.assertRaises(TypeError):
+            vector[0] = 5.0
+        view = np.asarray(vector)
+        self.assertFalse(view.flags.writeable)
+        with self.assertRaises(ValueError):
+            view[0] = 5.0
+
+    def test_numpy_view_shares_memory_and_keeps_the_vector_alive(self):
+        vector = librasr.VectorF32([1.0, 2.0, 3.0])
+        first, second = np.asarray(vector), np.asarray(vector)
+        self.assertTrue(np.shares_memory(first, second))
+        del vector
+        self.assertEqual(first.tolist(), [1.0, 2.0, 3.0])
+
+    def test_flow_data_source_yields_scaled_samples(self):
+        with wave.open(str(AUDIO_FILE)) as audio:
+            rate = audio.getframerate()
+            samples = array("h")
+            samples.frombytes(audio.readframes(160))
+        source = make_data_source("0.01")
+        source.configure_all()
+        values, starts = [], []
+        while (data := source.get_data(0)) is not None:
+            self.assertIsInstance(data, librasr.VectorF32)
+            values.extend(np.asarray(data).tolist())
+            starts.append(data.start_time())
+        self.assertEqual(len(values), 160)
+        np.testing.assert_allclose(values, np.array(samples, dtype=np.float64) * SAMPLE_SCALE, rtol=1e-6)
+        np.testing.assert_allclose(starts, np.arange(160) / rate, atol=1e-9)
+
+    def test_feature_from_flow_vector(self):
+        feature = librasr.Feature(librasr.VectorF32([1.0, 2.0], 0.0, 0.1))
+        self.assertEqual(list(feature.main_stream()), [1.0, 2.0])
+        self.assertEqual((feature.timestamp().start_time(), feature.timestamp().end_time()), (0.0, 0.1))
+
+        feature = librasr.Feature()
+        feature.take(librasr.VectorF32([3.0], 0.2, 0.3))
+        self.assertEqual(list(feature.main_stream()), [3.0])
+        self.assertEqual(feature.timestamp().start_time(), 0.2)
 
 if __name__ == "__main__":
     unittest.main()

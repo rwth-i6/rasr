@@ -523,8 +523,8 @@ void VocabTextLexiconParser::createLemmata() {
         }
         lexicon_->addPronunciation(newLemma_, *pron);
         lexicon_->setDefaultLemmaName(newLemma_);
-        // Like a lemma in an XML lexicon without explicit evaluation tokens. Otherwise every label would be a
-        // non-word, e.g. for the duplicate removal of n-best lists, which would then collapse all paths into one.
+        // Default eval and synt like a lemma in an XML lexicon without explicit tokens, unless configured as empty.
+        // Without eval, every label would be a non-word, e.g. n-best duplicate removal would collapse all paths into one.
         if (emptyEval_.count(symbol)) {
             lexicon_->addEvaluationTokenSequence(newLemma_, std::vector<std::string>());
         }

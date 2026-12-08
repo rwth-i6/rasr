@@ -103,6 +103,10 @@ T takeValue(Expected<T>&& expected) {
  *
  * Uses a GCC/Clang statement expression, so it can only appear inside a
  * function body (not in a member initializer list or default argument).
+ *
+ * In a lambda, declare the return type (-> Core::Status or
+ * -> Core::Expected<T>): otherwise it is deduced as the internal error type
+ * and the success path falls off the end.
  */
 #define TRY(expr)                                                                                         \
     ({                                                                                                    \

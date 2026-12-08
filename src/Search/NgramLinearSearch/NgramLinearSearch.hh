@@ -65,6 +65,19 @@ namespace Search {
  * (`tie-hmm-states = false`), state j of label a reads column a * S + j. Silence
  * (the blank label) has `num-silence-hmm-states` states and a block of that many
  * columns. The HMM state is part of the hypothesis and of the recombination key.
+ *
+ * General left-to-right topologies: the sub-configurations `phoneme-topology` (all
+ * phonemes) and `silence-topology` (the blank label) each take three cost lists
+ * (negative log weights, `inf` = arc absent):
+ *   entry-scores       S values: entering the label in state j
+ *   exit-scores        S values: leaving the label from state j
+ *   transition-scores  S * S values, row-major: state j -> state j' of the same label,
+ *                      only j' >= j (loops on the diagonal, skips above it)
+ * S is the length of entry-scores. Leaving a label and entering the next one is one
+ * transition with exit + LM + entry cost. The costs are added on top of the label
+ * scorer's scores, so a transition scorer should not score the same arcs again.
+ * Without these lists a label gets the linear chain of num-hmm-states /
+ * num-silence-hmm-states with zero costs, i.e. exactly the behaviour from before.
  */
 class NgramLinearSearch : public SearchAlgorithmV2 {
 public:
@@ -75,6 +88,9 @@ public:
     static const Core::ParameterInt         paramNumHmmStates;
     static const Core::ParameterInt         paramNumSilenceHmmStates;
     static const Core::ParameterBool        paramTieHmmStates;
+    static const Core::ParameterString      paramEntryScores;
+    static const Core::ParameterString      paramExitScores;
+    static const Core::ParameterString      paramTransitionScores;
     static const Core::ParameterBool        paramLogStatistics;
     static const Core::ParameterBool        paramLogStepwiseStatistics;
 
@@ -116,6 +132,26 @@ protected:
         }
     };
 
+    /*
+     * Left-to-right HMM of one label: costs of entering each state, of leaving the label from
+     * each state and of moving from state j to state j' >= j. +inf marks an absent arc.
+     */
+    struct HmmTopology {
+        u32                numStates;
+        std::vector<Score> entry;
+        std::vector<Score> exit;
+        std::vector<Score> transitions;  // numStates x numStates, row-major
+
+        Score transition(u32 from, u32 to) const {
+            return transitions[from * numStates + to];
+        }
+
+        // Chain of `numStates` states with zero costs: enter the first, loop or move on, leave the last
+        static HmmTopology linear(u32 numStates);
+
+        std::string toString() const;
+    };
+
     struct LabelHypothesis {
         Nn::ScoringContextRef scoringContext;
         Nn::LabelIndex                     currentToken;
@@ -142,8 +178,10 @@ private:
     Histogram           scoreHistogram_;
 
     Nn::LabelIndex      blankLabelIndex_;
-    u32                 numHmmStates_;
-    u32                 numSilenceHmmStates_;
+    HmmTopology         phonemeTopology_;
+    HmmTopology         silenceTopology_;
+    u32                 numHmmStates_;         // = phonemeTopology_.numStates
+    u32                 numSilenceHmmStates_;  // = silenceTopology_.numStates
     bool                tieHmmStates_;
     size_t              expectedScoreDimension_;  // score columns the HMM layout needs; 0 = not checked
 
@@ -188,6 +226,8 @@ private:
 
     template<class Element>
     void scorePruning(std::vector<Element>& hypotheses, Score relativeThreshold, size_t maxBeamSize);
+
+    HmmTopology readTopology(Core::Configuration const& config, u32 numLinearStates) const;
 
     void          initializePronunciations();
     Pronunciation createPronunciation(Bliss::LemmaPronunciation const* lemmaPronunciation) const;

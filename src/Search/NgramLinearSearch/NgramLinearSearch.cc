@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -17,6 +18,65 @@
 #include <Search/TracebackHelper.hh>
 
 namespace Search {
+
+namespace {
+
+constexpr Score absentArc = std::numeric_limits<Score>::infinity();
+
+// Whitespace-separated costs; "inf" marks an absent arc. NaN and -inf are rejected.
+bool parseCosts(std::string const& text, std::vector<Score>& out) {
+    out.clear();
+    std::istringstream in(text);
+    std::string        token;
+    while (in >> token) {
+        char*  end   = nullptr;
+        double value = std::strtod(token.c_str(), &end);
+        if (end == token.c_str() or *end != '\0' or std::isnan(value) or value == -std::numeric_limits<double>::infinity()) {
+            return false;
+        }
+        out.push_back(static_cast<Score>(value));
+    }
+    return true;
+}
+
+}  // namespace
+
+/*
+ * ===================
+ * === HmmTopology ===
+ * ===================
+ */
+
+NgramLinearSearch::HmmTopology NgramLinearSearch::HmmTopology::linear(u32 numStates) {
+    HmmTopology topology;
+    topology.numStates = numStates;
+    topology.entry.assign(numStates, absentArc);
+    topology.exit.assign(numStates, absentArc);
+    topology.transitions.assign(numStates * numStates, absentArc);
+    topology.entry.front() = 0.0;
+    topology.exit.back()   = 0.0;
+    for (u32 j = 0u; j < numStates; ++j) {
+        topology.transitions[j * numStates + j] = 0.0;
+        if (j + 1u < numStates) {
+            topology.transitions[j * numStates + j + 1u] = 0.0;
+        }
+    }
+    return topology;
+}
+
+std::string NgramLinearSearch::HmmTopology::toString() const {
+    std::stringstream ss;
+    ss << numStates << " state(s)";
+    for (u32 j = 0u; j < numStates; ++j) {
+        ss << "; state " << j << ": entry " << entry[j] << ", exit " << exit[j];
+        for (u32 next = j; next < numStates; ++next) {
+            if (transition(j, next) != absentArc) {
+                ss << ", -> " << next << " " << transition(j, next);
+            }
+        }
+    }
+    return ss.str();
+}
 
 /*
  * =======================
@@ -111,6 +171,24 @@ const Core::ParameterBool NgramLinearSearch::paramTieHmmStates(
         "shifting the columns of all later labels accordingly.",
         true);
 
+const Core::ParameterString NgramLinearSearch::paramEntryScores(
+        "entry-scores",
+        "Topology (in the sub-configurations phoneme-topology and silence-topology): costs (negative log weights, inf = absent) of "
+        "entering the label in each of its states; the number of values is the number of states. Empty: linear chain of "
+        "num-hmm-states / num-silence-hmm-states states.",
+        "");
+
+const Core::ParameterString NgramLinearSearch::paramExitScores(
+        "exit-scores",
+        "Topology: costs of leaving the label from each of its states (inf = absent).",
+        "");
+
+const Core::ParameterString NgramLinearSearch::paramTransitionScores(
+        "transition-scores",
+        "Topology: costs of moving from state j to state j' of the same label, num-states x num-states values in row-major order "
+        "(j' >= j only; the diagonal holds the loops, values above it the forward and skip arcs, inf = absent).",
+        "");
+
 const Core::ParameterBool NgramLinearSearch::paramLogStatistics(
         "log-statistics",
         "Log statistics about the beam and the timing at the end of every search step.",
@@ -128,8 +206,10 @@ NgramLinearSearch::NgramLinearSearch(Core::Configuration const& config)
           scoreThreshold_(paramScoreThreshold(config)),
           scoreHistogram_(paramNumHistogramBins(config)),
           blankLabelIndex_(paramBlankLabelIndex(config)),
-          numHmmStates_(paramNumHmmStates(config)),
-          numSilenceHmmStates_(paramNumSilenceHmmStates(config)),
+          phonemeTopology_(readTopology(select("phoneme-topology"), paramNumHmmStates(config))),
+          silenceTopology_(readTopology(select("silence-topology"), paramNumSilenceHmmStates(config))),
+          numHmmStates_(phonemeTopology_.numStates),
+          numSilenceHmmStates_(silenceTopology_.numStates),
           tieHmmStates_(paramTieHmmStates(config)),
           expectedScoreDimension_(0ul),
           logStatistics_(paramLogStatistics(config)),
@@ -182,6 +262,8 @@ bool NgramLinearSearch::setModelCombination(Speech::ModelCombination const& mode
 
     log() << "Use " << numHmmStates_ << " HMM state(s) per phoneme and " << numSilenceHmmStates_ << " for silence"
           << (tieHmmStates_ ? "" : " with untied emissions");
+    log() << "Phoneme topology: " << phonemeTopology_.toString();
+    log() << "Silence topology: " << silenceTopology_.toString();
 
     // The layout fixes the number of score columns once there is more than one state
     if (numHmmStates_ > 1 or numSilenceHmmStates_ > 1 or not tieHmmStates_) {
@@ -237,16 +319,28 @@ void NgramLinearSearch::finishSegment() {
     featureProcessingTime_.stop();
     decodeManySteps();
 
-    // Only a hypothesis that has reached the last state of its label can end the segment
-    if (numHmmStates_ > 1 or numSilenceHmmStates_ > 1) {
-        auto unfinished = [this](LabelHypothesis const& hyp) {
-            return hyp.hmmState + 1 < (hyp.currentToken == blankLabelIndex_ ? numSilenceHmmStates_ : numHmmStates_);
-        };
-        if (std::all_of(beam_.begin(), beam_.end(), unfinished)) {
-            warning() << "No hypothesis ends in the last HMM state; keeping all " << beam_.size() << " hypotheses";
+    // Only a hypothesis in a state its label can be left from can end the segment, and it pays that exit
+    auto exitScore = [this](LabelHypothesis const& hyp) -> Score {
+        if (hyp.currentToken == Nn::invalidLabelIndex) {
+            return 0.0;
         }
-        else {
-            beam_.erase(std::remove_if(beam_.begin(), beam_.end(), unfinished), beam_.end());
+        return (hyp.currentToken == blankLabelIndex_ ? silenceTopology_ : phonemeTopology_).exit[hyp.hmmState];
+    };
+    auto unfinished = [&](LabelHypothesis const& hyp) {
+        return exitScore(hyp) == absentArc;
+    };
+    if (std::all_of(beam_.begin(), beam_.end(), unfinished)) {
+        warning() << "No hypothesis ends in a state its label can be left from; keeping all " << beam_.size() << " hypotheses";
+    }
+    else {
+        beam_.erase(std::remove_if(beam_.begin(), beam_.end(), unfinished), beam_.end());
+        for (auto& hyp : beam_) {
+            Score const cost = exitScore(hyp);
+            if (cost != 0.0) {  // zero for the linear chains, which then stay bitwise unchanged
+                hyp.score += cost;
+                hyp.acousticScore += cost;
+                hyp.trace->score.acoustic += cost;
+            }
         }
     }
 
@@ -344,16 +438,18 @@ bool NgramLinearSearch::decodeStep() {
             continue;
         }
 
-        bool const started      = hyp.currentToken != Nn::invalidLabelIndex;
-        bool const inSilence    = started and hyp.currentToken == blankLabelIndex_;
-        u32 const  lastHmmState = (inSilence ? numSilenceHmmStates_ : numHmmStates_) - 1u;
+        bool const         started   = hyp.currentToken != Nn::invalidLabelIndex;
+        bool const         inSilence = started and hyp.currentToken == blankLabelIndex_;
+        HmmTopology const& topology  = inSilence ? silenceTopology_ : phonemeTopology_;
+        // Cost of leaving the current label from the current state (nothing to leave before the first label)
+        Score const exitScore = started ? topology.exit[hyp.hmmState] : Score(0.0);
 
         /*
-         * Extend `hyp` by `pron` via `transitionType` into HMM state `nextState`. `entersLemma` is false for a loop
-         * and for a step to the next state of the same phoneme, neither starts a new lemma, so neither is scored by
-         * the LM nor opens a new traceback item.
+         * Extend `hyp` by `pron` via `transitionType` into HMM state `nextState` at topology cost `topologyScore`.
+         * `entersLemma` is false for the arcs inside the current label (loops, forward and skip arcs), which
+         * start no new lemma, so they are neither scored by the LM nor open a new traceback item.
          */
-        auto expand = [&](Pronunciation const& pron, Nn::TransitionType transitionType, u32 nextState, bool entersLemma) {
+        auto expand = [&](Pronunciation const& pron, Nn::TransitionType transitionType, u32 nextState, bool entersLemma, Score topologyScore) {
             Nn::LabelIndex nextToken = pron.label;
 
             Lm::History newLmHistory = hyp.lmHistory;
@@ -378,6 +474,9 @@ bool NgramLinearSearch::decodeStep() {
                 timeframe = std::max(timeframe, (*scoreAccessor)->getTime());
                 amSubScores = (*scoreAccessor)->getSubScores(transitionType, column);
             }
+
+            // The topology replaces the transition scorer, so its costs count as acoustic like those did
+            amScore += topologyScore;
 
             Score newScore = hyp.score + amScore + lmScore;
 
@@ -460,26 +559,40 @@ bool NgramLinearSearch::decodeStep() {
             Nn::LabelIndex nextToken = pron.label;
 
             if (started and nextToken == hyp.currentToken) {
-                // Looping in the current state
-                expand(pron, inSilence ? Nn::TransitionType::BLANK_LOOP : Nn::TransitionType::LABEL_LOOP, hyp.hmmState, false);
-                if (hyp.hmmState < lastHmmState) {
-                    // Continue to the next state of the same label
-                    expand(pron, inSilence ? Nn::TransitionType::BLANK_TO_BLANK : Nn::TransitionType::LABEL_TO_LABEL, hyp.hmmState + 1, false);
+                // Arcs inside the current label: the loop first, then forward and skip arcs
+                for (u32 nextState = hyp.hmmState; nextState < topology.numStates; ++nextState) {
+                    Score const cost = topology.transition(hyp.hmmState, nextState);
+                    if (cost == absentArc) {
+                        continue;
+                    }
+                    Nn::TransitionType type = nextState == hyp.hmmState
+                                                      ? (inSilence ? Nn::TransitionType::BLANK_LOOP : Nn::TransitionType::LABEL_LOOP)
+                                                      : (inSilence ? Nn::TransitionType::BLANK_TO_BLANK : Nn::TransitionType::LABEL_TO_LABEL);
+                    expand(pron, type, nextState, false, cost);
                 }
-                else if (not inSilence and numHmmStates_ > 1) {
-                    // Out of the last state into the first one of the same phoneme again. With one state this is
-                    // indistinguishable from a loop, so a repeated phoneme only exists for more than one state.
-                    expand(pron, Nn::TransitionType::LABEL_TO_LABEL, 0u, true);
+                // Leaving the phoneme into the same phoneme again. With one state this is indistinguishable from a
+                // loop, so a repeated phoneme only exists for more than one state; silence never repeats.
+                if (not inSilence and numHmmStates_ > 1 and exitScore != absentArc) {
+                    for (u32 nextState = 0u; nextState < numHmmStates_; ++nextState) {
+                        if (phonemeTopology_.entry[nextState] != absentArc) {
+                            expand(pron, Nn::TransitionType::LABEL_TO_LABEL, nextState, true, exitScore + phonemeTopology_.entry[nextState]);
+                        }
+                    }
                 }
                 continue;
             }
 
-            // A label can only be left from its last state
-            if (started and hyp.hmmState < lastHmmState) {
+            // A label can only be left from a state with an exit
+            if (exitScore == absentArc) {
                 continue;
             }
 
-            expand(pron, inferTransitionType(hyp.currentToken, nextToken), 0u, true);
+            HmmTopology const& nextTopology = nextToken == blankLabelIndex_ ? silenceTopology_ : phonemeTopology_;
+            for (u32 nextState = 0u; nextState < nextTopology.numStates; ++nextState) {
+                if (nextTopology.entry[nextState] != absentArc) {
+                    expand(pron, inferTransitionType(hyp.currentToken, nextToken), nextState, true, exitScore + nextTopology.entry[nextState]);
+                }
+            }
         }
     }
 
@@ -549,6 +662,54 @@ bool NgramLinearSearch::decodeStep() {
  * Pronunciation initialization
  * ============================================================================
  */
+
+NgramLinearSearch::HmmTopology NgramLinearSearch::readTopology(Core::Configuration const& config, u32 numLinearStates) const {
+    std::string const name = config.getSelection();
+    std::vector<Score> entry, exit, transitions;
+    if (not parseCosts(paramEntryScores(config), entry) or not parseCosts(paramExitScores(config), exit) or
+        not parseCosts(paramTransitionScores(config), transitions)) {
+        criticalError() << name << ": costs must be numbers or inf (no nan, no -inf)";
+    }
+    if (entry.empty()) {
+        if (not exit.empty() or not transitions.empty()) {
+            criticalError() << name << ": exit-scores and transition-scores need entry-scores";
+        }
+        return HmmTopology::linear(numLinearStates);
+    }
+
+    u32 const numStates = entry.size();
+    if (numLinearStates != 1u and numLinearStates != numStates) {
+        criticalError() << name << " has " << numStates << " states, but the number of HMM states is set to " << numLinearStates;
+    }
+    if (exit.size() != numStates or transitions.size() != numStates * numStates) {
+        criticalError() << name << ": " << numStates << " entry costs need " << numStates << " exit costs and " << numStates * numStates
+                        << " transition costs, got " << exit.size() << " and " << transitions.size();
+    }
+
+    HmmTopology topology;
+    topology.numStates   = numStates;
+    topology.entry       = std::move(entry);
+    topology.exit        = std::move(exit);
+    topology.transitions = std::move(transitions);
+
+    // Left to right: no arc back to an earlier state. And some exit must be reachable from some entry.
+    std::vector<bool> reachable(numStates);
+    bool              canFinish = false;
+    for (u32 j = 0u; j < numStates; ++j) {
+        for (u32 previous = 0u; previous < j; ++previous) {
+            if (topology.transition(j, previous) != absentArc) {
+                criticalError() << name << ": arc from state " << j << " back to state " << previous << " (only left-to-right arcs)";
+            }
+            reachable[j] = reachable[j] or (reachable[previous] and topology.transition(previous, j) != absentArc);
+        }
+        reachable[j] = reachable[j] or topology.entry[j] != absentArc;
+        canFinish    = canFinish or (reachable[j] and topology.exit[j] != absentArc);
+    }
+    if (not canFinish) {
+        criticalError() << name << ": no exit is reachable from an entry";
+    }
+    return topology;
+}
 
 void NgramLinearSearch::initializePronunciations() {
     pronunciations_.clear();

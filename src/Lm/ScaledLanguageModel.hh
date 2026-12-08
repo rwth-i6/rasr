@@ -186,11 +186,14 @@ inline void addLemmaScore(
         Score                          syntaxEmissionScale,
         History& history, Score& score) {
     require(lemma);
-    const Bliss::SyntacticTokenSequence tokenSequence(lemma->syntacticTokenSequence());
-    for (u32 ti = 0; ti < tokenSequence.length(); ++ti) {
-        const Bliss::SyntacticToken* st = tokenSequence[ti];
-        addSyntacticTokenScore(lm, lmScale, st, syntaxEmissionScale, history, score);
-        history = lm->extendedHistory(history, st);
+    const Bliss::SyntacticTokenSequence tokens(lemma->syntacticTokenSequence());
+    History                             prefix;
+    score += lmScale * lm->scoreTokenSequence(history, tokens, prefix);
+    for (u32 ti = 0; ti < tokens.length(); ++ti) {
+        score += syntaxEmissionScale * tokens[ti]->classEmissionScore();
+    }
+    if (tokens.length() != 0) {
+        history = lm->extendedHistory(prefix, tokens[tokens.length() - 1]);
     }
 }
 
@@ -202,22 +205,11 @@ inline void addLemmaScoreOmitExtension(
         Score                          syntaxEmissionScale,
         const History& history, Score& score) {
     require(lemma);
-    const Bliss::SyntacticTokenSequence tokenSequence(lemma->syntacticTokenSequence());
-    if (tokenSequence.length() == 0) {
-        return;
-    }
-    else if (tokenSequence.length() == 1) {
-        addSyntacticTokenScore(lm, lmScale, tokenSequence[0], syntaxEmissionScale, history, score);
-    }
-    else {
-        Lm::History h    = history;
-        u32         last = tokenSequence.length() - 1;
-        for (u32 ti = 0; ti < tokenSequence.length(); ++ti) {
-            const Bliss::SyntacticToken* st = tokenSequence[ti];
-            addSyntacticTokenScore(lm, lmScale, st, syntaxEmissionScale, h, score);
-            if (ti != last)
-                h = lm->extendedHistory(h, st);
-        }
+    const Bliss::SyntacticTokenSequence tokens(lemma->syntacticTokenSequence());
+    History                             prefix;
+    score += lmScale * lm->scoreTokenSequence(history, tokens, prefix);
+    for (u32 ti = 0; ti < tokens.length(); ++ti) {
+        score += syntaxEmissionScale * tokens[ti]->classEmissionScore();
     }
 }
 

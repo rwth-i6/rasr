@@ -1072,19 +1072,19 @@ Core::Expected<bool> TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
         // view into memory owned by `scoreAccessors`, so they share its scope.
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans;
-        std::vector<Nn::TimeframeIndex>                scoreTimes;
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans;
+        std::vector<Nn::TimeframeIndex>           scoreTimes;
 
         // Read the scores out of the accessors and apply them to the extension candidates; for
         // the first scorer this also creates them. Lazily computing scorers do their work here.
         {
             Core::StopWatch::Scope readoutTimer(scoreReadoutTimes_[scorerIdx]);
-            readOutScoreAccessors(scoreAccessors, denseScoreSpans, scoreTimes);
+            readOutScoreAccessors(scoreAccessors, scoreSpans, scoreTimes);
             if (scorerIdx == 0ul) {
-                createWithinWordExtensions(scoreAccessors, denseScoreSpans, scoreTimes);
+                createWithinWordExtensions(scoreAccessors, scoreSpans, scoreTimes);
             }
             else {
-                updateWithinWordExtensionScores(scorerIdx, scoreAccessors, denseScoreSpans, scoreTimes);
+                updateWithinWordExtensionScores(scorerIdx, scoreAccessors, scoreSpans, scoreTimes);
             }
         }
 
@@ -1126,19 +1126,19 @@ Core::Expected<bool> TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
     return not withinWordExtensions_.empty();
 }
 
-void TreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
-    denseScoreSpans.assign(scoreAccessors.size(), std::nullopt);
+void TreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>>& scoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
+    scoreSpans.assign(scoreAccessors.size(), std::nullopt);
     scoreTimes.assign(scoreAccessors.size(), 0);
 
     for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
         if (scoreAccessors[accessorIdx]) {
-            denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-            scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+            scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+            scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
         }
     }
 }
 
-void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
+void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     auto const& labelScorer      = labelScorers_.front();
     Score       currentBestScore = Core::Type<Score>::max;
 
@@ -1150,8 +1150,8 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
             // No extensions for hyps that couldn't be scored
             continue;
         }
-        auto const& denseScores = denseScoreSpans[contextIndex];
-        auto        scoreTime   = scoreTimes[contextIndex];
+        auto const& scoreSpan = scoreSpans[contextIndex];
+        auto        scoreTime = scoreTimes[contextIndex];
 
         // Iterate over the successors of this hypothesis' current state in the tree
         for (size_t i = stateSuccessorsOffset_[hyp.currentState]; i < stateSuccessorsOffset_[hyp.currentState + 1]; ++i) {
@@ -1178,9 +1178,7 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
             auto extScore       = hyp.score;
             auto extTime        = hyp.timeframe;
             if (labelScorer->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
                 extTime = std::max(extTime, scoreTime);
             }
 
@@ -1212,7 +1210,7 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
     }
 }
 
-void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
+void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     auto const& labelScorer = labelScorers_[scorerIdx];
 
     for (auto& ext : withinWordExtensions_) {
@@ -1227,10 +1225,8 @@ void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, s
             continue;
         }
 
-        auto const& denseScores = denseScoreSpans[contextIndex];
-        ext.score += (denseScores and ext.nextToken < denseScores->size())
-                             ? (*denseScores)[ext.nextToken]
-                             : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+        auto const& scoreSpan = scoreSpans[contextIndex];
+        ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
         ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIndex]);
     }
 }
@@ -1619,12 +1615,12 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
                 Core::StopWatch::Scope scoringTimer(finalizeScoringTime_);
                 scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
             }
-            std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-            std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+            std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+            std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
                 if (scoreAccessors[accessorIdx]) {
-                    denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                    scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                    scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                    scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
                 }
             }
 
@@ -1633,8 +1629,8 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
                     continue;
                 }
                 auto& ext = withinWordExtensions_[extensionIdx];
-                if (denseScoreSpans[extensionIdx] and sentenceEndLabelIndex_ < denseScoreSpans[extensionIdx]->size()) {
-                    ext.score += (*denseScoreSpans[extensionIdx])[sentenceEndLabelIndex_];
+                if (scoreSpans[extensionIdx] and sentenceEndLabelIndex_ < scoreSpans[extensionIdx]->size()) {
+                    ext.score += (*scoreSpans[extensionIdx])[sentenceEndLabelIndex_];
                 }
                 else {
                     ext.score += (*scoreAccessors[extensionIdx])->getScore(ext.transitionType, sentenceEndLabelIndex_);

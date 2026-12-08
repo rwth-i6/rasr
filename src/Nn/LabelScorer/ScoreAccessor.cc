@@ -29,11 +29,7 @@ Score ScoreAccessor::getScore(TransitionType transitionType, LabelIndex labelInd
     return 0.0;
 }
 
-std::optional<DenseScoreSpan> ScoreAccessor::getDenseScores() const {
-    return std::nullopt;
-}
-
-std::optional<SparseScoreSpan> ScoreAccessor::getSparseScores() const {
+std::optional<ScoreSpan> ScoreAccessor::getScores() const {
     return std::nullopt;
 }
 
@@ -55,8 +51,8 @@ Score VectorScoreAccessor::getScore(TransitionType transitionType, LabelIndex la
     return scores_->at(labelIndex);
 }
 
-std::optional<DenseScoreSpan> VectorScoreAccessor::getDenseScores() const {
-    return DenseScoreSpan(DenseScoreTerm{.scores = std::span<Score const>(*scores_)});
+std::optional<ScoreSpan> VectorScoreAccessor::getScores() const {
+    return ScoreSpan(ScoreTerm{.scores = std::span<Score const>(*scores_)});
 }
 
 TimeframeIndex VectorScoreAccessor::getTime() const {
@@ -77,8 +73,8 @@ Score DataViewScoreAccessor::getScore(TransitionType transitionType, LabelIndex 
     return dataView_[labelIndex];
 }
 
-std::optional<DenseScoreSpan> DataViewScoreAccessor::getDenseScores() const {
-    return DenseScoreSpan(DenseScoreTerm{.scores = std::span<Score const>(dataView_.data(), dataView_.size())});
+std::optional<ScoreSpan> DataViewScoreAccessor::getScores() const {
+    return ScoreSpan(ScoreTerm{.scores = std::span<Score const>(dataView_.data(), dataView_.size())});
 }
 
 TimeframeIndex DataViewScoreAccessor::getTime() const {

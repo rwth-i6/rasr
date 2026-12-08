@@ -243,28 +243,33 @@ private:
     Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
-     * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
+     * Read the scores and timeframes of the current label scorer into `scoreSpans` and
      * `scoreTimes`. Lazily computing scorers do their work here.
      */
-    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
+    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>>& scoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
 
     /*
      * Create the extension candidates in `extensions_` from the scores of the first label scorer,
      * pre-pruning by score while they are created.
      */
-    void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
      * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
      * plus the tokens that can't be ranked by it (no dense score or transition not scored, sentence-end with separate pruning).
      * If the tokens can't or need not be limited, all tokens are returned. The result is valid until the next call.
      */
-    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken);
+    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken);
+
+    /*
+     * `selectTokens` for a sparse view: the listed labels (limited as in the dense case) plus the sentence end.
+     */
+    std::span<Nn::LabelIndex const> selectSparseTokens(Nn::ScoreSpan const& scoreSpan, Nn::LabelIndex currentToken);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing extension candidates.
      */
-    void updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
      * Prune `extensions_` according to the configured pruning strategy.

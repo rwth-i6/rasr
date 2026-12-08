@@ -1,5 +1,8 @@
 #include "PriorLabelScorer.hh"
 
+#include <mutex>
+#include <vector>
+
 #include "ScoreAccessor.hh"
 #include "ScoringContext.hh"
 #include "TransitionTypes.hh"
@@ -26,25 +29,38 @@ public:
         return score;
     }
 
-    std::optional<Nn::DenseScoreSpan> getDenseScores() const override {
-        auto denseScores = scoreAccessor_->getDenseScores();
-        if (not denseScores) {
+    std::optional<Nn::ScoreSpan> getScores() const override {
+        auto scoreSpan = scoreAccessor_->getScores();
+        if (not scoreSpan) {
             return std::nullopt;
         }
 
         if (negateInput_) {
-            for (auto& term : denseScores->terms) {
+            for (auto& term : scoreSpan->terms) {
                 term.scale *= -1.0;
             }
         }
 
         if (prior_->scale() != 0.0) {
-            require(denseScores->size() == prior_->size());  // Prior size must match base scorer vocab size
-            std::span<Score const> priorScores(&prior_->at(0), prior_->size());
-            denseScores->terms.push_back(Nn::DenseScoreTerm{.scores = priorScores, .scale = prior_->scale()});
+            std::span<Score const> priorScores;
+            if (scoreSpan->isSparse()) {
+                // Prior of the listed labels, gathered once per accessor
+                std::call_once(sparsePriorGathered_, [&]() {
+                    sparsePrior_.reserve(scoreSpan->size());
+                    for (size_t pos = 0ul; pos < scoreSpan->size(); ++pos) {
+                        sparsePrior_.push_back(prior_->at(scoreSpan->label(pos)));
+                    }
+                });
+                priorScores = sparsePrior_;
+            }
+            else {
+                require(scoreSpan->size() == prior_->size());  // Prior size must match base scorer vocab size
+                priorScores = std::span<Score const>(&prior_->at(0), prior_->size());
+            }
+            scoreSpan->terms.push_back(Nn::ScoreTerm{.scores = priorScores, .scale = prior_->scale()});
         }
 
-        return denseScores;
+        return scoreSpan;
     }
 
     virtual Nn::TimeframeIndex getTime() const override {
@@ -55,6 +71,9 @@ private:
     Core::Ref<ScoreAccessor>          scoreAccessor_;
     const bool                        negateInput_;
     std::shared_ptr<Nn::Prior<Score>> prior_;
+
+    mutable std::once_flag     sparsePriorGathered_;
+    mutable std::vector<Score> sparsePrior_;
 };
 
 using PriorScoreAccessorRef = Core::Ref<PriorScoreAccessor>;

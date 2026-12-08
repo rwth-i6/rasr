@@ -43,6 +43,7 @@ if(${MODULE_NN})
                 Nn_NeuralNetworkLayer.cc
                 Nn_NeuralNetworkTrainer.cc
                 Nn_PreprocessingLayer.cc
+                Nn_ScoreAccessor.cc
                 Nn_Statistics.cc
     )
 endif()

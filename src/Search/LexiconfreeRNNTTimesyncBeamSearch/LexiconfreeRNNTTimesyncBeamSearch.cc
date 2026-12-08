@@ -861,8 +861,8 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
             continue;
         }
 
-        auto denseScores = (*scoreAccessor)->getDenseScores();
-        auto scoreTime   = (*scoreAccessor)->getTime();
+        auto scoreSpan = (*scoreAccessor)->getScores();
+        auto scoreTime = (*scoreAccessor)->getTime();
 
         // Iterate over possible successors (all lemmas)
         for (auto lemmaIt = lemmas.first; lemmaIt != lemmas.second; ++lemmaIt) {
@@ -878,9 +878,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
             auto  transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             Score extScore       = hyp.score;
             if (labelScorers_.front()->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
             }
 
             // Pre-prune based on score before creating extension instance and appending to list
@@ -932,12 +930,12 @@ Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemaini
         {
             Core::StopWatch::Scope readoutTimer(scoreReadoutTimes_[scorerIdx]);
 
-            std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-            std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+            std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+            std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
                 if (scoreAccessors[accessorIdx]) {
-                    denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                    scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                    scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                    scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
                 }
             }
 
@@ -954,10 +952,8 @@ Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemaini
                     continue;
                 }
 
-                auto const& denseScores = denseScoreSpans[contextIdx];
-                ext.score += (denseScores and ext.nextToken < denseScores->size())
-                                     ? (*denseScores)[ext.nextToken]
-                                     : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+                auto const& scoreSpan = scoreSpans[contextIdx];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIdx]);
             }
         }

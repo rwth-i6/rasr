@@ -16,7 +16,10 @@
 #ifndef SCORE_ACCESSOR_HH
 #define SCORE_ACCESSOR_HH
 
+#include <algorithm>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include <Core/ReferenceCounting.hh>
 #include "DataView.hh"
@@ -25,70 +28,81 @@
 
 namespace Nn {
 
-struct DenseScoreTerm {
+struct ScoreTerm {
     std::span<Score const> scores;
     Score                  scale = 1.0;
 };
 
 /*
- * Dense score view over one or more contiguous vocabulary score spans.
+ * View of the scores of an accessor, as the weighted sum of one or more score spans of the same length.
+ *
+ * Dense (`labels` not set): position `i` holds the score of label `i`. Labels beyond `size()` are not covered by the
+ * view: they are scored via `ScoreAccessor::getScore` and can still follow.
+ *
+ * Sparse (`labels` set): position `i` holds the score of label `(*labels)[i]`; the labels are sorted ascending. Only
+ * the listed labels can follow via a transition that emits a new label; all other labels are impossible for such
+ * transitions. Like dense scores, the listed scores don't depend on the type of the transition. Transitions without a
+ * new label (blank, silence, label loop) and the sentence end are always candidates if they are not listed, and are
+ * scored via `ScoreAccessor::getScore`, which must return an infinite score for unlisted labels emitted by a
+ * transition.
  */
-struct DenseScoreSpan {
-    std::vector<DenseScoreTerm> terms;
+struct ScoreSpan {
+    std::vector<ScoreTerm>                     terms;
+    std::optional<std::span<LabelIndex const>> labels;
 
-    DenseScoreSpan(std::vector<DenseScoreTerm>&& terms)
-            : terms(std::move(terms)) {
-        if (not terms.empty()) {
+    ScoreSpan(std::vector<ScoreTerm>&& terms, std::optional<std::span<LabelIndex const>> labels = std::nullopt)
+            : terms(std::move(terms)), labels(labels) {
+        if (not this->terms.empty()) {
             // All terms must have score spans of the same length
-            size_t commonSize = terms.front().scores.size();
-            require(std::all_of(terms.begin(), terms.end(), [commonSize](auto const& term) {
+            size_t commonSize = this->terms.front().scores.size();
+            require(std::all_of(this->terms.begin(), this->terms.end(), [commonSize](auto const& term) {
                 return term.scores.size() == commonSize;
             }));
         }
+        require(not this->labels or this->labels->size() == size());
     }
 
-    DenseScoreSpan(DenseScoreTerm&& term)
-            : terms{std::move(term)} {};
+    ScoreSpan(ScoreTerm&& term, std::optional<std::span<LabelIndex const>> labels = std::nullopt)
+            : ScoreSpan(std::vector<ScoreTerm>{std::move(term)}, labels) {}
 
-    // Returns the length of the score spans in the terms.
+    bool isSparse() const {
+        return labels.has_value();
+    }
+
+    // Number of positions, i.e. the length of the score spans in the terms
     size_t size() const {
         return terms.empty() ? 0ul : terms.front().scores.size();
     }
 
-    // Access the score at a given index by computing the weighted sum over all terms
-    Score operator[](size_t idx) const {
+    // Label at a given position
+    LabelIndex label(size_t pos) const {
+        return labels ? (*labels)[pos] : static_cast<LabelIndex>(pos);
+    }
+
+    // Score at a given position, the weighted sum over all terms
+    Score operator[](size_t pos) const {
         // Fast path without loop for common 1-element case
         if (terms.size() == 1ul) {
-            return terms.front().scores[idx] * terms.front().scale;
+            return terms.front().scores[pos] * terms.front().scale;
         }
 
         Score result = 0.0;
         for (auto const& term : terms) {
-            result += term.scores[idx] * term.scale;
+            result += term.scores[pos] * term.scale;
         }
         return result;
     }
-};
 
-/*
- * Sparse score view: only the listed labels can follow via a transition that emits a new label, all other labels are
- * impossible for such transitions (their score is infinite). Like dense scores, sparse scores don't depend on
- * the type of the transition, so they are used for every transition to a listed label except the sentence end.
- * Transitions to an unlisted blank, silence or current label (loop), and to the sentence end (even if listed), are
- * always candidates and are scored via `ScoreAccessor::getScore` as usual.
- */
-struct SparseScoreSpan {
-    std::span<LabelIndex const> labels;
-    std::span<Score const>      scores;
-    Score                       scale = 1.0;
-
-    size_t size() const {
-        return labels.size();
-    }
-
-    // Score of the label at position `idx` of the list
-    Score operator[](size_t idx) const {
-        return scores[idx] * scale;
+    // Position of a label, if the view covers it
+    std::optional<size_t> find(LabelIndex label) const {
+        if (not labels) {
+            return label < size() ? std::optional<size_t>(label) : std::nullopt;
+        }
+        auto it = std::lower_bound(labels->begin(), labels->end(), label);
+        if (it == labels->end() or *it != label) {
+            return std::nullopt;
+        }
+        return static_cast<size_t>(it - labels->begin());
     }
 };
 
@@ -99,13 +113,9 @@ class ScoreAccessor : public Core::ReferenceCounted {
 public:
     virtual Score getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const;
 
-    // Optional contiguous score view over vocabulary for accessors that support it
-    virtual std::optional<DenseScoreSpan> getDenseScores() const;
-
-    // Optional sparse score view for accessors that only allow a few labels, see `SparseScoreSpan`.
-    // The searches that support it only create the extensions with these labels (with these scores) and the
-    // transitions without a new label, instead of iterating over the whole vocabulary, for the first label scorer.
-    virtual std::optional<SparseScoreSpan> getSparseScores() const;
+    // Optional view of the scores, see `ScoreSpan`. A dense view lets the searches read contiguous scores, a sparse view
+    // limits the labels that can follow.
+    virtual std::optional<ScoreSpan> getScores() const;
 
     virtual TimeframeIndex getTime() const;
 
@@ -114,6 +124,16 @@ public:
 
 typedef Core::Ref<ScoreAccessor> ScoreAccessorRef;
 
+// Score of a label from the score view if it covers the label, otherwise via `ScoreAccessor::getScore`
+inline Score lookupScore(std::optional<ScoreSpan> const& scoreSpan, ScoreAccessorRef const& scoreAccessor, TransitionType transitionType, LabelIndex label) {
+    if (scoreSpan) {
+        if (auto pos = scoreSpan->find(label)) {
+            return (*scoreSpan)[*pos];
+        }
+    }
+    return scoreAccessor->getScore(transitionType, label);
+}
+
 /*
  * Score accessor that contains a vector of scores for each label
  */
@@ -121,9 +141,9 @@ class VectorScoreAccessor : public ScoreAccessor {
 public:
     VectorScoreAccessor(std::shared_ptr<std::vector<Score>> scores, TimeframeIndex time);
 
-    Score                         getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
-    std::optional<DenseScoreSpan> getDenseScores() const override;
-    TimeframeIndex                getTime() const override;
+    Score                    getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
+    std::optional<ScoreSpan> getScores() const override;
+    TimeframeIndex           getTime() const override;
 
 private:
     std::shared_ptr<std::vector<Score>> scores_;
@@ -137,9 +157,9 @@ class DataViewScoreAccessor : public ScoreAccessor {
 public:
     DataViewScoreAccessor(DataView const& dataView, TimeframeIndex time);
 
-    Score                         getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
-    std::optional<DenseScoreSpan> getDenseScores() const override;
-    TimeframeIndex                getTime() const override;
+    Score                    getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
+    std::optional<ScoreSpan> getScores() const override;
+    TimeframeIndex           getTime() const override;
 
 private:
     DataView       dataView_;

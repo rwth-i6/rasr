@@ -83,38 +83,34 @@ public:
         });
     }
 
-    std::optional<DenseScoreSpan> getDenseScores() const override {
+    // Dense if all sub-accessors are dense with the same size: the terms of all sub-accessors.
+    // Sparse if at least one sub-accessor is sparse and all others are sparse or dense: the labels that all sparse
+    // sub-accessors list and all dense ones cover, with the summed scores (non-finite sums dropped).
+    std::optional<ScoreSpan> getScores() const override {
         if (subAccessors_.empty()) {
             return std::nullopt;
         }
 
-        std::vector<DenseScoreTerm> denseScoreTerms;
-        size_t                      denseSize = 0ul;
+        std::vector<ScoreTerm> scoreTerms;
+        size_t                 denseSize = 0ul;
         for (auto const& subAccessor : subAccessors_) {
-            auto denseScores = subAccessor->getDenseScores();
-            if (not denseScores) {
+            auto scoreSpan = subAccessor->getScores();
+            if (not scoreSpan) {
                 return std::nullopt;
             }
-            if (denseScoreTerms.empty()) {
-                denseSize = denseScores->size();
+            if (scoreSpan->isSparse()) {
+                return getSparseScores();
             }
-            else if (denseScores->size() != denseSize) {
+            if (scoreTerms.empty()) {
+                denseSize = scoreSpan->size();
+            }
+            else if (scoreSpan->size() != denseSize) {
                 return std::nullopt;
             }
-            denseScoreTerms.insert(denseScoreTerms.end(), denseScores->terms.begin(), denseScores->terms.end());
+            scoreTerms.insert(scoreTerms.end(), scoreSpan->terms.begin(), scoreSpan->terms.end());
         }
 
-        return DenseScoreSpan(std::move(denseScoreTerms));
-    }
-
-    // Sparse if at least one sub-accessor is sparse. The candidates are the labels of the shortest sparse list that
-    // all other sparse sub-accessors also list, with the summed scores of all sub-accessors (non-finite sums dropped).
-    std::optional<SparseScoreSpan> getSparseScores() const override {
-        std::call_once(sparseScoresComputed_, [this]() { computeSparseScores(); });
-        if (not hasSparseScores_) {
-            return std::nullopt;
-        }
-        return SparseScoreSpan{.labels = sparseLabels_, .scores = sparseScoreValues_};
+        return ScoreSpan(std::move(scoreTerms));
     }
 
     // Max of timeframes from sub-scorers
@@ -125,52 +121,50 @@ public:
     }
 
 private:
+    // The sparse combination is computed once per accessor
+    std::optional<ScoreSpan> getSparseScores() const {
+        std::call_once(sparseScoresComputed_, [this]() { computeSparseScores(); });
+        if (not hasSparseScores_) {
+            return std::nullopt;
+        }
+        return ScoreSpan(ScoreTerm{.scores = sparseScoreValues_}, std::span<LabelIndex const>(sparseLabels_));
+    }
+
     void computeSparseScores() const {
-        std::vector<std::optional<SparseScoreSpan>> sparseSpans(subAccessors_.size());
-        std::vector<std::optional<DenseScoreSpan>>  denseSpans(subAccessors_.size());
-        std::optional<size_t>                       shortestIdx;
+        std::vector<ScoreSpan> subSpans;
+        subSpans.reserve(subAccessors_.size());
+        std::optional<size_t> shortestIdx;
         for (size_t i = 0ul; i < subAccessors_.size(); ++i) {
-            sparseSpans[i] = subAccessors_[i]->getSparseScores();
-            if (sparseSpans[i]) {
-                if (not shortestIdx or sparseSpans[i]->size() < sparseSpans[*shortestIdx]->size()) {
-                    shortestIdx = i;
-                }
-                continue;
-            }
-            denseSpans[i] = subAccessors_[i]->getDenseScores();
-            if (not denseSpans[i]) {
+            auto scoreSpan = subAccessors_[i]->getScores();
+            if (not scoreSpan) {
                 return;  // scores of this sub-accessor only via `getScore`
             }
+            if (scoreSpan->isSparse() and (not shortestIdx or scoreSpan->size() < subSpans[*shortestIdx].size())) {
+                shortestIdx = i;
+            }
+            subSpans.push_back(std::move(*scoreSpan));
         }
         if (not shortestIdx) {
             return;
         }
         hasSparseScores_ = true;
 
-        auto const& shortest = *sparseSpans[*shortestIdx];
+        // The labels of the shortest list are sorted, so the combined labels are too
+        auto const& shortest = subSpans[*shortestIdx];
         sparseLabels_.reserve(shortest.size());
         sparseScoreValues_.reserve(shortest.size());
-        for (size_t labelIdx = 0ul; labelIdx < shortest.size(); ++labelIdx) {
-            LabelIndex label  = shortest.labels[labelIdx];
-            Score      score  = shortest[labelIdx];
+        for (size_t pos = 0ul; pos < shortest.size(); ++pos) {
+            LabelIndex label  = shortest.label(pos);
+            Score      score  = shortest[pos];
             bool       listed = true;
-            for (size_t i = 0ul; i < subAccessors_.size() and listed; ++i) {
+            for (size_t i = 0ul; i < subSpans.size() and listed; ++i) {
                 if (i == *shortestIdx) {
                     continue;
                 }
-                if (sparseSpans[i]) {
-                    auto const& labels = sparseSpans[i]->labels;
-                    auto        it     = std::find(labels.begin(), labels.end(), label);
-                    listed             = it != labels.end();
-                    if (listed) {
-                        score += (*sparseSpans[i])[it - labels.begin()];
-                    }
-                }
-                else {
-                    listed = label < denseSpans[i]->size();
-                    if (listed) {
-                        score += (*denseSpans[i])[label];
-                    }
+                auto subPos = subSpans[i].find(label);
+                listed      = subPos.has_value();
+                if (listed) {
+                    score += subSpans[i][*subPos];
                 }
             }
             if (not listed or Math::isinf(score) or score >= Core::Type<Score>::max) {

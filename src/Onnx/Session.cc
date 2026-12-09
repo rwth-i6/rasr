@@ -5,12 +5,14 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <unordered_set>
 
 #ifdef MODULE_CUDA
 #include <cuda_runtime.h>
 #endif
 
+#include "SharedInitializers.hh"
 #include "Util.hh"
 
 // 1.16: UpdateCUDAProviderOptionsWithValue, 1.18: CUDA provider option `use_tf32`
@@ -92,6 +94,7 @@ Session::Session(Core::Configuration const& config)
           cudaStream_(nullptr),
           allocator_(),
           env_(createEnv()),
+          sharedInitializers_(),
           session_(nullptr),
           inputNameMap_(),
           outputNameMap_() {
@@ -151,7 +154,28 @@ Session::Session(Core::Configuration const& config)
             error() << "Execution provider for ONNX session not known.";
     }
 
-    session_ = Ort::Session(env_, file_.c_str(), session_opts);
+    // SharedInitializers reports errors by exceptions, like the ONNX Runtime C++ API it uses
+    try {
+        sharedInitializers_ = SharedInitializers::create(file_, executionProviderType_, cudaDevice_, session_opts);
+    }
+    catch (std::exception const& e) {
+        criticalError() << "Failed to load the external initializers of ONNX model " << file_ << ": " << e.what();
+    }
+    if (sharedInitializers_) {
+        constexpr double gib        = 1024.0 * 1024.0 * 1024.0;
+        auto const&      statistics = sharedInitializers_->statistics();
+        log("ONNX model %s: registered %zu new external initializers (%.3f GiB) and %zu external initializers already loaded by other sessions (%.3f GiB)",
+            file_.c_str(),
+            statistics.newInitializers,
+            statistics.newBytes / gib,
+            statistics.sharedInitializers,
+            statistics.sharedBytes / gib);
+        session_ = Ort::Session(env_, file_.c_str(), session_opts, sharedInitializers_->prepackedWeightsContainer());
+        sharedInitializers_->releaseHostPages();
+    }
+    else {
+        session_ = Ort::Session(env_, file_.c_str(), session_opts);
+    }
 
     size_t num_inputs  = session_.GetInputCount();
     size_t num_outputs = session_.GetOutputCount();

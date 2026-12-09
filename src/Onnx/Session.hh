@@ -16,6 +16,8 @@
 
 namespace Onnx {
 
+class SharedInitializers;
+
 enum ExecutionProviderType {
     cpu,
     cuda
@@ -83,9 +85,10 @@ private:
     int                         cudaDevice_;
     void*                       cudaStream_;  // cudaStream_t, destroyed after `session_`
 
-    Ort::AllocatorWithDefaultOptions allocator_;
-    Ort::Env                         env_;
-    Ort::Session                     session_;
+    Ort::AllocatorWithDefaultOptions    allocator_;
+    Ort::Env                            env_;
+    std::unique_ptr<SharedInitializers> sharedInitializers_;
+    Ort::Session                        session_;
 
     std::unordered_map<std::string, size_t> inputNameMap_;
     std::unordered_map<std::string, size_t> outputNameMap_;

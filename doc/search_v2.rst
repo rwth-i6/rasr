@@ -962,6 +962,33 @@ single-model scorers):
     io-map.input-feature            = source
     io-map.scores                   = log_softmax
 
+.. _Sharing weights between ONNX sessions:
+
+Sharing weights between ONNX sessions
+"""""""""""""""""""""""""""""""""""""
+
+Label scorers wrapping several models, e.g. separate exports of the same network for state initialization and for
+the per-step update, would normally hold one copy of the weights per session. To keep them on disk and in memory only
+once, export the graphs so that they refer to a common external data file: ONNX stores each such weight tensor as a
+location (relative to the ``.onnx`` file), offset and length. Sessions whose tensors refer to the same file region,
+with the same data type and shape, then share these tensors automatically. Their names may differ between the graphs,
+and the file may be reached by different paths. Tensors stored inside the ``.onnx`` file itself are not shared.
+
+.. code-block:: ini
+
+    [*.search-algorithm.label-scorer]
+    state-initializer-model.session.file = /path/to/model/state_init.onnx
+    state-updater-model.session.file     = /path/to/model/state_update.onnx
+    # both graphs refer to /path/to/model/weights.data
+
+The shared tensors reside on the device of the execution provider. On ``cpu`` they are memory-mapped from the external
+data file, and the pre-packed weights ONNX Runtime derives from them are shared between the sessions using the same
+external data files. On ``cuda`` a single copy is kept in the memory of the session's device.
+
+When a session is created, the number of external tensors loaded newly and of those already loaded by other sessions
+is logged. These are the tensors handed to ONNX Runtime; a graph optimization that transforms a weight, e.g. by fusing
+it with others, makes the session use its own transformed copy instead.
+
 State variables in the ONNX metadata
 """"""""""""""""""""""""""""""""""""
 

@@ -87,7 +87,8 @@ protected:
  * start. A first-chunk-size smaller than chunk-size lets a stateful encoder run its first chunk as soon as its first
  * outputs are final, and all later chunks right when their last outputs are final.
  * The last chunk of a segment also returns the outputs past the segment end, which an encoder computes from its internal
- * padding.
+ * padding, unless zero-padding was appended. This needs the segment end to be signaled before the last chunk runs, so
+ * these outputs are lost if the segment ends exactly at the end of a chunk center and right-padding is 0.
  * A stateful encoder whose sessions overlap (left-padding, right-padding or step-size < chunk-size) needs a state
  * manager that drops the overlapping part from the state, e.g. `discard-suffix-length` of the conformer state manager.
  */

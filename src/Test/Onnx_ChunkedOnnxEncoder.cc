@@ -205,6 +205,33 @@ TEST_F(Onnx, ChunkedOnnxEncoderTest, OverlappingChunksWithInterpolation) {
     EXPECT_EQ(run(16), std::string("0[0-7]@7 4[2-9]@11 8[6-13]@15 12[10-15]@end"));
 }
 
+// Outputs are weighted by their position in the unclipped chunk center: in the first chunk [0, 8) of chunk size 12,
+// output 0 is at window position 1 (weight 0.5 of the triangular window 0.25, 0.5, 0.25), in the second chunk [0, 12)
+// at position 0 (weight 0.25)
+TEST_F(Onnx, ChunkedOnnxEncoderTest, FirstChunkSizeWithOverlappingChunksAndWindow) {
+    if (not useModel(false, false)) {
+        return;
+    }
+    setEncoderParameter("chunk-size", "12");
+    setEncoderParameter("step-size", "4");
+    setEncoderParameter("first-chunk-size", "8");
+    setEncoderParameter("interpolation-mode", "linear");
+    setEncoderParameter("window-type", "triangular");
+    EXPECT_EQ(run(16), std::string("0[0-8.33333]@11 4[1-11]@15 8[4-14]@end 12[6.66667-15]@end"));
+}
+
+// The outputs of zero-padding appended to the last chunk are not returned
+TEST_F(Onnx, ChunkedOnnxEncoderTest, ZeroPaddingWithRightContext) {
+    if (not useModel(false, false)) {
+        return;
+    }
+    setEncoderParameter("chunk-size", "8");
+    setEncoderParameter("step-size", "8");
+    setEncoderParameter("right-padding", "4");
+    setParameter("*.encoder.zero-padding", "true");
+    EXPECT_EQ(run(20), std::string("0[0-11]@11 4[0-11]@11 8[8-19]@19 12[8-19]@19 16[16-0]@end"));
+}
+
 // The trailing output of a session is only returned for the last session of a segment
 TEST_F(Onnx, ChunkedOnnxEncoderTest, TrailingOutputAtSegmentEnd) {
     if (not useModel(true, false)) {

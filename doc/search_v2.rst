@@ -841,15 +841,15 @@ its sign flipped before being used as a score -- see ``negate-input`` under :ref
 built-in way to do this.
 
 **Sparse scores:** a label scorer can state that only a few labels can follow in a step (e.g. a label scorer that only
-allows the next label of a given label sequence): its score view then lists these labels (sorted) with their scores
-instead of covering the whole vocabulary. Transitions that emit a new label are only possible to a listed label; the
-transitions without a new label (blank, label loop and silence) and the sentence end are always possible and are scored
-by the label scorer as usual if they are not listed. Like dense scores, the listed scores don't depend on the type of
-the transition. If the first label scorer (``label-scorer`` / ``label-scorer-1``) is sparse,
-``lexiconfree-labelsync-beam-search`` and ``lexiconfree-timesync-beam-search`` only create the extensions with the
-listed labels (limited by ``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
+allows the next label of a given label sequence): its score view then covers only these labels instead of the whole
+vocabulary. Transitions that emit a new label are only possible to a covered label; the transitions without a new label
+(blank, label loop and silence) and the sentence end are always possible and are scored by the label scorer as usual if
+they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
+view must cover every label the search scores. If the first label scorer (``label-scorer`` / ``label-scorer-1``) is
+sparse, ``lexiconfree-labelsync-beam-search`` and ``lexiconfree-timesync-beam-search`` only create the extensions with
+the covered labels (limited by ``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
 vocabulary. Label scorers of later stages may also be sparse. ``combine`` is sparse if at least one of its sub-scorers
-is sparse and all others are sparse or dense; ``scaled`` and ``prior`` keep the view of their sub-scorer.
+is sparse and all others are sparse or dense; ``scaled`` keeps the view of its sub-scorer.
 
 Built-in label scorer types include:
 

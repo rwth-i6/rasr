@@ -154,7 +154,7 @@ private:
     std::vector<Nn::ScoringContextRef> scoringContexts_;
     std::vector<LabelHypothesis>       tempHypotheses_;
 
-    // Indices of all tokens and work buffers of `selectTokens`
+    // Indices of all tokens and work buffers of `forEachCandidate`
     std::vector<Nn::LabelIndex>                   allTokens_;
     std::vector<std::pair<Score, Nn::LabelIndex>> tokenSelectionHeap_;
     std::vector<Nn::LabelIndex>                   selectedTokens_;
@@ -236,18 +236,13 @@ private:
     void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
-     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best score of the
-     * first label scorer, plus the tokens that can't be ranked by it (not covered by a dense view or transition not
-     * scored). With a sparse view, only its labels and the transitions without a new label are candidates.
-     * If the tokens can't or need not be limited, all tokens are returned. The result is valid until the next call.
+     * Call `visit(tokenIdx, score)` for each token to extend a hypothesis with: the labels the view of the first label
+     * scorer covers, limited to the `maxExtensionsPerHyp_` best plus those whose transition isn't scored, and the
+     * blank, silence and loop tokens if the view doesn't cover them. `score` is the view's score if it is passed
+     * along, otherwise none. Without a view, all tokens are candidates.
      */
-    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken);
-
-    /*
-     * `selectTokens` for a sparse view: the listed labels (limited as in the dense case) plus the unlisted labels of
-     * transitions without a new label (blank, silence, label loop).
-     */
-    std::span<Nn::LabelIndex const> selectSparseTokens(Nn::ScoreSpan const& scoreSpan, Nn::LabelIndex currentToken);
+    template<typename Visitor>
+    void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, Visitor&& visit);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing extension candidates.

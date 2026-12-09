@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <mutex>
 
-#include <Math/Utilities.hh>
 #include <Nn/Module.hh>
 #include "Types.hh"
 
@@ -83,34 +82,22 @@ public:
         });
     }
 
-    // Dense if all sub-accessors are dense with the same size: the terms of all sub-accessors.
-    // Sparse if at least one sub-accessor is sparse and all others are sparse or dense: the labels that all sparse
-    // sub-accessors list and all dense ones cover, with the summed scores (non-finite sums dropped).
+    // Sum of the views of all sub-accessors (see `ScoreSpan::sum`), computed once per accessor.
+    // None if a sub-accessor has no view.
     std::optional<ScoreSpan> getScores() const override {
-        if (subAccessors_.empty()) {
-            return std::nullopt;
-        }
-
-        std::vector<ScoreTerm> scoreTerms;
-        size_t                 denseSize = 0ul;
-        for (auto const& subAccessor : subAccessors_) {
-            auto scoreSpan = subAccessor->getScores();
-            if (not scoreSpan) {
-                return std::nullopt;
+        std::call_once(scoresComputed_, [this]() {
+            std::vector<ScoreSpan> subViews;
+            subViews.reserve(subAccessors_.size());
+            for (auto const& subAccessor : subAccessors_) {
+                auto subView = subAccessor->getScores();
+                if (not subView) {
+                    return;  // scores of this sub-accessor only via `getScore`
+                }
+                subViews.push_back(std::move(*subView));
             }
-            if (scoreSpan->isSparse()) {
-                return getSparseScores();
-            }
-            if (scoreTerms.empty()) {
-                denseSize = scoreSpan->size();
-            }
-            else if (scoreSpan->size() != denseSize) {
-                return std::nullopt;
-            }
-            scoreTerms.insert(scoreTerms.end(), scoreSpan->terms.begin(), scoreSpan->terms.end());
-        }
-
-        return ScoreSpan(std::move(scoreTerms));
+            scores_ = ScoreSpan::sum(subViews, sparseLabels_, sparseScores_);
+        });
+        return scores_;
     }
 
     // Max of timeframes from sub-scorers
@@ -121,66 +108,12 @@ public:
     }
 
 private:
-    // The sparse combination is computed once per accessor
-    std::optional<ScoreSpan> getSparseScores() const {
-        std::call_once(sparseScoresComputed_, [this]() { computeSparseScores(); });
-        if (not hasSparseScores_) {
-            return std::nullopt;
-        }
-        return ScoreSpan(ScoreTerm{.scores = sparseScoreValues_}, std::span<LabelIndex const>(sparseLabels_));
-    }
-
-    void computeSparseScores() const {
-        std::vector<ScoreSpan> subSpans;
-        subSpans.reserve(subAccessors_.size());
-        std::optional<size_t> shortestIdx;
-        for (size_t i = 0ul; i < subAccessors_.size(); ++i) {
-            auto scoreSpan = subAccessors_[i]->getScores();
-            if (not scoreSpan) {
-                return;  // scores of this sub-accessor only via `getScore`
-            }
-            if (scoreSpan->isSparse() and (not shortestIdx or scoreSpan->size() < subSpans[*shortestIdx].size())) {
-                shortestIdx = i;
-            }
-            subSpans.push_back(std::move(*scoreSpan));
-        }
-        if (not shortestIdx) {
-            return;
-        }
-        hasSparseScores_ = true;
-
-        // The labels of the shortest list are sorted, so the combined labels are too
-        auto const& shortest = subSpans[*shortestIdx];
-        sparseLabels_.reserve(shortest.size());
-        sparseScoreValues_.reserve(shortest.size());
-        for (size_t pos = 0ul; pos < shortest.size(); ++pos) {
-            LabelIndex label  = shortest.label(pos);
-            Score      score  = shortest[pos];
-            bool       listed = true;
-            for (size_t i = 0ul; i < subSpans.size() and listed; ++i) {
-                if (i == *shortestIdx) {
-                    continue;
-                }
-                auto subPos = subSpans[i].find(label);
-                listed      = subPos.has_value();
-                if (listed) {
-                    score += subSpans[i][*subPos];
-                }
-            }
-            if (not listed or Math::isinf(score) or score >= Core::Type<Score>::max) {
-                continue;
-            }
-            sparseLabels_.push_back(label);
-            sparseScoreValues_.push_back(score);
-        }
-    }
-
     std::vector<ScoreAccessorRef> subAccessors_;
 
-    mutable std::once_flag          sparseScoresComputed_;
-    mutable bool                    hasSparseScores_ = false;
-    mutable std::vector<LabelIndex> sparseLabels_;
-    mutable std::vector<Score>      sparseScoreValues_;
+    mutable std::once_flag           scoresComputed_;
+    mutable std::optional<ScoreSpan> scores_;
+    mutable std::vector<LabelIndex>  sparseLabels_;  // storage of a sparse `scores_`
+    mutable std::vector<Score>       sparseScores_;
 };
 
 }  // namespace

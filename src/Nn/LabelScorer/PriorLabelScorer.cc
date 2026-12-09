@@ -1,6 +1,6 @@
 #include "PriorLabelScorer.hh"
 
-#include <mutex>
+#include <span>
 #include <vector>
 
 #include "ScoreAccessor.hh"
@@ -9,15 +9,18 @@
 
 namespace {
 
+/*
+ * Score accessor over the input scores of one step, optionally negated, plus the scaled prior
+ */
 class PriorScoreAccessor : public Nn::ScoreAccessor {
 public:
     using Score = Nn::Score;
 
-    PriorScoreAccessor(Core::Ref<ScoreAccessor> scoreAccessor, bool negateInput, std::shared_ptr<Nn::Prior<Score>> prior)
-            : scoreAccessor_(scoreAccessor), negateInput_(negateInput), prior_(prior) {}
+    PriorScoreAccessor(Nn::DataView const& input, Nn::TimeframeIndex time, bool negateInput, std::shared_ptr<Nn::Prior<Score>> prior)
+            : input_(input), time_(time), negateInput_(negateInput), prior_(prior) {}
 
     virtual Score getScore(Nn::TransitionType transitionType, Nn::LabelIndex labelIndex = Nn::invalidLabelIndex) const override {
-        Score score = scoreAccessor_->getScore(transitionType, labelIndex);
+        Score score = input_[labelIndex];
         if (negateInput_) {
             score = -score;
         }
@@ -29,51 +32,26 @@ public:
         return score;
     }
 
+    // Dense: the input scores (scaled by -1 if negated) plus the scaled prior
     std::optional<Nn::ScoreSpan> getScores() const override {
-        auto scoreSpan = scoreAccessor_->getScores();
-        if (not scoreSpan) {
-            return std::nullopt;
-        }
-
-        if (negateInput_) {
-            for (auto& term : scoreSpan->terms) {
-                term.scale *= -1.0;
-            }
-        }
-
+        std::vector<Nn::ScoreTerm> terms{{.scores = std::span<Score const>(input_.data(), input_.size()),
+                                          .scale  = negateInput_ ? Score(-1.0) : Score(1.0)}};
         if (prior_->scale() != 0.0) {
-            std::span<Score const> priorScores;
-            if (scoreSpan->isSparse()) {
-                // Prior of the listed labels, gathered once per accessor
-                std::call_once(sparsePriorGathered_, [&]() {
-                    sparsePrior_.reserve(scoreSpan->size());
-                    for (size_t pos = 0ul; pos < scoreSpan->size(); ++pos) {
-                        sparsePrior_.push_back(prior_->at(scoreSpan->label(pos)));
-                    }
-                });
-                priorScores = sparsePrior_;
-            }
-            else {
-                require(scoreSpan->size() == prior_->size());  // Prior size must match base scorer vocab size
-                priorScores = std::span<Score const>(&prior_->at(0), prior_->size());
-            }
-            scoreSpan->terms.push_back(Nn::ScoreTerm{.scores = priorScores, .scale = prior_->scale()});
+            require_eq(input_.size(), prior_->size());  // Prior size must match input vocab size
+            terms.push_back({.scores = std::span<Score const>(&prior_->at(0), prior_->size()), .scale = prior_->scale()});
         }
-
-        return scoreSpan;
+        return Nn::ScoreSpan(std::move(terms));
     }
 
     virtual Nn::TimeframeIndex getTime() const override {
-        return scoreAccessor_->getTime();
+        return time_;
     }
 
 private:
-    Core::Ref<ScoreAccessor>          scoreAccessor_;
+    Nn::DataView                      input_;
+    Nn::TimeframeIndex                time_;
     const bool                        negateInput_;
     std::shared_ptr<Nn::Prior<Score>> prior_;
-
-    mutable std::once_flag     sparsePriorGathered_;
-    mutable std::vector<Score> sparsePrior_;
 };
 
 using PriorScoreAccessorRef = Core::Ref<PriorScoreAccessor>;
@@ -95,11 +73,14 @@ PriorLabelScorer::PriorLabelScorer(Core::Configuration const& config)
 }
 
 Core::Expected<std::optional<ScoreAccessorRef>> PriorLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
-    std::optional<ScoreAccessorRef> scoreAccessor = TRY(StepwiseNoOpLabelScorer::computeScoreAccessor(scoringContext));
-    if (scoreAccessor) {
-        scoreAccessor = Core::ref(new PriorScoreAccessor(*scoreAccessor, negateInput_, prior_));
+    StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
+    auto                  input = getInput(stepScoringContext->currentStep);
+    if (not input) {
+        countUncomputedAccessors();
+        return std::nullopt;
     }
-    return scoreAccessor;
+
+    return Core::ref(new PriorScoreAccessor(*input, stepScoringContext->currentStep, negateInput_, prior_));
 }
 
 }  // namespace Nn

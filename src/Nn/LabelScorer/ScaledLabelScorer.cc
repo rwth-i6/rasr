@@ -38,9 +38,7 @@ public:
             return scoreSpan;
         }
 
-        for (auto& term : scoreSpan->terms) {
-            term.scale *= scale_;
-        }
+        scoreSpan->scale(scale_);
         return scoreSpan;
     }
 

@@ -1629,12 +1629,7 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
                     continue;
                 }
                 auto& ext = withinWordExtensions_[extensionIdx];
-                if (scoreSpans[extensionIdx] and sentenceEndLabelIndex_ < scoreSpans[extensionIdx]->size()) {
-                    ext.score += (*scoreSpans[extensionIdx])[sentenceEndLabelIndex_];
-                }
-                else {
-                    ext.score += (*scoreAccessors[extensionIdx])->getScore(ext.transitionType, sentenceEndLabelIndex_);
-                }
+                ext.score += Nn::lookupScore(scoreSpans[extensionIdx], *scoreAccessors[extensionIdx], ext.transitionType, sentenceEndLabelIndex_);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[extensionIdx]);
             }
         }

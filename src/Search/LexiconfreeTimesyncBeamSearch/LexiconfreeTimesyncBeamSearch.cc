@@ -910,6 +910,78 @@ void LexiconfreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optio
     }
 }
 
+template<typename Visitor>
+void LexiconfreeTimesyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, Visitor&& visit) {
+    auto numTokens = allTokens_.size();
+
+    if (not scoreSpan) {
+        // No view: every token is a candidate, scored via `getScore`
+        for (auto tokenIdx : allTokens_) {
+            if (tokenIdx != sentenceEndLabelIndex_) {
+                visit(tokenIdx, std::nullopt);
+            }
+        }
+        return;
+    }
+
+    // The labels the view covers (sentence-end is never extended)
+    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max) {
+        scoreSpan->forEach([&](Nn::LabelIndex tokenIdx, Score score) {
+            if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_) {
+                visit(tokenIdx, std::optional<Score>(score));
+            }
+        });
+    }
+    else {
+        // Limit them to the `maxExtensionsPerHyp_` best. The score is only part of the extension score if the
+        // transition is scored. Otherwise, the token can't be ranked and is always kept because dropping it would
+        // change the results.
+        auto& heap = tokenSelectionHeap_;
+        heap.clear();
+        selectedTokens_.clear();
+        scoreSpan->forEach([&](Nn::LabelIndex tokenIdx, Score score) {
+            if (tokenIdx >= numTokens or tokenIdx == sentenceEndLabelIndex_) {
+                return;
+            }
+            if (not labelScorers_.front()->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
+                selectedTokens_.push_back(tokenIdx);
+                return;
+            }
+            if (heap.size() < maxExtensionsPerHyp_) {
+                heap.emplace_back(score, tokenIdx);
+                std::push_heap(heap.begin(), heap.end());
+            }
+            else if (score < heap.front().first) {
+                // Labels are visited in ascending order, so an equal score never beats the worst selected label
+                std::pop_heap(heap.begin(), heap.end());
+                heap.back() = {score, tokenIdx};
+                std::push_heap(heap.begin(), heap.end());
+            }
+        });
+        for (auto const& entry : heap) {
+            selectedTokens_.push_back(entry.second);
+        }
+        // Keep lexicon order
+        std::sort(selectedTokens_.begin(), selectedTokens_.end());
+        for (auto tokenIdx : selectedTokens_) {
+            visit(tokenIdx, std::nullopt);
+        }
+    }
+
+    // Transitions without a new label (blank, silence, label loop) are candidates even if the view doesn't cover
+    // their label
+    std::array<Nn::LabelIndex, 3> extraTokens = {useBlank_ ? blankLabelIndex_ : Nn::invalidLabelIndex,
+                                                 useSilence_ ? silenceLabelIndex_ : Nn::invalidLabelIndex,
+                                                 collapseRepeatedLabels_ ? currentToken : Nn::invalidLabelIndex};
+    for (size_t i = 0ul; i < extraTokens.size(); ++i) {
+        auto tokenIdx    = extraTokens[i];
+        bool isDuplicate = std::find(extraTokens.begin(), extraTokens.begin() + i, tokenIdx) != extraTokens.begin() + i;
+        if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_ and not isDuplicate and not scoreSpan->score(tokenIdx)) {
+            visit(tokenIdx, std::nullopt);
+        }
+    }
+}
+
 void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     // Assume the output labels are stored as lexicon lemma orth and ordered consistently with NN output index
     auto        lemmas           = lexicon_->lemmas();
@@ -927,31 +999,26 @@ void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<N
         auto const& scoreSpan = scoreSpans[contextIndex];
         auto        scoreTime = scoreTimes[contextIndex];
 
-        // A sparse view can contain infinite scores for labels that are impossible in this context
-        bool skipInfinite = scoreSpan and scoreSpan->isSparse();
-
-        // Iterate over possible successors
-        for (auto tokenIdx : selectTokens(scoreSpan, hyp.currentToken)) {
-            auto const* lemma = lemmas.first[tokenIdx];
-            // Don't score the sentence-end token
-            if (tokenIdx == sentenceEndLabelIndex_) {
-                continue;
-            }
-            auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
-            auto extScore       = hyp.score;
-            auto extTime        = hyp.trace->time;
+        // Create the extension of `hyp` with `tokenIdx`, pre-pruned by score. `score`: the score of the first label
+        // scorer if already known, otherwise it is looked up
+        auto addExtension = [&](Nn::LabelIndex tokenIdx, std::optional<Score> score) {
+            auto const* lemma          = lemmas.first[tokenIdx];
+            auto        transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
+            auto        extScore       = hyp.score;
+            auto        extTime        = hyp.trace->time;
             if (labelScorer->scoresTransition(transitionType)) {
-                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
+                extScore += score ? *score : Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
                 extTime = std::max(extTime, scoreTime);
             }
 
-            if (skipInfinite and extScore >= Core::Type<Score>::max) {
-                continue;
+            // Impossible extension, e.g. a label emitted by a transition that a sparse view doesn't cover
+            if (extScore >= Core::Type<Score>::max) {
+                return;
             }
 
             // Pre-prune based on score before creating extension instance and appending to list
             if (useScorePruning_.front() and extScore > currentBestScore + scoreThresholds_.front()) {
-                continue;
+                return;
             }
             currentBestScore = std::min(currentBestScore, extScore);
 
@@ -962,68 +1029,10 @@ void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<N
                      .timeframe      = extTime,
                      .transitionType = transitionType,
                      .baseHypIndex   = hypIndex});
-        }
+        };
+
+        forEachCandidate(scoreSpan, hyp.currentToken, addExtension);
     }
-}
-
-std::span<Nn::LabelIndex const> LexiconfreeTimesyncBeamSearch::selectTokens(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken) {
-    if (scoreSpan and scoreSpan->isSparse()) {
-        return selectSparseTokens(*scoreSpan, currentToken);
-    }
-    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not scoreSpan) {
-        return allTokens_;
-    }
-
-    auto numTokens         = allTokens_.size();
-    auto numScorableTokens = std::min(scoreSpan->size(), numTokens);
-    if (maxExtensionsPerHyp_ >= numScorableTokens) {
-        return allTokens_;
-    }
-
-    // Max-heap of the best tokens so far
-    auto& heap = tokenSelectionHeap_;
-    heap.clear();
-    heap.reserve(maxExtensionsPerHyp_);
-    selectedTokens_.clear();
-
-    for (Nn::LabelIndex tokenIdx = 0ul; tokenIdx < numScorableTokens; ++tokenIdx) {
-        // Sentence-end is never extended
-        if (tokenIdx == sentenceEndLabelIndex_) {
-            continue;
-        }
-        // The dense score is only part of the extension score if the transition is scored. Otherwise, the token can't
-        // be ranked and is always kept because dropping it would change the results.
-        if (not labelScorers_.front()->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
-            selectedTokens_.push_back(tokenIdx);
-            continue;
-        }
-
-        auto score = (*scoreSpan)[tokenIdx];
-        if (heap.size() < maxExtensionsPerHyp_) {
-            heap.emplace_back(score, tokenIdx);
-            std::push_heap(heap.begin(), heap.end());
-        }
-        else if (score < heap.front().first) {
-            // Tokens are scanned in ascending order, so an equal score never beats the worst selected token
-            std::pop_heap(heap.begin(), heap.end());
-            heap.back() = {score, tokenIdx};
-            std::push_heap(heap.begin(), heap.end());
-        }
-    }
-
-    for (auto const& entry : heap) {
-        selectedTokens_.push_back(entry.second);
-    }
-
-    // Tokens without dense score are always kept because dropping them would change the results
-    for (Nn::LabelIndex tokenIdx = numScorableTokens; tokenIdx < numTokens; ++tokenIdx) {
-        selectedTokens_.push_back(tokenIdx);
-    }
-
-    // Keep lexicon order
-    std::sort(selectedTokens_.begin(), selectedTokens_.end());
-
-    return selectedTokens_;
 }
 
 void LexiconfreeTimesyncBeamSearch::updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
@@ -1251,59 +1260,6 @@ void LexiconfreeTimesyncBeamSearch::maximumStableDelayPruning() {
         }
     }
     beam_.swap(tempHypotheses_);
-}
-
-std::span<Nn::LabelIndex const> LexiconfreeTimesyncBeamSearch::selectSparseTokens(Nn::ScoreSpan const& scoreSpan, Nn::LabelIndex currentToken) {
-    auto  numTokens = allTokens_.size();
-    auto& heap      = tokenSelectionHeap_;
-    heap.clear();
-    selectedTokens_.clear();
-
-    // Listed labels: the best `maxExtensionsPerHyp_` of those whose transition is scored, as in the dense case
-    for (size_t pos = 0ul; pos < scoreSpan.size(); ++pos) {
-        auto tokenIdx = scoreSpan.label(pos);
-        require_lt(tokenIdx, numTokens);
-        // Sentence-end is never extended
-        if (tokenIdx == sentenceEndLabelIndex_) {
-            continue;
-        }
-        if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not labelScorers_.front()->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
-            selectedTokens_.push_back(tokenIdx);
-            continue;
-        }
-
-        auto score = scoreSpan[pos];
-        if (heap.size() < maxExtensionsPerHyp_) {
-            heap.emplace_back(score, tokenIdx);
-            std::push_heap(heap.begin(), heap.end());
-        }
-        else if (score < heap.front().first) {
-            // Labels are sorted ascending, so an equal score never beats the worst selected label
-            std::pop_heap(heap.begin(), heap.end());
-            heap.back() = {score, tokenIdx};
-            std::push_heap(heap.begin(), heap.end());
-        }
-    }
-    for (auto const& entry : heap) {
-        selectedTokens_.push_back(entry.second);
-    }
-
-    // Transitions without a new label (blank, silence, label loop) are always candidates if they are not listed
-    std::array<Nn::LabelIndex, 3> extraTokens = {useBlank_ ? blankLabelIndex_ : Nn::invalidLabelIndex,
-                                                 useSilence_ ? silenceLabelIndex_ : Nn::invalidLabelIndex,
-                                                 collapseRepeatedLabels_ ? currentToken : Nn::invalidLabelIndex};
-    for (size_t i = 0ul; i < extraTokens.size(); ++i) {
-        auto tokenIdx    = extraTokens[i];
-        bool isDuplicate = std::find(extraTokens.begin(), extraTokens.begin() + i, tokenIdx) != extraTokens.begin() + i;
-        if (tokenIdx < numTokens and not isDuplicate and not scoreSpan.find(tokenIdx)) {
-            selectedTokens_.push_back(tokenIdx);
-        }
-    }
-
-    // Keep lexicon order
-    std::sort(selectedTokens_.begin(), selectedTokens_.end());
-
-    return selectedTokens_;
 }
 
 }  // namespace Search

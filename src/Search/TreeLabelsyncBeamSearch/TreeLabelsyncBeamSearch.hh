@@ -50,6 +50,7 @@ public:
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterFloat       paramWordEndScoreThreshold;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterInt         paramCacheCleanupInterval;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterFloat       paramMaxLabelsPerTimestep;
@@ -66,15 +67,15 @@ public:
     Speech::ModelCombination::Mode  requiredModelCombination() const override;
     Am::AcousticModel::Mode         requiredAcousticModel() const override;
     bool                            setModelCombination(Speech::ModelCombination const& modelCombination) override;
-    void                            enterSegment(Bliss::SpeechSegment const* = nullptr) override;
-    void                            finishSegment() override;
-    void                            putFeature(Nn::DataView const& feature) override;
-    void                            putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Status                    enterSegment(Bliss::SpeechSegment const* = nullptr) override;
+    Core::Status                    finishSegment() override;
+    Core::Status                    putFeature(Nn::DataView const& feature) override;
+    Core::Status                    putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
     Core::Ref<const Traceback>      getCurrentBestTraceback() const override;
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
-    bool                            decodeStep() override;
+    Core::Expected<bool>            decodeStep() override;
 
 protected:
     /*
@@ -98,13 +99,14 @@ protected:
     };
 
     struct WordEndExtensionCandidate {
-        Bliss::LemmaPronunciation const* pron;            // Proposed lemma pronunciation
-        StateId                          rootState;       // Proposed root-state to transition to
-        Score                            score;           // Would-be total score of the full hypothesis after LM score contribution
-        Search::TimeframeIndex           timeframe;       // Timestamp of `nextToken` for traceback
-        Nn::TransitionType               transitionType;  // Type of transition towward `rootState`
-        size_t                           baseHypIndex;    // Index of base hypothesis in beam
-        bool                             isActive;        // Indicates whether the base hypothesis has not produced a sentence-end label yet
+        Bliss::LemmaPronunciation const* pron;             // Proposed lemma pronunciation
+        StateId                          rootState;        // Proposed root-state to transition to
+        Score                            score;            // Would-be total score of the full hypothesis after LM score contribution
+        Search::TimeframeIndex           timeframe;        // Timestamp of `nextToken` for traceback
+        Nn::TransitionType               transitionType;   // Type of transition towward `rootState`
+        size_t                           baseHypIndex;     // Index of base hypothesis in beam
+        bool                             isActive;         // Indicates whether the base hypothesis has not produced a sentence-end label yet
+        Lm::History                      lmPrefixHistory;  // LM history of the base hypothesis extended by all but the last syntactic token of `pron` (only set if active)
 
         inline Score pruningScore() const {
             return score;
@@ -188,6 +190,7 @@ private:
     Histogram           scoreHistogram_;
     Histogram           activeScoreHistogram_;
     Histogram           terminatedScoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     float               maxLabelsPerTimestep_;
     Bliss::Lemma const* blankLemma_;
@@ -235,6 +238,7 @@ private:
     size_t currentSearchStep_;
     size_t totalTimesteps_;
     bool   finishedSegment_;
+    bool   searchStepsOpen_;  // Whether the `search-steps` element of the current segment is open
 
     Core::StopWatch initializationTime_;
     Core::StopWatch featureProcessingTime_;
@@ -310,7 +314,7 @@ private:
      * with subsequent scorers, apply intermediate pruning after each scorer.
      * Populates `withinWordExtensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    bool scoreAndPruneExtensions();
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
@@ -340,21 +344,21 @@ private:
      * Carries over terminated hypotheses from the current beam and adds new ones from extensions.
      * Populates `newBeam_`.
      */
-    void buildNewBeamFromExtensions();
+    Core::Status buildNewBeamFromExtensions();
 
     /*
      * Expand within-word hypotheses in `newBeam_` to word-end hypotheses by applying
      * the language model. Prune word-end hypotheses, create word-end label hypotheses,
      * and merge them back into `newBeam_`.
      */
-    void expandAndPruneWordEndHypotheses();
+    Core::Status expandAndPruneWordEndHypotheses();
 
     /*
      * Create one word-end extension candidate per exit of every hypothesis in `newBeam_`,
      * applying the language model and the word-end transition scores.
      * Populates `wordEndExtensions_`.
      */
-    void createWordEndExtensions();
+    Core::Status createWordEndExtensions();
 
     /*
      * Prune `wordEndExtensions_` according to the configured pruning strategy.
@@ -374,6 +378,16 @@ private:
      */
     void openStepStatistics();
     void closeStepStatistics();
+
+    /*
+     * The `search-steps` element wraps the step statistics of one segment in the stepwise statistics channel.
+     * `closeSearchSteps` does nothing if the element isn't open.
+     */
+    void openSearchSteps();
+    void closeSearchSteps();
+
+    // A segment with a failed step can't be continued, so close its `search-steps` element. Returns `status`.
+    Core::Status closeSearchStepsOnError(Core::Status status);
 
     /*
      * Log the per-step statistics and debug output for the current beam.
@@ -452,7 +466,7 @@ private:
      * they get the sentence-end AM and LM score added as well as a trace item with
      * the sentence-end pronunciation.
      */
-    void finalizeHypotheses();
+    Core::Status finalizeHypotheses();
 };
 
 }  // namespace Search

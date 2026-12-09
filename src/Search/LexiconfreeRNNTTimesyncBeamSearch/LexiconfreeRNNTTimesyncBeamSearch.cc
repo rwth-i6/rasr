@@ -147,6 +147,11 @@ const Core::ParameterInt LexiconfreeRNNTTimesyncBeamSearch::paramNumHistogramBin
         100,
         2);
 
+const Core::ParameterBool LexiconfreeRNNTTimesyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterFloat LexiconfreeRNNTTimesyncBeamSearch::paramLengthNormScale(
         "length-norm-scale",
         "Exponent of length for the hypothesis length normalization. Scaled scores are computed as score / length^length_norm_scale.",
@@ -208,6 +213,7 @@ LexiconfreeRNNTTimesyncBeamSearch::LexiconfreeRNNTTimesyncBeamSearch(Core::Confi
         : Core::Component(config),
           SearchAlgorithmV2(config),
           scoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           lengthNormScale_(paramLengthNormScale(config)),
           maxLabelsPerFrame_(paramMaxLabelsPerFrame(config)),
           blankLabelIndex_(paramBlankLabelIndex(config)),
@@ -240,7 +246,8 @@ LexiconfreeRNNTTimesyncBeamSearch::LexiconfreeRNNTTimesyncBeamSearch(Core::Confi
           numHypsAfterPruning_("num-hyps-after-pruning"),
           numActiveHyps_("num-active-hyps"),
           currentSearchStep_(0ul),
-          finishedSegment_(false) {
+          finishedSegment_(false),
+          searchStepsOpen_(false) {
     auto maxBeamSizes = paramMaxBeamSizes(config);
     maxBeamSizes_.insert(maxBeamSizes_.begin(), maxBeamSizes.begin(), maxBeamSizes.end());
 
@@ -332,7 +339,10 @@ bool LexiconfreeRNNTTimesyncBeamSearch::setModelCombination(Speech::ModelCombina
     return true;
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+    // A previous segment that failed or was never finished may have left its element open
+    closeSearchSteps();
+
     initializationTime_.reset();
     featureProcessingTime_.reset();
     recognitionTime_.reset();
@@ -366,7 +376,12 @@ void LexiconfreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const*
     beam_.push_back(LabelHypothesis());
     beam_.front().scoringContexts.clear();
     for (auto& labelScorer : labelScorers_) {
-        beam_.front().scoringContexts.push_back(labelScorer->getInitialScoringContext());
+        auto initialContext = labelScorer->getInitialScoringContext();
+        if (not initialContext) {
+            initializationTime_.stop();
+            return initialContext.error();
+        }
+        beam_.front().scoringContexts.push_back(*initialContext);
     }
 
     currentSearchStep_  = 0ul;
@@ -375,42 +390,53 @@ void LexiconfreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const*
 
     initializationTime_.stop();
 
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
-    }
+    openSearchSteps();
+    return Core::Status();
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::finishSegment() {
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::finishSegment() {
     featureProcessingTime_.start();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->signalNoMoreFeatures();
+        auto status = labelScorer->signalNoMoreFeatures();
+        if (not status.ok()) {
+            featureProcessingTime_.stop();
+            return closeSearchStepsOnError(status);
+        }
     }
     featureProcessingTime_.stop();
-    decodeManySteps();
+    auto numSteps = decodeManySteps();
+    if (not numSteps) {
+        return closeSearchStepsOnError(numSteps.error());
+    }
     finalizeTime_.start();
     finalizeHypotheses();
     finalizeTime_.stop();
     finishedSegment_ = true;
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
-    }
+    closeSearchSteps();
     logStatistics();
+    return Core::Status();
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
-    featureProcessingTime_.start();
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInput(feature);
+        auto status = labelScorer->addInput(feature);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
-    featureProcessingTime_.start();
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInputs(features, nTimesteps);
+        auto status = labelScorer->addInputs(features, nTimesteps);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
 Core::Ref<const Traceback> LexiconfreeRNNTTimesyncBeamSearch::getCurrentBestTraceback() const {
@@ -451,7 +477,7 @@ Core::Ref<const LatticeTrace> LexiconfreeRNNTTimesyncBeamSearch::getCommonPrefix
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
+Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
         return false;
     }
@@ -463,15 +489,18 @@ bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
 
     recognitionTime_.start();
 
-    // Discard the partial work of this timestep if a label scorer can't score it yet. `beam_` stays intact,
+    // Discard the partial work of this timestep if a label scorer can't score it yet or failed. `beam_` stays intact,
     // so the timestep is redone from scratch once the label scorers have received more input
-    auto postponeTimestep = [this](bool symbolStepStatisticsOpen) {
+    auto postponeTimestep = [this](bool symbolStepStatisticsOpen, Core::Status status = Core::Status()) -> Core::Expected<bool> {
         if (symbolStepStatisticsOpen and stepwiseStatisticsChannel_.isOpen()) {
             stepwiseStatisticsChannel_ << Core::XmlClose("symbol-step-stats");
         }
         outerHyps_.clear();
         closeStepStatistics();
         recognitionTime_.stop();
+        if (not status.ok()) {
+            return std::unexpected(closeSearchStepsOnError(std::move(status)));
+        }
         return false;
     };
 
@@ -502,7 +531,11 @@ bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
         {
             Core::StopWatch::Scope scoreAndPruneTimer(scoreAndPruneExtensionsTimes_.front());
             Core::StopWatch::Scope scoringTimer(scoringTimes_.front());
-            scoreAccessors = labelScorers_.front()->getScoreAccessors(scoringContexts_);
+            auto                   result = labelScorers_.front()->getScoreAccessors(scoringContexts_);
+            if (not result) {
+                return postponeTimestep(false, result.error());
+            }
+            scoreAccessors = std::move(*result);
         }
 
         // Check if any scoring context could be scored
@@ -536,14 +569,18 @@ bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
 
         // Unlike the non-blank extensions below, the blank extensions are not pruned after the first label scorer
         // because there is only one blank candidate per inner hyp, so an intermediate cut isn't needed for performance here
-        if (not scoreAndPruneWithRemainingLabelScorers(extensions_, innerHyps_, false)) {
-            return postponeTimestep(true);
+        auto scored = scoreAndPruneWithRemainingLabelScorers(extensions_, innerHyps_, false);
+        if (not scored or not *scored) {
+            return postponeTimestep(true, scored ? Core::Status() : scored.error());
         }
 
         // Create new label hypotheses from extension candidates and add them to the set of all outer hyps of this timestep
         buildNewBeamTime_.start();
-        buildHypsFromExtensions(outerHyps_);
+        auto status = buildHypsFromExtensions(outerHyps_);
         buildNewBeamTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         recombinationTime_.start();
         recombination(outerHyps_);
@@ -586,8 +623,9 @@ bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
             stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-after-intermediate-pruning", extensions_.size()) + Core::XmlAttribute("scorer", 1);
         }
 
-        if (not scoreAndPruneWithRemainingLabelScorers(extensions_, innerHyps_, true)) {
-            return postponeTimestep(true);
+        scored = scoreAndPruneWithRemainingLabelScorers(extensions_, innerHyps_, true);
+        if (not scored or not *scored) {
+            return postponeTimestep(true, scored ? Core::Status() : scored.error());
         }
 
         // Prune extension candidates down to maxBeamSize based on the raw score
@@ -599,8 +637,11 @@ bool LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
         // Create new label hypotheses from extension candidates
         buildNewBeamTime_.start();
         newBeam_.clear();
-        buildHypsFromExtensions(newBeam_);
+        status = buildHypsFromExtensions(newBeam_);
         buildNewBeamTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         // If there are already more than maxBeamSize outer hyps,
         // remove all inner hyps with a score that is worse than the worst score of the max-beam-size best outer hyps
@@ -859,7 +900,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
     }
 }
 
-bool LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics) {
+Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics) {
     for (size_t scorerIdx = 1ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
         Core::StopWatch::Scope scoreAndPruneTimer(scoreAndPruneExtensionsTimes_[scorerIdx]);
         auto const&            labelScorer = labelScorers_[scorerIdx];
@@ -877,7 +918,7 @@ bool LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(s
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = labelScorer->getScoreAccessors(scoringContexts_);
+            scoreAccessors = TRY(labelScorer->getScoreAccessors(scoringContexts_));
         }
 
         // Without this check, all extensions would be pruned as unscorable below and the timestep would end
@@ -937,21 +978,19 @@ bool LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(s
     return true;
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps) {
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps) {
     for (auto const& extension : extensions_) {
         auto const& baseHyp = innerHyps_[extension.baseHypIndex];
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         newScoringContexts.reserve(labelScorers_.size());
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
-                    baseHyp.scoringContexts[scorerIdx],
-                    extension.nextToken,
-                    extension.transitionType));
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(baseHyp.scoringContexts[scorerIdx], extension.nextToken, extension.transitionType)));
         }
 
         hyps.push_back({baseHyp, extension, newScoringContexts, lengthNormScale_});
     }
+    return Core::Status();
 }
 
 template<typename Element, typename ScoreFn>
@@ -961,11 +1000,17 @@ void LexiconfreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& eleme
             std::remove_if(
                     elements.begin(),
                     elements.end(),
-                    [](auto const& elem) { return Math::isinf(elem.score) or elem.score >= Core::Type<Score>::max; }),
+                    [](auto const& elem) { return isInfinite(elem.score); }),
             elements.end());
 
     if (elements.empty()) {
         return;
+    }
+
+    if (not histogramPruningEnabled_ and elements.size() > maxBeamSize) {
+        // Plain max beam size pruning: keep exactly the maxBeamSize best elements
+        std::nth_element(elements.begin(), elements.begin() + maxBeamSize, elements.end(), [&scoreFn](auto const& a, auto const& b) { return scoreFn(a) < scoreFn(b); });
+        elements.resize(maxBeamSize);
     }
 
     if (elements.size() <= maxBeamSize and relativeThreshold == Core::Type<Score>::max) {
@@ -995,7 +1040,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& eleme
         absoluteThreshold = lowerScore + relativeThreshold;
     }
 
-    // Prune by max beam size, approximated via a histogram instead of an exact nth_element
+    // Prune by max beam size, approximated via a histogram (unless enable-histogram-pruning is false, see above)
     if (elements.size() > maxBeamSize) {
         scoreHistogram_.clear();
         scoreHistogram_.setLimits(lowerScore, upperScore);
@@ -1128,6 +1173,28 @@ void LexiconfreeRNNTTimesyncBeamSearch::closeStepStatistics() {
 
     stepwiseStatisticsChannel_ << Core::XmlClose("search-step-stats");
     stepStatisticsOpen_ = false;
+}
+
+void LexiconfreeRNNTTimesyncBeamSearch::openSearchSteps() {
+    if (stepwiseStatisticsChannel_.isOpen()) {
+        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
+        searchStepsOpen_ = true;
+    }
+}
+
+void LexiconfreeRNNTTimesyncBeamSearch::closeSearchSteps() {
+    if (not searchStepsOpen_) {
+        return;
+    }
+    stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
+    searchStepsOpen_ = false;
+}
+
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::closeSearchStepsOnError(Core::Status status) {
+    if (not status.ok()) {
+        closeSearchSteps();
+    }
+    return status;
 }
 
 void LexiconfreeRNNTTimesyncBeamSearch::logStepStatistics() {

@@ -96,7 +96,7 @@ std::string OnnxInitUpdateScoreBundle::scorerOnnxName(std::string const& key) co
     return scorerOnnxModel_->mapping.getOnnxName(key);
 }
 
-OnnxNamedValuesRef OnnxInitUpdateScoreBundle::initialState(SessionInputs extraInputs) {
+Core::Expected<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::initialState(SessionInputs extraInputs) {
     std::vector<std::string> sessionOutputNames;
     std::vector<std::string> stateNames;
     {
@@ -104,19 +104,20 @@ OnnxNamedValuesRef OnnxInitUpdateScoreBundle::initialState(SessionInputs extraIn
         collectStateOutputs(initializerOutputToStateNameMap_, sessionOutputNames, stateNames);
     }
 
-    std::vector<Value> sessionOutputs;
     initializerSessionTime_.start();
-    stateInitializerOnnxModel_->session.run(std::move(extraInputs), sessionOutputNames, sessionOutputs);
+    auto runResult = stateInitializerOnnxModel_->session.run(std::move(extraInputs), sessionOutputNames);
     initializerSessionTime_.stop();
+    std::vector<Value> sessionOutputs = TRY(std::move(runResult));
 
     Core::StopWatch::Scope marshallingTimer(marshallingTime_);
-    return Core::ref(new OnnxNamedValues(std::move(stateNames), std::move(sessionOutputs)));
+    return std::make_shared<OnnxNamedValues>(std::move(stateNames), std::move(sessionOutputs));
 }
 
-std::vector<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::updatedStates(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
-                                                                         SessionInputs                          extraInputs) {
+Core::Expected<std::vector<OnnxNamedValuesRef>> OnnxInitUpdateScoreBundle::updatedStates(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
+                                                                                         SessionInputs                          extraInputs) {
+    std::vector<OnnxNamedValuesRef> newHiddenStates;
     if (hiddenStatesBatch.empty()) {
-        return {};
+        return newHiddenStates;
     }
 
     /*
@@ -133,16 +134,15 @@ std::vector<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::updatedStates(std::ve
     /*
      * Run session
      */
-    std::vector<Value> sessionOutputs;
     updaterSessionTime_.start();
-    stateUpdaterOnnxModel_->session.run(std::move(extraInputs), sessionOutputNames, sessionOutputs);
+    auto runResult = stateUpdaterOnnxModel_->session.run(std::move(extraInputs), sessionOutputNames);
     updaterSessionTime_.stop();
+    std::vector<Value> sessionOutputs = TRY(std::move(runResult));
 
     /*
      * Return resulting hidden states
      */
-    Core::StopWatch::Scope          marshallingTimer(marshallingTime_);
-    std::vector<OnnxNamedValuesRef> newHiddenStates;
+    Core::StopWatch::Scope marshallingTimer(marshallingTime_);
     newHiddenStates.reserve(hiddenStatesBatch.size());
     for (size_t b = 0ul; b < hiddenStatesBatch.size(); ++b) {
         std::vector<Value> stateValues;
@@ -150,16 +150,17 @@ std::vector<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::updatedStates(std::ve
         for (size_t i = 0ul; i < sessionOutputs.size(); ++i) {
             stateValues.push_back(sessionOutputs[i].slice(b, b + 1, 0));
         }
-        newHiddenStates.push_back(Core::ref(new OnnxNamedValues({stateNames.begin(), stateNames.end()}, std::move(stateValues))));
+        newHiddenStates.push_back(std::make_shared<OnnxNamedValues>(std::vector<std::string>(stateNames.begin(), stateNames.end()), std::move(stateValues)));
     }
 
     return newHiddenStates;
 }
 
-std::vector<std::shared_ptr<std::vector<Nn::Score>>> OnnxInitUpdateScoreBundle::scores(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
-                                                                                       SessionInputs                          extraInputs) {
+Core::Expected<std::vector<std::shared_ptr<std::vector<Nn::Score>>>> OnnxInitUpdateScoreBundle::scores(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
+                                                                                                       SessionInputs                          extraInputs) {
+    std::vector<std::shared_ptr<std::vector<Nn::Score>>> scoreVecs;
     if (hiddenStatesBatch.empty()) {
-        return {};
+        return scoreVecs;
     }
 
     /*
@@ -173,16 +174,15 @@ std::vector<std::shared_ptr<std::vector<Nn::Score>>> OnnxInitUpdateScoreBundle::
     /*
      * Run session
      */
-    std::vector<Value> sessionOutputs;
     scorerSessionTime_.start();
-    scorerOnnxModel_->session.run(std::move(extraInputs), {scorerScoresName_}, sessionOutputs);
+    auto runResult = scorerOnnxModel_->session.run(std::move(extraInputs), {scorerScoresName_});
     scorerSessionTime_.stop();
+    std::vector<Value> sessionOutputs = TRY(std::move(runResult));
 
     /*
      * Return resulting score vectors
      */
-    Core::StopWatch::Scope                               marshallingTimer(marshallingTime_);
-    std::vector<std::shared_ptr<std::vector<Nn::Score>>> scoreVecs;
+    Core::StopWatch::Scope marshallingTimer(marshallingTime_);
     scoreVecs.reserve(hiddenStatesBatch.size());
     for (size_t b = 0ul; b < hiddenStatesBatch.size(); ++b) {
         auto scoreVec = std::make_shared<std::vector<Nn::Score>>();

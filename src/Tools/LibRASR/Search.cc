@@ -22,6 +22,8 @@
 #include <Python/Search.hh>
 #include <Speech/ModelCombination.hh>
 
+#include "Errors.hh"
+
 // Return the lanuage model
 Lm::ScaledLanguageModel* getLanguageModel(Speech::ModelCombination& modelCombination) {
     return modelCombination.languageModel().get();
@@ -124,7 +126,9 @@ void bindSearchAlgorithm(py::module_& module) {
             "via `put_feature` or `put_features` and finally calling `finish_segment()`.\n"
             "Intermediate and final results can be retrieved via `get_current_best_traceback()`.\n"
             "There is also a convenience function `recognize_segment` that performs all\n"
-            "these steps in one go given an array of segment features.");
+            "these steps in one go given an array of segment features.\n\n"
+            "Errors, e.g. a failing model run, raise a `RuntimeError`. After an error, the current segment can't be continued:\n"
+            "until the next `enter_segment`, all other calls raise the same error without running the search again.");
 
     pySearchAlgorithm.def(
             py::init<const Core::Configuration&>(),
@@ -133,7 +137,7 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "enter_segment",
-            &SearchAlgorithm::enterSegment,
+            [](SearchAlgorithm& self, std::string const& name) { throwOnError(self.enterSegment(name)); },
             py::arg("name") = "",
             "Call at the beginning of a new segment.\n\n"
             "Opens a `segment` element in the log so that all messages until\n"
@@ -142,40 +146,42 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "finish_segment",
-            &SearchAlgorithm::finishSegment,
-            "Call after all features of the current segment have been passed");
+            [](SearchAlgorithm& self) { throwOnError(self.finishSegment()); },
+            "Call after all features of the current segment have been passed.");
 
     pySearchAlgorithm.def(
             "put_feature",
-            &SearchAlgorithm::putFeature,
+            [](SearchAlgorithm& self, py::array_t<f32> const& feature) { throwOnError(self.putFeature(feature)); },
             py::arg("feature_vector"),
             "Pass a single feature as a numpy array of shape [F] or [1, F].");
 
     pySearchAlgorithm.def(
             "put_features",
-            &SearchAlgorithm::putFeatures,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features) { throwOnError(self.putFeatures(features)); },
             py::arg("feature_array"),
             "Pass multiple features as a numpy array of shape [T, F] or [1, T, F].");
 
     pySearchAlgorithm.def(
             "get_current_best_traceback",
-            &SearchAlgorithm::getCurrentBestTraceback,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCurrentBestTraceback()); },
             "Get the best traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "get_common_prefix",
-            &SearchAlgorithm::getCommonPrefix,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCommonPrefix()); },
             "Get the stable traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "get_current_n_best_list",
-            &SearchAlgorithm::getCurrentNBestList,
+            [](SearchAlgorithm& self, size_t n) { return valueOrThrow(self.getCurrentNBestList(n)); },
             py::arg("n"),
             "Get a n-best list of tracebacks given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "recognize_segment",
-            &SearchAlgorithm::recognizeSegment,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, std::string const& name) {
+                return valueOrThrow(self.recognizeSegment(features, name));
+            },
             py::arg("features"),
             py::arg("name") = "",
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return the recognition result.\n\n"
@@ -184,7 +190,9 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
-            &SearchAlgorithm::recognizeSegmentNBest,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, size_t n, std::string const& name) {
+                return valueOrThrow(self.recognizeSegmentNBest(features, n, name));
+            },
             py::arg("features"),
             py::arg("n"),
             py::arg("name") = "",

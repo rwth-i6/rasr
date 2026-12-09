@@ -185,27 +185,28 @@ void CtcPrefixLabelScorer::logStatistics() const {
     ctcScorer_->logStatistics();
 }
 
-void CtcPrefixLabelScorer::signalNoMoreFeatures() {
-    ctcScorer_->signalNoMoreFeatures();
+Core::Status CtcPrefixLabelScorer::signalNoMoreFeatures() {
+    TRY(ctcScorer_->signalNoMoreFeatures());
     expectMoreFeatures_ = false;
     ctcScoreCollectionTime_.start();
-    setupCTCScores();
+    Core::Status status = setupCTCScores();
     ctcScoreCollectionTime_.stop();
+    return status;
 }
 
-void CtcPrefixLabelScorer::addInput(DataView const& input) {
-    ctcScorer_->addInput(input);
+Core::Status CtcPrefixLabelScorer::addInput(DataView const& input) {
+    return ctcScorer_->addInput(input);
 }
 
-void CtcPrefixLabelScorer::addInputs(DataView const& inputs, size_t nTimesteps) {
-    ctcScorer_->addInputs(inputs, nTimesteps);
+Core::Status CtcPrefixLabelScorer::addInputs(DataView const& inputs, size_t nTimesteps) {
+    return ctcScorer_->addInputs(inputs, nTimesteps);
 }
 
-ScoringContextRef CtcPrefixLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> CtcPrefixLabelScorer::getInitialScoringContext() {
     return Core::ref(new CtcPrefixScoringContext());
 }
 
-ScoringContextRef CtcPrefixLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> CtcPrefixLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     auto context = Core::ref(dynamic_cast<CtcPrefixScoringContext const*>(scoringContext.get()));
 
     std::vector<LabelIndex> newLabelSeq(context->labelSeq);
@@ -222,10 +223,10 @@ void CtcPrefixLabelScorer::resetInternal() {
     expectMoreFeatures_ = true;
 }
 
-std::optional<ScoreAccessorRef> CtcPrefixLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+Core::Expected<std::optional<ScoreAccessorRef>> CtcPrefixLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     if (expectMoreFeatures_) {
         countUncomputedAccessors();
-        return {};
+        return std::nullopt;
     }
 
     auto context = Core::ref(dynamic_cast<const CtcPrefixScoringContext*>(scoringContext.get()));
@@ -246,20 +247,20 @@ void CtcPrefixLabelScorer::logAdditionalStatistics() const {
     statisticsChannel_ << Core::XmlFull("ctc-score-collection-time", ctcScoreCollectionTime_.elapsedMilliseconds()) + Core::XmlAttribute("unit", "milliseconds");
 }
 
-void CtcPrefixLabelScorer::setupCTCScores() {
-    auto ctcScorerContext = ctcScorer_->getInitialScoringContext();
+Core::Status CtcPrefixLabelScorer::setupCTCScores() {
+    ScoringContextRef ctcScorerContext = TRY(ctcScorer_->getInitialScoringContext());
 
     // Collect score accessors for all timesteps
     std::vector<ScoreAccessorRef> scoreAccessors;
     while (true) {
-        auto scoreAccessor = ctcScorer_->getScoreAccessor(ctcScorerContext);
+        std::optional<ScoreAccessorRef> scoreAccessor = TRY(ctcScorer_->getScoreAccessor(ctcScorerContext));
         if (not scoreAccessor) {
             break;
         }
         scoreAccessors.push_back(*scoreAccessor);
 
         // Transition type and next token assumed to not influence the scoring context
-        ctcScorerContext = ctcScorer_->extendedScoringContext(ctcScorerContext, invalidLabelIndex, LABEL_TO_BLANK);
+        ctcScorerContext = TRY(ctcScorer_->extendedScoringContext(ctcScorerContext, invalidLabelIndex, LABEL_TO_BLANK));
     }
 
     // Write score values into matrix
@@ -270,6 +271,7 @@ void CtcPrefixLabelScorer::setupCTCScores() {
             ctcScores_->at(v, t) = scoreAccessors[t]->getScore(Nn::TransitionType::LABEL_TO_BLANK, v);
         }
     }
+    return Core::Status();
 }
 
 void CtcPrefixLabelScorer::finalizeScoringContext(CtcPrefixScoringContextRef const& scoringContext) const {

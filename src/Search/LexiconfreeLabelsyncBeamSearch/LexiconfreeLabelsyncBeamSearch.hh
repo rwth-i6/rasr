@@ -17,6 +17,7 @@
 #define LEXICONFREE_LABELSYNC_BEAM_SEARCH_HH
 
 #include <optional>
+#include <span>
 
 #include <Bliss/Lexicon.hh>
 #include <Core/Channel.hh>
@@ -47,7 +48,9 @@ public:
     static const Core::ParameterIntVector   paramMaxBeamSizes;
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterInt         paramSentenceEndLabelIndex;
+    static const Core::ParameterInt         paramMaxExtensionsPerHyp;
     static const Core::ParameterInt         paramCacheCleanupInterval;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterFloat       paramMaxLabelsPerTimestep;
@@ -62,15 +65,15 @@ public:
 
     Speech::ModelCombination::Mode  requiredModelCombination() const override;
     bool                            setModelCombination(Speech::ModelCombination const& modelCombination) override;
-    void                            enterSegment(Bliss::SpeechSegment const* = nullptr) override;
-    void                            finishSegment() override;
-    void                            putFeature(Nn::DataView const& feature) override;
-    void                            putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Status                    enterSegment(Bliss::SpeechSegment const* = nullptr) override;
+    Core::Status                    finishSegment() override;
+    Core::Status                    putFeature(Nn::DataView const& feature) override;
+    Core::Status                    putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
     Core::Ref<const Traceback>      getCurrentBestTraceback() const override;
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
-    bool                            decodeStep() override;
+    Core::Expected<bool>            decodeStep() override;
 
 protected:
     /*
@@ -151,11 +154,13 @@ private:
     Histogram           scoreHistogram_;
     Histogram           activeScoreHistogram_;
     Histogram           terminatedScoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     float               maxLabelsPerTimestep_;
     Nn::LabelIndex      sentenceEndLabelIndex_;
     Core::Choice::Value pruningStrategyType_;
     bool                recombinationEnabled_;
+    size_t              maxExtensionsPerHyp_;
     // Timing and beam statistics, per segment and per search step. Both are disabled unless a
     // target is configured.
     mutable Core::XmlChannel statisticsChannel_;
@@ -175,6 +180,11 @@ private:
     std::vector<LabelHypothesis>       newBeam_;
     std::vector<Nn::ScoringContextRef> scoringContexts_;
     std::vector<LabelHypothesis>       tempHypotheses_;
+
+    // Indices of all tokens and work buffers of `selectTokens`
+    std::vector<Nn::LabelIndex>                   allTokens_;
+    std::vector<std::pair<Score, Nn::LabelIndex>> tokenSelectionHeap_;
+    std::vector<Nn::LabelIndex>                   selectedTokens_;
 
     Core::StopWatch initializationTime_;
     Core::StopWatch featureProcessingTime_;
@@ -205,6 +215,7 @@ private:
     size_t currentSearchStep_;
     size_t totalTimesteps_;
     bool   finishedSegment_;
+    bool   searchStepsOpen_;  // Whether the `search-steps` element of the current segment is open
 
     template<typename Element>
     bool matchesHypothesisFilter(Element const& element, HypothesisFilter filter) const;
@@ -229,7 +240,7 @@ private:
      * subsequent scorers, apply intermediate pruning after each scorer.
      * Populates `extensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    bool scoreAndPruneExtensions();
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
      * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
@@ -242,6 +253,13 @@ private:
      * pre-pruning by score while they are created.
      */
     void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+
+    /*
+     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
+     * plus the tokens that can't be ranked by it (no dense score or transition not scored, sentence-end with separate pruning).
+     * If the tokens can't or need not be limited, all tokens are returned. The result is valid until the next call.
+     */
+    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing extension candidates.
@@ -264,7 +282,7 @@ private:
      * Carries over terminated hypotheses from the current beam and adds new ones from extensions.
      * Populates `newBeam_`.
      */
-    void buildNewBeamFromExtensions();
+    Core::Status buildNewBeamFromExtensions();
 
     /*
      * Open the per-step statistics element before the first statistic of a step is written, and
@@ -273,6 +291,16 @@ private:
      */
     void openStepStatistics();
     void closeStepStatistics();
+
+    /*
+     * The `search-steps` element wraps the step statistics of one segment in the stepwise statistics channel.
+     * `closeSearchSteps` does nothing if the element isn't open.
+     */
+    void openSearchSteps();
+    void closeSearchSteps();
+
+    // A segment with a failed step can't be continued, so close its `search-steps` element. Returns `status`.
+    Core::Status closeSearchStepsOnError(Core::Status status);
 
     /*
      * Log the per-step statistics and debug output for the current beam.

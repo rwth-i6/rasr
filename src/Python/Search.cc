@@ -38,11 +38,23 @@ SearchAlgorithm::~SearchAlgorithm() {
     closeSegmentLog();
 }
 
+template<typename F>
+auto SearchAlgorithm::interruptible(F&& f) -> decltype(f()) {
+    try {
+        return f();
+    }
+    catch (py::error_already_set&) {
+        status_ = Core::Status(Core::StatusCode::Cancelled, "Segment interrupted by a python exception, start a new one with enter_segment");
+        closeSegmentLog();
+        throw;
+    }
+}
+
 Speech::ModelCombination& SearchAlgorithm::modelCombination() {
     return modelCombination_;
 }
 
-void SearchAlgorithm::enterSegment(std::string const& name) {
+Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
     if (segmentOpen_) {
         warning() << "enter_segment was called while segment " << segmentIndex_ << " is still open; closing it implicitly";
         closeSegmentLog();
@@ -55,21 +67,36 @@ void SearchAlgorithm::enterSegment(std::string const& name) {
     clog() << open;
     segmentOpen_ = true;
 
-    searchAlgorithm_->enterSegment();
+    lastCommonPrefix_.reset();
+    cutTrace_.reset();
+
+    status_ = interruptible([&] { return searchAlgorithm_->enterSegment(); });
+    return status_;
 }
 
-void SearchAlgorithm::finishSegment() {
+Core::Status SearchAlgorithm::finishSegment() {
+    if (not status_.ok()) {
+        // The segment already failed, so don't run the search on it again
+        closeSegmentLog();
+        return status_;
+    }
+
     // Run the search first so that its statistics are logged inside the segment element
-    searchAlgorithm_->finishSegment();
+    status_ = interruptible([&] { return searchAlgorithm_->finishSegment(); });
 
     if (not segmentOpen_) {
         warning() << "finish_segment was called without a matching enter_segment";
-        return;
+        return status_;
     }
     closeSegmentLog();
+    return status_;
 }
 
-void SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
+Core::Status SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
+    if (not status_.ok()) {
+        return status_;
+    }
+
     size_t F = 0ul;
     if (feature.ndim() == 2) {
         if (feature.shape(0) != 1) {
@@ -84,10 +111,15 @@ void SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
         error() << "Received feature vector of invalid dim " << feature.ndim() << "; should be 1 or 2";
     }
 
-    searchAlgorithm_->putFeature({feature, F});
+    status_ = interruptible([&] { return searchAlgorithm_->putFeature({feature, F}); });
+    return status_;
 }
 
-void SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
+Core::Status SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
+    if (not status_.ok()) {
+        return status_;
+    }
+
     size_t T = 0ul;
     size_t F = 0ul;
     if (features.ndim() == 3) {
@@ -105,26 +137,45 @@ void SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
         error() << "Received feature tensor of invalid dim " << features.ndim() << "; should be 2 or 3";
     }
 
-    searchAlgorithm_->putFeatures({features, T * F}, T);
+    status_ = interruptible([&] { return searchAlgorithm_->putFeatures({features, T * F}, T); });
+    return status_;
 }
 
-Traceback SearchAlgorithm::getCurrentBestTraceback() {
-    searchAlgorithm_->decodeManySteps();
+Core::Expected<Traceback> SearchAlgorithm::getCurrentBestTraceback() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback());
 }
 
-Traceback SearchAlgorithm::getCommonPrefix() {
-    searchAlgorithm_->decodeManySteps();
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix()->performTraceback());
+Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
+    TRY(decode());
+    lastCommonPrefix_ = searchAlgorithm_->getCommonPrefix();
+    if (not lastCommonPrefix_) {
+        return Traceback{};
+    }
+    return searchTracebackToPythonTraceback(lastCommonPrefix_->performTraceback());
 }
 
-std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
-    searchAlgorithm_->decodeManySteps();
+Core::Status SearchAlgorithm::cutTracesBeforeCommonPrefix() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    if (lastCommonPrefix_) {
+        searchAlgorithm_->cutTracesBefore(lastCommonPrefix_);
+        cutTrace_ = lastCommonPrefix_;
+    }
+    return Core::Status();
+}
+
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
+    TRY(decode());
 
     auto lattice = searchAlgorithm_->getCurrentBestWordLattice();
 
+    // Searches without LM (e.g. the lexicon-free ones) have no scale to undo
+    auto const lmScale = modelCombination_.languageModel() ? modelCombination_.languageModel()->scale() : 1.0;
+
     // Use Flf functions to convert search lattice to n-best lattice
-    auto flfLattice   = convertSearchLatticeToFlf(lexicon_, lattice, latticeHandler_.get(), "", modelCombination_.languageModel()->scale());
+    auto flfLattice   = convertSearchLatticeToFlf(lexicon_, lattice, latticeHandler_.get(), "", lmScale);
     auto mapLattice   = Flf::mapInput(flfLattice, Flf::MapToLemma);
     auto nBestLattice = Flf::nbest(mapLattice, nBestSize, true);
 
@@ -134,6 +185,10 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
 
     auto amId = semiring->id("am");
     auto lmId = semiring->id("lm");
+
+    // The Flf lattice divides the LM part of the search lattice by the scale in its semiring. Multiply it back in to
+    // report the LM scores scaled, exactly as `getCurrentBestTraceback` does.
+    auto const flfLmScale = flfLattice->semiring()->scale(flfLattice->semiring()->id("lm"));
 
     std::vector<Traceback> result;
 
@@ -154,13 +209,13 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
 
         while (true) {
             auto nextState = nBestLattice->getState(arc->target());
-            auto endTime   = boundaries->time(nextState);
+            auto endTime   = boundaries->time(nextState->id());
 
             if (arc->input() != Fsa::Epsilon) {
                 auto label = alphabet->symbol(arc->input());
 
                 amScore += arc->score(amId);
-                lmScore += arc->score(lmId);
+                lmScore += arc->score(lmId) * flfLmScale;
 
                 tb.push_back({.lemma     = label,
                               .amScore   = amScore,
@@ -185,27 +240,46 @@ std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
     return result;
 }
 
-Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
-    enterSegment(name);
-    putFeatures(features);
-    finishSegment();
+Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
+    if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
+        closeSegmentLog();
+        return std::unexpected(status_);
+    }
     return getCurrentBestTraceback();
 }
 
-std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
-    enterSegment(name);
-    putFeatures(features);
-    finishSegment();
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
+    if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
+        closeSegmentLog();
+        return std::unexpected(status_);
+    }
     return getCurrentNBestList(nBestSize);
+}
+
+Core::Status SearchAlgorithm::decode() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    Core::Expected<unsigned> numSteps = interruptible([&] { return searchAlgorithm_->decodeManySteps(); });
+    if (not numSteps) {
+        status_ = numSteps.error();
+    }
+    return status_;
 }
 
 Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {
     std::vector<TracebackItem> result;
     result.reserve(traceback->size());
 
-    u32 prevTime = 0;
+    auto begin    = traceback->begin();
+    u32  prevTime = 0;
+    if (cutTrace_ and begin != traceback->end()) {
+        // After a cut, tracebacks start at the cut trace, whose word was already returned by `getCommonPrefix`
+        prevTime = begin->time;
+        ++begin;
+    }
 
-    for (auto it = traceback->begin(); it != traceback->end(); ++it) {
+    for (auto it = begin; it != traceback->end(); ++it) {
         if (not it->pronunciation or not it->pronunciation->lemma()) {
             continue;
         }

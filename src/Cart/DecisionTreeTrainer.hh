@@ -50,7 +50,7 @@ struct ExamplePtrRange {
     }
 };
 
-class Scorer : public Core::Component, public Core::ReferenceCounted {
+class Scorer : public Core::Component {
 public:
     Scorer(const Core::Configuration& config)
             : Core::Component(config) {}
@@ -81,7 +81,7 @@ public:
         operator()(examples, ExamplePtrRange(ExamplePtrList::const_iterator(), ExamplePtrList::const_iterator()), 0.0, score, dummy);
     }
 };
-typedef Core::Ref<const Scorer> ConstScorerRef;
+typedef std::shared_ptr<const Scorer> ConstScorerRef;
 
 /**
  * ID3, entropy gain

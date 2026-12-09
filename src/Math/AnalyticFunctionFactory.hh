@@ -26,7 +26,7 @@ class AnalyticFunctionFactory : public Core::Component {
     typedef AnalyticFunctionFactory Self;
 
 private:
-    typedef Core::Ref<const AnalyticFunction> AnalyticFunctionRef;
+    typedef std::shared_ptr<const AnalyticFunction> AnalyticFunctionRef;
 
     /** Prototype of a function declaration parser.
      *  @return is invalid if declaration at position @param position does not match the syntax.

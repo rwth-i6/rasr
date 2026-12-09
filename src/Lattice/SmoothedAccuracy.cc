@@ -164,7 +164,7 @@ ConstWordLatticeRef getSmoothedFrameStateAccuracy(ConstWordLatticeRef           
                                                   SmoothingFunction&            smoothing) {
     Core::Ref<SmoothedFrameStateAccuracyAutomaton> a(
             new SmoothedFrameStateAccuracyAutomaton(lattice, correct, alignmentGenerator, smoothing));
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(a->wordBoundaries());
     result->setFsa(Fsa::cache(a), WordLattice::accuracyFsa);
     return result;

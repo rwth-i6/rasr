@@ -29,6 +29,7 @@
 #include <Search/PersistentStateTree.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -221,6 +222,7 @@ private:
     std::vector<WithinWordExtensionCandidate> withinWordExtensions_;
     std::vector<WordEndExtensionCandidate>    wordEndExtensions_;
     std::vector<LabelHypothesis>              beam_;
+    mutable CommonPrefixCache                 commonPrefixCache_;
     std::vector<LabelHypothesis>              newBeam_;
     std::vector<LabelHypothesis>              wordEndHypotheses_;
     std::vector<Nn::ScoringContextRef>        scoringContexts_;

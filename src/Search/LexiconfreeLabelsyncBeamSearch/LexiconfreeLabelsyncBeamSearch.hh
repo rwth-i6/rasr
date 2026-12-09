@@ -29,6 +29,7 @@
 #include <Search/Histogram.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -73,6 +74,7 @@ public:
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
+    void                            cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) override;
     Core::Expected<bool>            decodeStep() override;
 
 protected:
@@ -173,6 +175,7 @@ private:
     std::vector<Core::Ref<Nn::LabelScorer>> labelScorers_;
     Bliss::LexiconRef                       lexicon_;
     std::vector<LabelHypothesis>            beam_;
+    mutable CommonPrefixCache               commonPrefixCache_;
 
     // Pre-allocated intermediate vectors
     std::vector<int>                   hypIndexToContextIndexMap_;

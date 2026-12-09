@@ -1654,6 +1654,19 @@ and intermediate results:
     best = search.get_current_best_traceback()      # final single-best result
     n_best = search.get_current_n_best_list(10)       # list of `n` Traceback objects
 
+In long segments, emit the stable prefix as it grows and then cut the search history before it, so that memory
+stays bounded. Results returned after a cut only contain the words after the cut point:
+
+.. code-block:: python
+
+    search.enter_segment()
+    for feature_chunk in feature_stream:
+        search.put_features(feature_chunk)
+        emit(search.get_common_prefix())          # new stable words since the last cut
+        search.cut_traces_before_common_prefix()  # drop everything before them
+    search.finish_segment()
+    emit(search.get_current_best_traceback())     # the remaining words after the last cut
+
 **SearchAlgorithm methods:**
 
 * ``SearchAlgorithm(config)`` : construct and initialize everything (lexicon, acoustic/language model, label
@@ -1666,6 +1679,12 @@ and intermediate results:
   ``Traceback`` (list of ``TracebackItem``). Safe to call mid-segment for streaming/partial results.
 * ``get_common_prefix()`` : return the ``Traceback`` of the stable common prefix shared by all currently active
   hypotheses (the part of the result that cannot change anymore, even before the segment ends).
+* ``cut_traces_before_common_prefix()`` : drop the search history before the result of the last
+  ``get_common_prefix()``, so that memory and the cost of tracebacks stay bounded in long segments, e.g. when
+  streaming a whole call without a segmenter. Afterwards, ``get_common_prefix()`` and
+  ``get_current_best_traceback()`` only return the words after that prefix, and the entries of
+  ``get_current_n_best_list()`` only reach back to it, with their times shifted by its time. Does nothing if
+  ``get_common_prefix()`` hasn't been called in this segment.
 * ``get_current_n_best_list(n)`` : return a list of up to ``n`` ``Traceback`` objects.
 * ``recognize_segment(features)`` : convenience method equivalent to ``enter_segment`` + ``put_features`` +
   ``finish_segment`` + ``get_current_best_traceback`` in one call. ``features`` has shape ``[T, F]`` or ``[1, T, F]``.

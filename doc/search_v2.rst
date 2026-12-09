@@ -1198,6 +1198,11 @@ caches (splitting/merging/rebasing state across beam search steps) without quadr
   representation/caching strategy is used. Use ``lstm`` for simple recurrent states; the ``transformer*``
   variants implement KV-cache tree management, with the ``-16bit``/``-8bit`` variants storing the cache in
   reduced precision to save memory. Default ``lstm``.
+* ``state-manager.num-merge-threads`` (int, ``transformer*`` state managers only): number of threads that copy
+  the cached states into the batched input tensors before each step, split by state variable. Values above 1
+  keep ``num-merge-threads - 1`` threads alive per label scorer. They only run between model calls, so a
+  process uses at most ``max(intra-op-num-threads, num-merge-threads)`` cores at a time. Default ``1`` (no
+  extra threads).
 * ``start-labels`` (int list): initial context/history tokens fed for the very first step. Default: unset,
   i.e. no initial context tokens.
 * ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): as above. Default ``false``.

@@ -217,21 +217,11 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_python_segment_order_mod_name", &Bliss::CorpusDescription::paramPythonSegmentOrderModName)
             .def_readonly_static("param_python_segment_order_config", &Bliss::CorpusDescription::paramPythonSegmentOrderConfig);
 
-    py::class_<Bliss::ProgressReportingVisitorAdaptor, Bliss::CorpusVisitor>(m, "ProgressReportingVisitorAdaptor")
-            .def("set_visitor", &Bliss::ProgressReportingVisitorAdaptor::setVisitor, py::keep_alive<1, 2>())
-            .def("enter_corpus", &Bliss::ProgressReportingVisitorAdaptor::enterCorpus)
-            .def("leave_corpus", &Bliss::ProgressReportingVisitorAdaptor::leaveCorpus)
-            .def("enter_recording", &Bliss::ProgressReportingVisitorAdaptor::enterRecording)
-            .def("leave_recording", &Bliss::ProgressReportingVisitorAdaptor::leaveRecording)
-            .def("visit_segment", &Bliss::ProgressReportingVisitorAdaptor::visitSegment)
-            .def("visit_speech_segment", &Bliss::ProgressReportingVisitorAdaptor::visitSpeechSegment);
-
     py::class_<Core::StringExpression>(m, "StringExpression")
             .def(py::init<>())
             .def("is_constant", &Core::StringExpression::isConstant)
             .def("has_variable", &Core::StringExpression::hasVariable)
             .def("value", &Core::StringExpression::value)
-            .def("is_constant", &Core::StringExpression::isConstant)
             .def("set_variable", &Core::StringExpression::setVariable)
             .def("set_variables", &Core::StringExpression::setVariables)
             .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear)

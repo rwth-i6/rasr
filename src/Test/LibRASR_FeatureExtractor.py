@@ -14,17 +14,18 @@ import librasr
 DATA_DIR = Path(__file__).resolve().parent / "data" / "librispeech_single_segment"
 CORPUS_FILE = DATA_DIR / "corpus.xml.gz"
 FLOW_FILE = DATA_DIR / "feature.flow"
+MULTISTREAM_FLOW_FILE = DATA_DIR / "multistream.flow"  # port "features": two streams; port "doubled": the second alone
 AUDIO_FILE = DATA_DIR / "8288-274162-0066.wav"
 SAMPLE_SCALE = 3.0517578125e-05  # "scale" node in feature.flow, 1 / 2**15
 
 
-def make_config() -> librasr.Configuration:
+def make_config(flow_file: Path = FLOW_FILE) -> librasr.Configuration:
     config = librasr.Configuration()
     config.set("*.log.channel", "nil")
     config.set("lib-rasr.corpus.file", str(CORPUS_FILE))
     config.set("lib-rasr.corpus.audio-dir", str(DATA_DIR))
     config.set("lib-rasr.corpus.allow-empty-whitelist", "true")
-    config.set("lib-rasr.feature-extractor.feature-extraction.file", str(FLOW_FILE))
+    config.set("lib-rasr.feature-extractor.feature-extraction.file", str(flow_file))
     return config
 
 
@@ -61,8 +62,8 @@ class CollectingFeatureExtractor(librasr.FeatureExtractor):
 
 
 class FeatureExtractorTest(unittest.TestCase):
-    def extract(self, extractor_class=CollectingFeatureExtractor):
-        config = make_config()
+    def extract(self, extractor_class=CollectingFeatureExtractor, flow_file=FLOW_FILE):
+        config = make_config(flow_file)
         config.set_selection("lib-rasr.feature-extractor")
         extractor = extractor_class(config)
         visitor = librasr.SpeechCorpusVisitor(make_config())
@@ -211,6 +212,72 @@ class FeatureExtractorTest(unittest.TestCase):
         run_corpus(visitor)
         self.assertGreater(len(counts), 0)
 
+
+    def test_aggregate_port_gives_one_stream_per_aggregated_vector(self):
+        rate, samples = read_wav_samples()
+
+        class Streams(librasr.FeatureExtractor):
+            def __init__(self, config):
+                super().__init__(config, True)
+                self.streams = []
+
+            def process_feature(self, feature):
+                self.streams.append([list(stream) for stream in feature])
+
+        extractor = self.extract(Streams, MULTISTREAM_FLOW_FILE)
+        self.assertEqual(len(extractor.streams), len(samples))
+        for index in (0, 1000, len(samples) - 1):
+            scaled, doubled = extractor.streams[index]
+            self.assertAlmostEqual(scaled[0], samples[index] * SAMPLE_SCALE, places=7)
+            self.assertEqual(doubled[0], 2 * scaled[0])
+
+    def test_data_source_get_data_returns_the_aggregate(self):
+        config = make_config(MULTISTREAM_FLOW_FILE)
+        config.set_selection("lib-rasr.feature-extractor.feature-extraction")
+        source = librasr.DataSource(config, True)
+        for key, value in (("input-file", str(AUDIO_FILE)), ("start-time", "0.0"), ("end-time", "0.01"), ("track", "0")):
+            source.set_parameter(key, value)
+        source.configure_all()
+        aggregate = source.get_data(source.get_output("features"))
+        self.assertIsInstance(aggregate, librasr.AggregateVectorF32)
+        self.assertEqual(len(aggregate), 2)
+        scaled, doubled = (vector.to_list() for vector in aggregate)
+        self.assertEqual(doubled, [2 * value for value in scaled])
+        feature = librasr.Feature(aggregate)
+        self.assertEqual(feature.num_streams(), 2)
+        self.assertEqual(list(feature[1]), doubled)
+
+    def test_process_segment_pulls_a_second_port_through_data_source(self):
+        class TwoPorts(librasr.FeatureExtractor):
+            def __init__(self, config):
+                super().__init__(config, True)
+                self.main = []
+                self.doubled = []
+
+            def process_feature(self, feature):
+                self.main.append(feature[0][0])
+
+            def process_segment(self, segment):
+                super().process_segment(segment)  # pulls the main port, "features"
+                source = self.data_source()
+                port = source.get_output("doubled")
+                while feature := source.get_feature(port):
+                    self.doubled.append(feature.main_stream()[0])
+                self.last = feature
+
+        extractor = self.extract(TwoPorts, MULTISTREAM_FLOW_FILE)
+        self.assertTrue(extractor.last.is_eos())
+        self.assertGreater(len(extractor.main), 0)
+        self.assertEqual(extractor.doubled, [2 * value for value in extractor.main])
+
+    def test_data_source_outlives_python_reference_only_with_the_extractor(self):
+        config = make_config()
+        config.set_selection("lib-rasr.feature-extractor")
+        extractor = CollectingFeatureExtractor(config)
+        source = extractor.data_source()
+        self.assertIsInstance(source, librasr.DataSource)
+        del extractor  # reference_internal keeps the extractor alive while the source is referenced
+        self.assertEqual(source.output_name(source.get_output("features")), "features")
 
 if __name__ == "__main__":
     unittest.main()

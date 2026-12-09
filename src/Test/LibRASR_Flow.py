@@ -325,6 +325,72 @@ class FlowTest(unittest.TestCase):
         network.put_data(port_in, librasr.VectorF32([1.0]))
         self.assertEqual(network.get_data(port_out).to_list(), [2.0])
 
+    def test_mm_feature_stream_access(self):
+        feature = librasr.MmFeature(0)
+        feature.add(librasr.FeatureVector([1.0]))
+        feature.add(librasr.FeatureVector([2.0, 3.0]))
+        self.assertEqual(len(feature), 2)
+        self.assertEqual(list(feature[0]), [1.0])
+        self.assertEqual(list(feature[1]), [2.0, 3.0])
+        self.assertEqual([list(stream) for stream in feature], [[1.0], [2.0, 3.0]])
+        with self.assertRaises(IndexError):
+            feature[2]
+
+    def test_aggregate_vector(self):
+        first, second = librasr.VectorF32([1.0, 2.0]), librasr.VectorF32([3.0])
+        aggregate = librasr.AggregateVectorF32([first, second], 0.5, 0.6)
+        self.assertIsInstance(aggregate, librasr.Timestamp)
+        self.assertEqual((aggregate.start_time(), aggregate.end_time()), (0.5, 0.6))
+        self.assertEqual(len(aggregate), 2)
+        self.assertIsInstance(aggregate[1], librasr.VectorF32)
+        self.assertEqual([vector.to_list() for vector in aggregate], [[1.0, 2.0], [3.0]])
+        with self.assertRaises(IndexError):
+            aggregate[2]
+        with self.assertRaises(TypeError):
+            aggregate[0] = second  # read-only, like the vectors
+        self.assertTrue(aggregate[0].is_same_object(first))  # holds the vectors, no copies
+        self.assertEqual(len(librasr.AggregateVectorF32([])), 0)
+        self.assertNotEqual(librasr.AggregateVectorF32.datatype_name, librasr.VectorF32.datatype_name)
+
+    def test_feature_from_aggregate_has_one_stream_per_vector(self):
+        aggregate = librasr.AggregateVectorF32([librasr.VectorF32([1.0, 2.0]), librasr.VectorF32([3.0])], 0.5, 0.6)
+        taken = librasr.Feature()
+        taken.take(aggregate)
+        for feature in (librasr.Feature(aggregate), taken):
+            self.assertEqual([list(stream) for stream in feature], [[1.0, 2.0], [3.0]])
+            self.assertEqual((feature.timestamp().start_time(), feature.timestamp().end_time()), (0.5, 0.6))
+        # taking copies shared data, so the aggregate and its vectors are unchanged
+        self.assertEqual([vector.to_list() for vector in aggregate], [[1.0, 2.0], [3.0]])
+
+    def test_put_and_get_aggregates_through_a_network(self):
+        config = librasr.Configuration()
+        config.set("*.log.channel", "nil")
+        network = librasr.Network(config, False)
+        network.build_from_string(
+            """
+            <network name="network">
+              <in name="in"/>
+              <out name="out"/>
+              <node name="split" filter="generic-disaggregation-vector-f32"/>
+              <node name="join" filter="generic-aggregation-vector-f32"/>
+              <link from="network:in" to="split"/>
+              <link from="split:0" to="join:0"/>
+              <link from="join" to="network:out"/>
+            </network>
+            """
+        )
+        port_in, port_out = network.get_input("in"), network.get_output("out")
+        attributes = librasr.Attributes()
+        attributes.set("datatype", librasr.AggregateVectorF32.datatype_name)
+        network.put_attributes(port_in, attributes)
+        network.configure()
+        network.put_data(port_in, librasr.AggregateVectorF32([librasr.VectorF32([1.0], 0.0, 0.1), librasr.VectorF32([2.0], 0.0, 0.1)], 0.0, 0.1))
+        data = network.get_data(port_out)
+        # split forwards component 0 of the aggregate put in (with its own times), join wraps it into a new aggregate
+        self.assertIsInstance(data, librasr.AggregateVectorF32)  # not a bare Data
+        self.assertEqual([vector.to_list() for vector in data], [[1.0]])
+        self.assertEqual((data.start_time(), data.end_time()), (0.0, 0.1))
+
 
 if __name__ == "__main__":
     unittest.main()

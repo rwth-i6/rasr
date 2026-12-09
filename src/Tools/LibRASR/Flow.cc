@@ -29,6 +29,7 @@
 #include <Flow/InputNode.hh>
 #include <Flow/Link.hh>
 #include <Flow/Module.hh>
+#include <Flow/TypedAggregate.hh>
 #include <Flow/Vector.hh>
 #include <Speech/Module.hh>
 
@@ -185,6 +186,34 @@ void bindFlow(py::module_& m) {
     bindFlowVector<std::complex<f32>>(m, "VectorComplexF32");
     bindFlowVector<std::complex<f64>>(m, "VectorComplexF64");
 
+    // Flow::TypedAggregate<Flow::Vector<f32>>, what a "generic-aggregation-vector-f32" node outputs: one
+    // VectorF32 per input, merged frame by frame. Speech::Feature turns it into one stream per vector.
+    // Read-only from Python, like the vectors it holds.
+    using FlowFeature = Speech::Feature::FlowFeature;
+    py::class_<FlowFeature, Flow::Timestamp, Flow::DataPtr<FlowFeature>>(m, "AggregateVectorF32")
+            .def(py::init([](const std::vector<Flow::DataPtr<Speech::Feature::FlowVector>>& vectors) {
+                     auto* aggregate = new FlowFeature();
+                     aggregate->assign(vectors.begin(), vectors.end());
+                     return Flow::DataPtr<FlowFeature>(aggregate);
+                 }),
+                 py::arg("vectors"))
+            .def(py::init([](const std::vector<Flow::DataPtr<Speech::Feature::FlowVector>>& vectors, Flow::Time startTime, Flow::Time endTime) {
+                     auto* aggregate = new FlowFeature();
+                     aggregate->assign(vectors.begin(), vectors.end());
+                     aggregate->setStartTime(startTime);
+                     aggregate->setEndTime(endTime);
+                     return Flow::DataPtr<FlowFeature>(aggregate);
+                 }),
+                 py::arg("vectors"), py::arg("start_time"), py::arg("end_time"))
+            .def("__len__", [](const FlowFeature& self) { return self.size(); })
+            .def("__getitem__", [](const FlowFeature& self, size_t index) {
+                if (index >= self.size())
+                    throw py::index_error();
+                return self[index];
+            })
+            .def("__iter__", [](const FlowFeature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def_property_readonly_static("datatype_name", [](py::object) { return FlowFeature::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.");
+
     // Read-only from Python: Mm::Feature holds its streams as TsRef<const Vector> and may share one vector
     // between streams, features and C++ consumers, so writing into a stream would change all of them.
     py::class_<Mm::Feature::Vector, Core::TsRef<Mm::Feature::Vector>>(m, "FeatureVector", py::buffer_protocol())
@@ -210,7 +239,16 @@ void bindFlow(py::module_& m) {
             .def("clear", &Mm::Feature::clear)
             .def("main_stream", &Mm::Feature::mainStream)
             .def("set_number_of_streams", &Mm::Feature::setNumberOfStreams)
-            .def("num_streams", &Mm::Feature::nStreams);
+            .def("num_streams", &Mm::Feature::nStreams)
+            .def("__len__", &Mm::Feature::nStreams, "Number of streams.")
+            .def(
+                    "__getitem__", [](const Mm::Feature& self, size_t index) {
+                        if (index >= self.nStreams())
+                            throw py::index_error();
+                        return self[index];
+                    },
+                    "The stream at `index` (0 is the main stream).")
+            .def("__iter__", [](const Mm::Feature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>());
 
     py::class_<Speech::Feature, Mm::Feature, Core::Ref<Speech::Feature>>(m, "Feature")
             .def(py::init<>())

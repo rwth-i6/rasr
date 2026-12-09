@@ -25,6 +25,12 @@ public:
     using Speech::FeatureExtractor::setFeatureDescription;
 };
 
+// Publicist class that exposes the protected DataExtractor::dataSource to pybind11.
+class PublicDataExtractor : public Speech::DataExtractor {
+public:
+    using Speech::DataExtractor::dataSource;
+};
+
 // Trampoline class that forwards virtual C++ callbacks to overrides on Python
 // subclasses of FeatureExtractor.
 class PyFeatureExtractor : public Speech::FeatureExtractor {
@@ -60,7 +66,12 @@ void bindFeatureExtractor(py::module_& m) {
             .def("enter_recording", &Speech::DataExtractor::enterRecording)
             .def("enter_segment", &Speech::DataExtractor::enterSegment)
             .def("leave_segment", &Speech::DataExtractor::leaveSegment)
-            .def("process_segment", &Speech::DataExtractor::processSegment);
+            .def("process_segment", &Speech::DataExtractor::processSegment)
+            .def(
+                    "data_source", [](Speech::DataExtractor& self) { return (self.*(&PublicDataExtractor::dataSource))().get(); },
+                    py::return_value_policy::reference_internal,
+                    "The feature-extraction network (a DataSource). Valid as long as the extractor; set up for the current segment "
+                    "inside process_segment, where other output ports than the main one can be pulled with get_feature/get_data.");
 
     py::class_<Speech::FeatureExtractor, Speech::DataExtractor, PyFeatureExtractor>(m, "FeatureExtractor",
                                                                                     "Corpus processor that runs the feature-extraction flow network on each segment and passes every feature to process_feature. Override set_feature_description, process_feature and process_segment in a subclass. The Segment passed to process_segment is owned by the corpus parser and is only valid during the call; the Feature objects passed to process_feature are reference counted and may be kept.")

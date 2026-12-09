@@ -849,9 +849,9 @@ class Aligner::WordLatticeBuilder::Converter : public Fsa::DfsState {
     typedef Fsa::DfsState Precursor;
 
 private:
-    Fsa::StaticAutomaton*              t_;              /**< lattice acoustic fsa to build */
-    Lattice::WordBoundaries*           wordBoundaries_; /**< word boundaries to build */
-    Am::ConstAllophoneStateAlphabetRef allophoneStateAlphabet_;
+    Fsa::StaticAutomaton*                    t_;              /**< lattice acoustic fsa to build */
+    std::shared_ptr<Lattice::WordBoundaries> wordBoundaries_; /**< word boundaries to build */
+    Am::ConstAllophoneStateAlphabetRef       allophoneStateAlphabet_;
 
     struct StateInfo {
         TimeframeIndex time_;          /**< current timeframe */
@@ -944,7 +944,7 @@ public:
               Am::ConstAllophoneStateAlphabetRef allophoneStateAlphabet)
             : Precursor(allophoneToLemmaPronunciationTransducer),
               t_(new Fsa::StaticAutomaton()),
-              wordBoundaries_(new Lattice::WordBoundaries()),
+              wordBoundaries_(std::make_shared<Lattice::WordBoundaries>()),
               allophoneStateAlphabet_(allophoneStateAlphabet) {}
 
     Lattice::ConstWordLatticeRef build() {
@@ -967,7 +967,7 @@ public:
 
         Fsa::ConstAutomatonRef t           = Fsa::removeEpsilons(Core::ref(t_));
         Lattice::WordLattice*  wordLattice = new Lattice::WordLattice;
-        wordLattice->setWordBoundaries(Core::ref(wordBoundaries_));
+        wordLattice->setWordBoundaries(wordBoundaries_);
         wordLattice->setFsa(Fsa::ConstAutomatonRef(t), Lattice::WordLattice::acousticFsa);
 
         Lattice::ConstWordLatticeRef result = Lattice::normalize(Lattice::ConstWordLatticeRef(wordLattice));

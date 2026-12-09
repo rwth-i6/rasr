@@ -21,10 +21,10 @@ namespace Lattice {
 // MorphismAutomaton: base class
 class MorphismAutomaton : public Fsa::SlaveAutomaton {
 protected:
-    mutable Core::Ref<WordBoundaries> mappedWordBoundaries_;
+    mutable std::shared_ptr<WordBoundaries> mappedWordBoundaries_;
 
 public:
-    MorphismAutomaton(Fsa::ConstAutomatonRef, Core::Ref<WordBoundaries>);
+    MorphismAutomaton(Fsa::ConstAutomatonRef, std::shared_ptr<WordBoundaries>);
     virtual ~MorphismAutomaton() {}
 
     virtual std::string describe() const {
@@ -32,8 +32,8 @@ public:
     }
 };
 
-MorphismAutomaton::MorphismAutomaton(Fsa::ConstAutomatonRef    fsa,
-                                     Core::Ref<WordBoundaries> mappedWordBoundaries)
+MorphismAutomaton::MorphismAutomaton(Fsa::ConstAutomatonRef          fsa,
+                                     std::shared_ptr<WordBoundaries> mappedWordBoundaries)
         : Fsa::SlaveAutomaton(fsa),
           mappedWordBoundaries_(mappedWordBoundaries) {}
 
@@ -42,23 +42,23 @@ class UnaryMorphismAutomaton : public MorphismAutomaton {
     typedef MorphismAutomaton Precursor;
 
 protected:
-    Core::Ref<const WordBoundaries> wordBoundaries_;
-    Fsa::ConstMappingRef            morphism_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
+    Fsa::ConstMappingRef                  morphism_;
 
 public:
     UnaryMorphismAutomaton(Fsa::ConstAutomatonRef,
-                           Core::Ref<const WordBoundaries>,
+                           std::shared_ptr<const WordBoundaries>,
                            Fsa::ConstMappingRef,
-                           Core::Ref<WordBoundaries>);
+                           std::shared_ptr<WordBoundaries>);
     virtual ~UnaryMorphismAutomaton() {}
 
     virtual Fsa::ConstStateRef getState(Fsa::StateId s) const;
 };
 
-UnaryMorphismAutomaton::UnaryMorphismAutomaton(Fsa::ConstAutomatonRef          fsa,
-                                               Core::Ref<const WordBoundaries> wordBoundaries,
-                                               Fsa::ConstMappingRef            morphism,
-                                               Core::Ref<WordBoundaries>       mappedWordBoundaries)
+UnaryMorphismAutomaton::UnaryMorphismAutomaton(Fsa::ConstAutomatonRef                fsa,
+                                               std::shared_ptr<const WordBoundaries> wordBoundaries,
+                                               Fsa::ConstMappingRef                  morphism,
+                                               std::shared_ptr<WordBoundaries>       mappedWordBoundaries)
         : Precursor(fsa, mappedWordBoundaries),
           wordBoundaries_(wordBoundaries),
           morphism_(morphism) {}
@@ -68,11 +68,11 @@ Fsa::ConstStateRef UnaryMorphismAutomaton::getState(Fsa::StateId s) const {
     return Fsa::SlaveAutomaton::getState(s);
 }
 
-ConstWordLatticeRef resolveMorphism(ConstWordLatticeRef             l,
-                                    Core::Ref<const WordBoundaries> wordBoundaries,
-                                    Fsa::ConstMappingRef            morphism) {
-    Core::Ref<WordBoundaries> _wordBoundaries(new WordBoundaries());
-    WordLattice*              result = new WordLattice;
+ConstWordLatticeRef resolveMorphism(ConstWordLatticeRef                   l,
+                                    std::shared_ptr<const WordBoundaries> wordBoundaries,
+                                    Fsa::ConstMappingRef                  morphism) {
+    auto         _wordBoundaries = std::make_shared<WordBoundaries>();
+    WordLattice* result          = new WordLattice;
     result->setWordBoundaries(_wordBoundaries);
     for (size_t i = 0; i < l->nParts(); ++i) {
         MorphismAutomaton* f = new UnaryMorphismAutomaton(
@@ -86,23 +86,23 @@ class NaryMorphismAutomaton : public MorphismAutomaton {
     typedef MorphismAutomaton Precursor;
 
 protected:
-    Core::Vector<Core::Ref<const WordBoundaries>> wordBoundaries_;
-    Core::Vector<Fsa::ConstMappingRef>            morphisms_;
+    Core::Vector<std::shared_ptr<const WordBoundaries>> wordBoundaries_;
+    Core::Vector<Fsa::ConstMappingRef>                  morphisms_;
 
 public:
     NaryMorphismAutomaton(Fsa::ConstAutomatonRef,
-                          const Core::Vector<Core::Ref<const WordBoundaries>>&,
+                          const Core::Vector<std::shared_ptr<const WordBoundaries>>&,
                           const Core::Vector<Fsa::ConstMappingRef>&,
-                          Core::Ref<WordBoundaries>);
+                          std::shared_ptr<WordBoundaries>);
     virtual ~NaryMorphismAutomaton() {}
 
     virtual Fsa::ConstStateRef getState(Fsa::StateId s) const;
 };
 
-NaryMorphismAutomaton::NaryMorphismAutomaton(Fsa::ConstAutomatonRef                               fsa,
-                                             const Core::Vector<Core::Ref<const WordBoundaries>>& wordBoundaries,
-                                             const Core::Vector<Fsa::ConstMappingRef>&            morphisms,
-                                             Core::Ref<WordBoundaries>                            mappedWordBoundaries)
+NaryMorphismAutomaton::NaryMorphismAutomaton(Fsa::ConstAutomatonRef                                     fsa,
+                                             const Core::Vector<std::shared_ptr<const WordBoundaries>>& wordBoundaries,
+                                             const Core::Vector<Fsa::ConstMappingRef>&                  morphisms,
+                                             std::shared_ptr<WordBoundaries>                            mappedWordBoundaries)
         : Precursor(fsa, mappedWordBoundaries),
           wordBoundaries_(wordBoundaries),
           morphisms_(morphisms) {}
@@ -129,11 +129,11 @@ Fsa::ConstStateRef NaryMorphismAutomaton::getState(Fsa::StateId s) const {
     return fsa_->getState(s);
 }
 
-ConstWordLatticeRef resolveNaryMorphism(ConstWordLatticeRef                                  l,
-                                        const Core::Vector<Core::Ref<const WordBoundaries>>& wordBoundaries,
-                                        const Core::Vector<Fsa::ConstMappingRef>&            morphisms) {
-    Core::Ref<WordBoundaries> _wordBoundaries(new WordBoundaries());
-    WordLattice*              result = new WordLattice();
+ConstWordLatticeRef resolveNaryMorphism(ConstWordLatticeRef                                        l,
+                                        const Core::Vector<std::shared_ptr<const WordBoundaries>>& wordBoundaries,
+                                        const Core::Vector<Fsa::ConstMappingRef>&                  morphisms) {
+    auto         _wordBoundaries = std::make_shared<WordBoundaries>();
+    WordLattice* result          = new WordLattice();
     result->setWordBoundaries(_wordBoundaries);
     for (size_t i = 0; i < l->nParts(); ++i) {
         MorphismAutomaton* f = new NaryMorphismAutomaton(

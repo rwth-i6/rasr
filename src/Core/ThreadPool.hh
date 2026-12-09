@@ -17,6 +17,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -54,6 +55,18 @@ public:
         return new NullMapper();
     }
     void map(const T& t) {}
+    void reset() {}
+};
+
+// Mapper that just runs the submitted function
+class FunctionMapper {
+public:
+    FunctionMapper* clone() const {
+        return new FunctionMapper();
+    }
+    void map(std::function<void()> const& f) {
+        f();
+    }
     void reset() {}
 };
 

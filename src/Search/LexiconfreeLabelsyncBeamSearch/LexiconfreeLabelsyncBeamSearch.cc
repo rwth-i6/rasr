@@ -488,6 +488,18 @@ Core::Ref<const LatticeTrace> LexiconfreeLabelsyncBeamSearch::getCommonPrefix() 
     return prefix;
 }
 
+void LexiconfreeLabelsyncBeamSearch::cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+    if (not trace) {
+        return;
+    }
+    std::vector<Core::Ref<LatticeTrace>> traces(beam_.size());
+    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+        traces[hypIndex] = beam_[hypIndex].trace;
+    }
+    // The traces belong to the search, which only hands them out as const
+    cutHistoryBefore(const_cast<LatticeTrace&>(*trace), traces);
+}
+
 Core::Expected<bool> LexiconfreeLabelsyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
         return false;

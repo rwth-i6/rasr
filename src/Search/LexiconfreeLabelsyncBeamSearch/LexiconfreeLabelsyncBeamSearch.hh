@@ -74,6 +74,7 @@ public:
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
+    void                            cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) override;
     Core::Expected<bool>            decodeStep() override;
 
 protected:

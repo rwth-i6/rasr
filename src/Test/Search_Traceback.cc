@@ -194,3 +194,28 @@ TEST(Search, Traceback, CommonPrefixAfterACutBeyondThePreviousPrefix) {
     EXPECT_EQ(cache.commonPrefix({a, b}).get(), later.get());
     EXPECT_EQ(times(a->performTraceback()), std::string("5 6"));
 }
+
+TEST(Search, Traceback, CutDropsHistoryKeptByRecombinedHypotheses) {
+    auto old = extend(start(), 1);
+    auto cut = extend(old, 2);
+    // Hypotheses that branched off before `cut` and were recombined into `cut` and into a later trace
+    cut->sibling  = extend(old, 2);
+    auto head     = extend(cut, 3);
+    head->sibling = extend(extend(old, 2), 3);
+    EXPECT_EQ(old->refCount(), 4u);
+
+    Search::cutHistoryBefore(*cut, {head});
+
+    EXPECT_EQ(old->refCount(), 1u);  // Only held here
+    EXPECT_EQ(times(head->performTraceback()), std::string("2 3"));
+}
+
+TEST(Search, Traceback, DefaultCutDropsTheSiblingsOfTheCutTrace) {
+    auto old     = extend(start(), 1);
+    auto cut     = extend(old, 2);
+    cut->sibling = extend(old, 2);
+
+    CuttingSearch().cutTracesBefore(cut);
+
+    EXPECT_EQ(old->refCount(), 1u);
+}

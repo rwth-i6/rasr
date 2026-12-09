@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "Traceback.hh"
@@ -146,6 +147,29 @@ public:
 private:
     Core::Ref<LatticeTrace> prefix_;
 };
+
+/*
+ * Drop the history before `trace`, which all `traces` must descend from, e.g. their common prefix. Resets the
+ * predecessor of `trace` and the siblings of all traces from `traces` back to `trace`. Recombined hypotheses that don't
+ * descend from `trace` are attached as siblings there, and through them the whole history before `trace` would stay
+ * reachable.
+ */
+inline void cutHistoryBefore(LatticeTrace& trace, std::vector<Core::Ref<LatticeTrace>> const& traces) {
+    trace.predecessor.reset();
+    trace.sibling.reset();
+    std::unordered_set<LatticeTrace const*> visited;
+    for (auto const& head : traces) {
+        LatticeTrace* current = head.get();
+        while (current and current != &trace) {
+            bool isNew = visited.insert(current).second;
+            if (not isNew) {
+                break;  // Another head's walk already continued from here
+            }
+            current->sibling.reset();
+            current = current->predecessor.get();
+        }
+    }
+}
 
 }  // namespace Search
 

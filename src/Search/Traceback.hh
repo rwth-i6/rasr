@@ -141,8 +141,8 @@ public:
      * state and it is traced back along predecessors and siblings until ending up at a trace with empty predecessor
      * which represents the initial state.
      *
-     * This requires that all paths lead back to a single initial trace with empty predecessor, which
-     * `SearchAlgorithmV2::cutTracesBefore` can break (see there).
+     * This requires that all paths lead back to a single initial trace with empty predecessor (see also
+     * `SearchAlgorithmV2::cutTracesBefore`).
      * It's also required that this trace itself does have a predecessor, i.e. initial and final
      * state in the lattice are different.
      */

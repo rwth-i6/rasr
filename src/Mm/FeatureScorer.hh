@@ -17,6 +17,7 @@
 
 #include <Core/Component.hh>
 #include <Core/Dependency.hh>
+#include <mutex>
 #include <vector>
 #include "Feature.hh"
 #include "Types.hh"
@@ -264,7 +265,7 @@ public:
 
     // Every returned cached scorer must be released by calling uncacheScorer as soon as it is not needed any more
     CachedContextScorer cacheScorer(Core::Ref<const Feature> feature, u32 nEmissions) {
-        Core::MutexLock                                                                                    lock(&mutex_);
+        std::lock_guard<std::mutex>                                                                        lock(mutex_);
         Core::HashMap<Core::Ref<const Feature>, std::pair<CachedContextScorer, u64>, ScorerHash>::iterator it = map_.find(feature);
         if (it != map_.end()) {
             CachedContextScorer ret = it->second.first;
@@ -279,7 +280,7 @@ public:
     FeatureScorer::Scorer uncacheScorer(Core::Ref<const Feature> feature, CachedContextScorer cachedScorer) {
         FeatureScorer::Scorer ret = cachedScorer->scorer();
         const_cast<CachedFeatureScorer::CachedContextScorerOverlay&>(*cachedScorer).setScorer(FeatureScorer::Scorer());
-        Core::MutexLock                                                                                    lock(&mutex_);
+        std::lock_guard<std::mutex>                                                                        lock(mutex_);
         Core::HashMap<Core::Ref<const Feature>, std::pair<CachedContextScorer, u64>, ScorerHash>::iterator it = map_.find(feature);
         if (it != map_.end())
             return ret;
@@ -294,13 +295,13 @@ public:
     }
 
     void clear() {
-        Core::MutexLock lock(&mutex_);
+        std::lock_guard<std::mutex> lock(mutex_);
         map_.clear();
         epoch_ = 0;
     }
 
 private:
-    Core::Mutex                                                                              mutex_;
+    std::mutex                                                                               mutex_;
     u64                                                                                      maxSize_, epoch_;
     Core::HashMap<Core::Ref<const Feature>, std::pair<CachedContextScorer, u64>, ScorerHash> map_;
     std::map<u64, Core::Ref<const Feature>>                                                  epochMap_;

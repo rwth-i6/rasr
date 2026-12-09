@@ -21,12 +21,12 @@
 #include <Core/Hash.hh>
 #include <Core/Parameter.hh>
 #include <Core/StringUtilities.hh>
-#include <Core/Thread.hh>
 #include <Core/Utility.hh>
 #include <Core/XmlStream.hh>
 #include <fstream>
 #include <iostream>
 #include <list>
+#include <mutex>
 
 namespace Core {
 
@@ -157,8 +157,7 @@ public:
  * Singleton: this class must be instantiated only once.
  */
 
-class Channel::Manager : public Configurable,
-                         private Core::Mutex {
+class Channel::Manager : public Configurable {
 private:
     static const Core::ParameterInt paramBlockedTargetBufferLimit;
 
@@ -169,7 +168,12 @@ private:
     TargetMap                               targets_;
     typedef std::list<Channel::Target*>     TargetList;
     TargetList                              ttyTargets_;
-    Channel::Target*                        createTarget(TargetType, const Core::Configuration&, const std::string& defaultFilename);
+    std::mutex                              mutex_;
+
+    /** Requires mutex_ to be held by the caller. */
+    Channel::Target* createTarget(TargetType, const Core::Configuration&, const std::string& defaultFilename);
+    /** Requires mutex_ to be held by the caller. */
+    void flushAllLocked();
 
 public:
     Manager(const Core::Configuration&, bool outputXmlHeader);

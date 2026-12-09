@@ -35,8 +35,7 @@ namespace Flow {
  *   - addUnresolvedAttribute(key, value) - adds a new attribute
  *   - unresolvedAttributes() - returns the stored attributes
  */
-class AbstractNode : public virtual Core::Component  //, public Core::Thread
-{
+class AbstractNode : public virtual Core::Component {
     friend class Network;
 
 public:

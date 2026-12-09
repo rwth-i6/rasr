@@ -11,7 +11,6 @@ target_sources(
             SearchSpace.cc
             SearchSpaceHelpers.cc
             SearchSpaceStatistics.cc
-            SimpleThreadPool.cc
             Trace.cc
 )
 

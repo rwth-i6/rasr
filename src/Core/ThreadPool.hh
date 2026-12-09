@@ -15,11 +15,14 @@
 #ifndef _CORE_THREAD_POOL_HH
 #define _CORE_THREAD_POOL_HH
 
+#include <condition_variable>
 #include <deque>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include <Core/Assertions.hh>
-#include <Core/Thread.hh>
 #include <Core/Types.hh>
 
 namespace Core {
@@ -54,30 +57,6 @@ public:
     void reset() {}
 };
 
-template<class Pool>
-class ThreadPoolThread : public Thread {
-public:
-    typedef typename Pool::Mapper Mapper;
-
-    ThreadPoolThread(Pool* pool, Mapper* mapper)
-            : pool_(pool),
-              mapper_(mapper) {}
-    virtual ~ThreadPoolThread() {}
-
-    void run() {
-        while (pool_->executeTask(mapper_))
-            ;
-        pool_->threadTerminated(this);
-    }
-    Mapper* getMapper() {
-        return mapper_;
-    }
-
-private:
-    Pool*   pool_;
-    Mapper* mapper_;
-};
-
 /**
  * Thread pool implementation used by ThreadPool.
  * Implementation is inspired and partly adapted from
@@ -90,146 +69,126 @@ public:
     typedef M                       Mapper;
     typedef R                       Reducer;
     typedef ThreadPoolImpl<T, M, R> Self;
-    typedef ThreadPoolThread<Self>  WorkerThread;
 
     ThreadPoolImpl()
-            : active_threads_(0),
-              running_threads_(0),
+            : activeThreads_(0),
               terminate_(false) {}
+    ThreadPoolImpl(const ThreadPoolImpl&)            = delete;
+    ThreadPoolImpl& operator=(const ThreadPoolImpl&) = delete;
     ~ThreadPoolImpl() {
-        for (typename std::vector<WorkerThread*>::iterator t = threads_.begin(); t != threads_.end(); ++t) {
-            delete (*t)->getMapper();
-            delete *t;
+        shutdown();
+    }
+
+    void init(u32 numThreads, const Mapper& mapper) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        verify_eq(threads_.size(), 0);
+        // All mappers exist before the first thread starts, so mappers_ does not reallocate under a running thread.
+        for (u32 t = 0; t < numThreads; ++t) {
+            mappers_.emplace_back(mapper.clone());
+            mappers_.back()->reset();
+        }
+        // A new thread counts as active until it finds no task to run.
+        activeThreads_ = numThreads;
+        for (u32 t = 0; t < numThreads; ++t) {
+            threads_.emplace_back(&Self::workerLoop, this, mappers_[t].get());
         }
     }
 
-    void init(u32 num_threads, const Mapper& mapper) volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        verify_eq(self->threads_.size(), 0);
-        active_threads_ = 0;
-        for (u32 t = 0; t < num_threads; ++t) {
-            self->threads_.push_back(new WorkerThread(const_cast<Self*>(this), mapper.clone()));
-            self->threads_.back()->getMapper()->reset();
-            ++active_threads_;
-            ++running_threads_;
-            self->threads_.back()->start();
-        }
-    }
-
-    void reset() volatile {
+    void reset() {
         wait();
-        LockingPointer<Self> self(*this, monitor_);
-        for (u32 t = 0; t < self->threads_.size(); ++t) {
-            self->threads_[t]->getMapper()->reset();
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& mapper : mappers_) {
+            mapper->reset();
         }
     }
 
-    void submit(const Task& task) volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        self->tasks_.push_back(task);
-        self->new_task_.signal();
-    }
-
-    void wait() const volatile {
-        // remove the volatile flag from this
-        LockingPointer<const Self> self(*this, monitor_);
-        while (self->active_threads_ > 0 || !self->tasks_.empty()) {
-            self->thread_idle_.wait(self.getMutex());
+    void submit(const Task& task) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            tasks_.push_back(task);
         }
+        newTask_.notify_one();
     }
 
-    void shutdown() {
-        wait();
-        terminateThreads();
+    void wait() const {
+        std::unique_lock<std::mutex> lock(mutex_);
+        threadIdle_.wait(lock, [this] { return activeThreads_ == 0 && tasks_.empty(); });
     }
 
     /**
-     * execute the given task.
-     * called by the worker threads.
+     * Waits for all tasks to be finished, then stops and joins all threads.
+     * Calling it again does nothing.
      */
-    bool executeTask(Mapper* mapper) volatile {
-        Task task;
-        bool have_task = false;
+    void shutdown() {
+        wait();
         {
-            LockingPointer<Self> self(*this, monitor_);
-            if (self->terminate_)
-                return false;
-
-            while (self->tasks_.empty()) {
-                if (self->terminate_) {
-                    return false;
-                }
-                else {
-                    --active_threads_;
-                    self->thread_idle_.broadcast();
-                    self->new_task_.wait(self.getMutex());
-                    ++active_threads_;
-                }
-            }
-            task = self->tasks_.front();
-            self->tasks_.pop_front();
-            have_task = true;
+            std::lock_guard<std::mutex> lock(mutex_);
+            terminate_ = true;
         }
-        if (have_task) {
-            mapper->map(task);
-        }
-        return true;
-    }
-
-    void threadTerminated(WorkerThread*) volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        --active_threads_;
-        --running_threads_;
-        self->thread_idle_.broadcast();
+        newTask_.notify_all();
+        // Destroying a std::jthread joins it.
+        threads_.clear();
     }
 
     void combine(Reducer* reducer) {
         wait();
-        for (u32 t = 0; t < threads_.size(); ++t) {
-            reducer->reduce(threads_[t]->getMapper());
+        for (auto& mapper : mappers_) {
+            reducer->reduce(mapper.get());
         }
     }
 
-    u32 numRunningThreads() const volatile {
-        return active_threads_;
+    u32 numRunningThreads() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return activeThreads_;
     }
 
-    u32 numWaitingTasks() const volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        return self->tasks_.size();
+    u32 numWaitingTasks() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return tasks_.size();
     }
 
-    bool empty() const volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        return self->tasks_.empty();
+    bool empty() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return tasks_.empty();
     }
 
 private:
-    void terminateThreads() volatile {
-        LockingPointer<Self> self(*this, monitor_);
-        self->terminate_ = true;
-        self->new_task_.broadcast();
-        while (running_threads_ > 0) {
-            self->thread_idle_.wait(self.getMutex());
-        }
-        for (typename std::vector<WorkerThread*>::iterator t = self->threads_.begin(); t != self->threads_.end(); ++t) {
-            (*t)->wait();
+    // Declared before threads_, so that the threads are joined before their mappers are destroyed.
+    std::vector<std::unique_ptr<Mapper>> mappers_;
+    std::deque<Task>                     tasks_;
+    // Number of threads that are not waiting for a new task. Guarded by mutex_, like all other members except threads_.
+    u32                             activeThreads_;
+    bool                            terminate_;
+    mutable std::mutex              mutex_;
+    mutable std::condition_variable threadIdle_;
+    std::condition_variable         newTask_;
+    // Only touched by the thread that owns the pool (init and shutdown).
+    std::vector<std::jthread> threads_;
+
+    /**
+     * Main loop of a worker thread: runs tasks until the pool is shut down.
+     */
+    void workerLoop(Mapper* mapper) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (true) {
+            while (tasks_.empty() && !terminate_) {
+                --activeThreads_;
+                threadIdle_.notify_all();
+                newTask_.wait(lock);
+                ++activeThreads_;
+            }
+            if (terminate_) {
+                --activeThreads_;
+                threadIdle_.notify_all();
+                return;
+            }
+            Task task = std::move(tasks_.front());
+            tasks_.pop_front();
+            lock.unlock();
+            mapper->map(task);
+            lock.lock();
         }
     }
-
-    std::vector<WorkerThread*> threads_;
-    std::deque<Task>           tasks_;
-    // active threads is accessed by multiple threads
-    volatile u32      active_threads_;
-    volatile u32      running_threads_;
-    bool              terminate_;
-    mutable Mutex     monitor_;
-    mutable Condition thread_idle_;
-    mutable Condition new_task_;
-
-private:
-    ThreadPoolImpl(const ThreadPoolImpl&);
-    void operator=(const ThreadPoolImpl&);
 };
 
 /**

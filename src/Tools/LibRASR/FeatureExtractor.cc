@@ -31,20 +31,48 @@ public:
     using Speech::DataExtractor::dataSource;
 };
 
-// Trampoline class that forwards virtual C++ callbacks to overrides on Python
-// subclasses of FeatureExtractor.
+// Trampoline class that forwards every overridable virtual of FeatureExtractor (its own and those inherited from
+// DataExtractor and CorpusProcessor) to overrides on Python subclasses. signOn is left out: it wires the extractor
+// and its network into the visitor and is not a callback.
 class PyFeatureExtractor : public Speech::FeatureExtractor {
 public:
     PyFeatureExtractor(const Core::Configuration& c, bool loadFromFile = true)
             : Core::Component(c), Speech::FeatureExtractor(c, loadFromFile) {}
+    void enterCorpus(Bliss::Corpus* c) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "enter_corpus", enterCorpus, c);
+    }
+    void leaveCorpus(Bliss::Corpus* c) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "leave_corpus", leaveCorpus, c);
+    }
+    void enterRecording(Bliss::Recording* r) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "enter_recording", enterRecording, r);
+    }
+    void leaveRecording(Bliss::Recording* r) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "leave_recording", leaveRecording, r);
+    }
+    void enterSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "enter_segment", enterSegment, s);
+    }
+    void processSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "process_segment", processSegment, s);
+    }
+    void leaveSegment(Bliss::Segment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "leave_segment", leaveSegment, s);
+    }
+    void enterSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "enter_speech_segment", enterSpeechSegment, s);
+    }
+    void processSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "process_speech_segment", processSpeechSegment, s);
+    }
+    void leaveSpeechSegment(Bliss::SpeechSegment* s) override {
+        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "leave_speech_segment", leaveSpeechSegment, s);
+    }
     void setFeatureDescription(const Mm::FeatureDescription& description) override {
         PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "set_feature_description", setFeatureDescription, description);
     }
     void processFeature(Core::Ref<const Speech::Feature> feature) override {
         PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "process_feature", processFeature, feature);
-    }
-    void processSegment(Bliss::Segment* segment) override {
-        PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "process_segment", processSegment, segment);
     }
 };
 
@@ -57,26 +85,36 @@ void bindFeatureExtractor(py::module_& m) {
             .def_readonly_static("dimension_attribute", &Mm::FeatureDescription::nameDimension)
             .def_readonly_static("port_name_attribute", &Mm::FeatureDescription::namePortName);
 
-    // No constructor: DataExtractor has no trampoline, so a Python subclass would be ignored by C++. Subclass
-    // FeatureExtractor instead.
-    py::class_<Speech::DataExtractor, Speech::CorpusProcessor>(m, "DataExtractor")
-            .def("sign_on", &Speech::DataExtractor::signOn, py::keep_alive<2, 1>())
-            .def("enter_corpus", &Speech::DataExtractor::enterCorpus)
-            .def("leave_corpus", &Speech::DataExtractor::leaveCorpus)
-            .def("enter_recording", &Speech::DataExtractor::enterRecording)
-            .def("enter_segment", &Speech::DataExtractor::enterSegment)
-            .def("leave_segment", &Speech::DataExtractor::leaveSegment)
-            .def("process_segment", &Speech::DataExtractor::processSegment)
+    // DataExtractor is not bound: nothing takes or returns one, and a FeatureExtractor subclass that overrides
+    // process_segment covers it (raw Flow data through data_source()). FeatureExtractor is therefore registered
+    // directly on CorpusProcessor, with DataExtractor's methods defined here.
+    py::class_<Speech::FeatureExtractor, Speech::CorpusProcessor, PyFeatureExtractor>(
+            m, "FeatureExtractor",
+            "Corpus processor that runs the feature-extraction flow network on each segment and passes every feature to "
+            "process_feature. Subclass it and override process_feature, set_feature_description, process_segment or the "
+            "enter_*/leave_* callbacks. Overrides of enter_segment, leave_segment, enter_corpus and leave_corpus must call "
+            "super(): the base methods initialize and finalize the network for each segment and log statistics. To work "
+            "on raw Flow data or on other output ports than the main one, override process_segment and pull from "
+            "data_source() with get_data/get_feature. The Segment passed to the callbacks is owned by the corpus parser "
+            "and is only valid during the call; the Feature objects passed to process_feature are reference counted and "
+            "may be kept.")
+            .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
+            .def("sign_on", &Speech::FeatureExtractor::signOn, py::keep_alive<2, 1>())
+            .def("enter_corpus", &Speech::FeatureExtractor::enterCorpus)
+            .def("leave_corpus", &Speech::FeatureExtractor::leaveCorpus)
+            .def("enter_recording", &Speech::FeatureExtractor::enterRecording)
+            .def("leave_recording", &Speech::FeatureExtractor::leaveRecording)
+            .def("enter_segment", &Speech::FeatureExtractor::enterSegment)
+            .def("process_segment", &Speech::FeatureExtractor::processSegment)
+            .def("leave_segment", &Speech::FeatureExtractor::leaveSegment)
+            .def("enter_speech_segment", &Speech::FeatureExtractor::enterSpeechSegment)
+            .def("process_speech_segment", &Speech::FeatureExtractor::processSpeechSegment)
+            .def("leave_speech_segment", &Speech::FeatureExtractor::leaveSpeechSegment)
+            .def("process_feature", &PublicFeatureExtractor::processFeature)
+            .def("set_feature_description", &PublicFeatureExtractor::setFeatureDescription)
             .def(
-                    "data_source", [](Speech::DataExtractor& self) { return (self.*(&PublicDataExtractor::dataSource))().get(); },
+                    "data_source", [](Speech::FeatureExtractor& self) { return (self.*(&PublicDataExtractor::dataSource))().get(); },
                     py::return_value_policy::reference_internal,
                     "The feature-extraction network (a DataSource). Valid as long as the extractor; set up for the current segment "
                     "inside process_segment, where other output ports than the main one can be pulled with get_feature/get_data.");
-
-    py::class_<Speech::FeatureExtractor, Speech::DataExtractor, PyFeatureExtractor>(m, "FeatureExtractor",
-                                                                                    "Corpus processor that runs the feature-extraction flow network on each segment and passes every feature to process_feature. Override set_feature_description, process_feature and process_segment in a subclass. The Segment passed to process_segment is owned by the corpus parser and is only valid during the call; the Feature objects passed to process_feature are reference counted and may be kept.")
-            .def(py::init<const Core::Configuration&, bool>())
-            .def("process_segment", &Speech::FeatureExtractor::processSegment)
-            .def("process_feature", &PublicFeatureExtractor::processFeature)
-            .def("set_feature_description", &PublicFeatureExtractor::setFeatureDescription);
 }

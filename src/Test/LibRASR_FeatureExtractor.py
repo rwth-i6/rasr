@@ -193,10 +193,81 @@ class FeatureExtractorTest(unittest.TestCase):
         self.assertEqual(len(features), round(0.01 * rate))
         self.assertAlmostEqual(list(features[1].main_stream())[0], samples[1] * SAMPLE_SCALE, places=7)
 
-    def test_data_extractor_cannot_be_instantiated(self):
-        # DataExtractor has no trampoline: a Python subclass would be silently ignored by C++.
-        with self.assertRaises(TypeError):
-            librasr.DataExtractor(make_config(), True)
+    def test_all_corpus_callbacks_reach_python_overrides(self):
+        """Every overridable callback is forwarded, in the order the visitor calls them (not only the feature ones)."""
+        calls = []
+
+        class Tracing(librasr.FeatureExtractor):
+            def enter_corpus(self, corpus):
+                calls.append("enter_corpus")
+                super().enter_corpus(corpus)
+
+            def leave_corpus(self, corpus):
+                calls.append("leave_corpus")
+                super().leave_corpus(corpus)
+
+            def enter_recording(self, recording):
+                calls.append("enter_recording")
+                super().enter_recording(recording)
+
+            def leave_recording(self, recording):
+                calls.append("leave_recording")
+                super().leave_recording(recording)
+
+            def enter_speech_segment(self, segment):
+                calls.append("enter_speech_segment")
+                super().enter_speech_segment(segment)  # calls enter_segment
+
+            def enter_segment(self, segment):
+                calls.append("enter_segment")
+                super().enter_segment(segment)  # initializes the network
+
+            def process_speech_segment(self, segment):
+                calls.append("process_speech_segment")
+                super().process_speech_segment(segment)  # calls process_segment
+
+            def process_segment(self, segment):
+                calls.append("process_segment")
+                super().process_segment(segment)
+
+            def set_feature_description(self, description):
+                calls.append("set_feature_description")
+
+            def process_feature(self, feature):
+                if calls[-1] != "process_feature":
+                    calls.append("process_feature")
+
+            def leave_speech_segment(self, segment):
+                calls.append("leave_speech_segment")
+                super().leave_speech_segment(segment)  # calls leave_segment
+
+            def leave_segment(self, segment):
+                calls.append("leave_segment")
+                super().leave_segment(segment)
+
+        self.extract(Tracing)
+        self.assertEqual(
+            calls,
+            [
+                "enter_corpus",
+                "enter_recording",
+                "enter_speech_segment",
+                "enter_segment",
+                "process_speech_segment",
+                "process_segment",
+                "set_feature_description",
+                "process_feature",
+                "leave_speech_segment",
+                "leave_segment",
+                "leave_recording",
+                "leave_corpus",
+            ],
+        )
+
+    def test_data_extractor_is_not_bound(self):
+        # FeatureExtractor covers it; see the comment in FeatureExtractor.cc
+        self.assertFalse(hasattr(librasr, "DataExtractor"))
+        self.assertTrue(issubclass(librasr.FeatureExtractor, librasr.CorpusProcessor))
 
     def test_extractor_outlives_python_reference_while_signed_on(self):
         config = make_config()

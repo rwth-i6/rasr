@@ -20,6 +20,9 @@
 #include <stdexcept>
 #include <vector>
 
+#include <pybind11/complex.h>
+#include <pybind11/stl.h>
+
 // Before any Flow header: declares the Core::BinaryStream operators for std::complex that
 // Flow::Vector<std::complex<T>> needs.
 #include <Math/Complex.hh>
@@ -45,8 +48,8 @@ const char* const getDataDoc =
         "stops at either; then `data.is_ood()` tells whether more input may follow. Raises RuntimeError if nothing "
         "was produced (a node failed; see the RASR log), and IndexError for an invalid port.";
 
-// Publicist class that exposes Flow::Network's protected port checks. RASR require()s a valid port,
-// which aborts the process; the bindings check first and raise IndexError instead.
+// Publicist class that exposes Flow::Network's protected port checks. RASR require()s a valid and linked port
+// and data of the port's datatype, and aborts the process otherwise; the bindings check first and raise instead.
 struct NetworkPorts : public Flow::Network {
     using Flow::Network::validInputPort;
     using Flow::Network::validOutputPort;
@@ -55,6 +58,9 @@ struct NetworkPorts : public Flow::Network {
 void checkInputPort(Flow::Network const& network, Flow::PortId port) {
     if (!(network.*(&NetworkPorts::validInputPort))(port)) {
         throw py::index_error("invalid input port " + std::to_string(port));
+    }
+    if (!network.isInputLinked(port)) {
+        throw py::value_error("input port " + std::to_string(port) + " is not linked to any node of the network");
     }
 }
 
@@ -108,6 +114,34 @@ py::object getFeature(Speech::DataSource& source, Flow::PortId port) {
 }
 
 /*
+ * Build a Flow::TypedAggregate<Flow::Vector<f32>> from vectors given in Python. pybind11 turns a None element into
+ * an empty DataPtr, which points at the generic reference-counting sentinel rather than at a vector.
+ */
+Flow::DataPtr<Speech::Feature::FlowFeature> makeAggregate(std::vector<Flow::DataPtr<Speech::Feature::FlowVector>> const& vectors) {
+    for (auto const& vector : vectors) {
+        if (!vector) {
+            throw py::value_error("AggregateVectorF32: every element must be a VectorF32, not None");
+        }
+    }
+    auto* aggregate = new Speech::Feature::FlowFeature();
+    aggregate->assign(vectors.begin(), vectors.end());
+    return Flow::DataPtr<Speech::Feature::FlowFeature>(aggregate);
+}
+
+/*
+ * Flow data objects returned by get_data are shared by every link downstream of the node that produced them, so
+ * Python must not change their timestamps either. Shadows the setters Timestamp binds; plain Timestamps keep them.
+ */
+template<class C>
+void makeTimestampReadOnly(C& cls) {
+    for (const char* name : {"set_start_time", "set_end_time", "set_timestamp", "expand_timestamp", "invalidate_timestamp"}) {
+        cls.def(name, [](py::args, py::kwargs) {
+            throw py::type_error("Flow data is read-only; pass start_time and end_time to the constructor");
+        });
+    }
+}
+
+/*
  * Bind Flow::Vector<T>, the data type Flow nodes pass between each other (samples, feature vectors).
  * Read-only from Python: a node's output can be shared by several downstream links, so writing into
  * it would change the data for all of them. Supports the buffer protocol, so numpy.asarray() gives a
@@ -116,8 +150,8 @@ py::object getFeature(Speech::DataSource& source, Flow::PortId port) {
 template<class T>
 void bindFlowVector(py::module_& m, const char* name) {
     using V = Flow::Vector<T>;
-    py::class_<V, Flow::Timestamp, Flow::DataPtr<V>>(m, name, py::buffer_protocol())
-            .def(py::init<>())
+    py::class_<V, Flow::Timestamp, Flow::DataPtr<V>> cls(m, name, py::buffer_protocol());
+    cls.def(py::init<>())
             .def(py::init<const std::vector<T>&>(), py::arg("values"))
             .def(py::init<const std::vector<T>&, Flow::Time, Flow::Time>(), py::arg("values"), py::arg("start_time"), py::arg("end_time"))
             .def("__len__", [](const V& self) { return self.size(); })
@@ -130,6 +164,7 @@ void bindFlowVector(py::module_& m, const char* name) {
             .def("to_list", [](const V& self) { return std::vector<T>(self.begin(), self.end()); })
             .def_property_readonly_static("datatype_name", [](py::object) { return V::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.")
             .def_buffer([](V& self) { return py::buffer_info(self.data(), sizeof(T), py::format_descriptor<T>::format(), 1, {self.size()}, {sizeof(T)}, /*readonly=*/true); });
+    makeTimestampReadOnly(cls);
 }
 
 }  // namespace
@@ -145,7 +180,6 @@ void bindFlow(py::module_& m) {
             .def("is_ood", [](const Flow::Data& self) { return &self == Flow::Data::ood(); })
             .def("is_sentinel", [](const Flow::Data& self) { return Flow::Data::isSentinel(&self); })
             .def("is_same_object", [](Flow::Data& self, const Flow::Data* data) { return &self == data; })
-            .def("__eq__", &Flow::Data::operator==, py::is_operator())
             .def("datatype", &Flow::Data::datatype, py::return_value_policy::reference_internal);
 
     py::class_<Flow::Datatype>(m, "Datatype")
@@ -190,19 +224,14 @@ void bindFlow(py::module_& m) {
     // VectorF32 per input, merged frame by frame. Speech::Feature turns it into one stream per vector.
     // Read-only from Python, like the vectors it holds.
     using FlowFeature = Speech::Feature::FlowFeature;
-    py::class_<FlowFeature, Flow::Timestamp, Flow::DataPtr<FlowFeature>>(m, "AggregateVectorF32")
-            .def(py::init([](const std::vector<Flow::DataPtr<Speech::Feature::FlowVector>>& vectors) {
-                     auto* aggregate = new FlowFeature();
-                     aggregate->assign(vectors.begin(), vectors.end());
-                     return Flow::DataPtr<FlowFeature>(aggregate);
-                 }),
-                 py::arg("vectors"))
+    py::class_<FlowFeature, Flow::Timestamp, Flow::DataPtr<FlowFeature>> aggregate(m, "AggregateVectorF32");
+    aggregate
+            .def(py::init(&makeAggregate), py::arg("vectors"))
             .def(py::init([](const std::vector<Flow::DataPtr<Speech::Feature::FlowVector>>& vectors, Flow::Time startTime, Flow::Time endTime) {
-                     auto* aggregate = new FlowFeature();
-                     aggregate->assign(vectors.begin(), vectors.end());
-                     aggregate->setStartTime(startTime);
-                     aggregate->setEndTime(endTime);
-                     return Flow::DataPtr<FlowFeature>(aggregate);
+                     auto result = makeAggregate(vectors);
+                     result->setStartTime(startTime);
+                     result->setEndTime(endTime);
+                     return result;
                  }),
                  py::arg("vectors"), py::arg("start_time"), py::arg("end_time"))
             .def("__len__", [](const FlowFeature& self) { return self.size(); })
@@ -213,6 +242,7 @@ void bindFlow(py::module_& m) {
             })
             .def("__iter__", [](const FlowFeature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
             .def_property_readonly_static("datatype_name", [](py::object) { return FlowFeature::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.");
+    makeTimestampReadOnly(aggregate);
 
     // Read-only from Python: Mm::Feature holds its streams as TsRef<const Vector> and may share one vector
     // between streams, features and C++ consumers, so writing into a stream would change all of them.
@@ -232,36 +262,47 @@ void bindFlow(py::module_& m) {
 
     py::class_<Mm::Feature, Core::Ref<Mm::Feature>>(m, "MmFeature")
             .def(py::init<size_t>())
-            .def("add", (size_t(Mm::Feature::*)(const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add)
-            .def("add", (void(Mm::Feature::*)(size_t, const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add)
-            .def("set", (void(Mm::Feature::*)(size_t, const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::set)
-            .def("set", (void(Mm::Feature::*)(const std::vector<size_t>&, const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::set)
+            .def("add", (size_t(Mm::Feature::*)(const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add, py::arg("vector").none(false))
+            .def("add", (void(Mm::Feature::*)(size_t, const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add, py::arg("index"), py::arg("vector").none(false))
+            .def(
+                    "set", [](Mm::Feature& self, size_t index, const Core::TsRef<const Mm::Feature::Vector>& vector) {
+                        if (index >= self.nStreams())
+                            throw py::index_error();
+                        self.set(index, vector);
+                    },
+                    py::arg("index"), py::arg("vector").none(false))
+            .def("set", [](Mm::Feature& self, const std::vector<size_t>& indices, const Core::TsRef<const Mm::Feature::Vector>& vector) {
+                        for (size_t index : indices) {
+                            if (index >= self.nStreams())
+                                throw py::index_error();
+                        }
+                        self.set(indices, vector); }, py::arg("indices"), py::arg("vector").none(false))
             .def("clear", &Mm::Feature::clear)
-            .def("main_stream", &Mm::Feature::mainStream)
+            .def("main_stream", [](const Mm::Feature& self) {
+                        if (self.nStreams() == 0)
+                            throw py::index_error("feature has no streams");
+                        return self.mainStream(); })
             .def("set_number_of_streams", &Mm::Feature::setNumberOfStreams)
             .def("num_streams", &Mm::Feature::nStreams)
             .def("__len__", &Mm::Feature::nStreams, "Number of streams.")
-            .def(
-                    "__getitem__", [](const Mm::Feature& self, size_t index) {
+            .def("__getitem__", [](const Mm::Feature& self, size_t index) {
                         if (index >= self.nStreams())
                             throw py::index_error();
-                        return self[index];
-                    },
-                    "The stream at `index` (0 is the main stream).")
+                        return self[index]; }, "The stream at `index` (0 is the main stream).")
             .def("__iter__", [](const Mm::Feature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>());
 
     py::class_<Speech::Feature, Mm::Feature, Core::Ref<Speech::Feature>>(m, "Feature")
             .def(py::init<>())
-            .def(py::init<Flow::DataPtr<Speech::Feature::FlowVector>&>())
-            .def(py::init<Flow::DataPtr<Speech::Feature::FlowFeature>&>())
+            .def(py::init<Flow::DataPtr<Speech::Feature::FlowVector>&>(), py::arg("data").none(false))
+            .def(py::init<Flow::DataPtr<Speech::Feature::FlowFeature>&>(), py::arg("data").none(false))
             .def("set_timestamp", &Speech::Feature::setTimestamp)
             .def("timestamp", [](const Speech::Feature& self) {
                 const Flow::Timestamp& timestamp = self.timestamp();
                 return Flow::DataPtr<Flow::Timestamp>(new Flow::Timestamp(timestamp.startTime(), timestamp.endTime()));
             })
-            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowVector>&)) & Speech::Feature::take)
-            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowFeature>&)) & Speech::Feature::take)
-            .def("take", (bool(Speech::Feature::*)(Flow::DataPtr<Flow::Timestamp>&)) & Speech::Feature::take);
+            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowVector>&)) & Speech::Feature::take, py::arg("data").none(false))
+            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowFeature>&)) & Speech::Feature::take, py::arg("data").none(false))
+            .def("take", (bool(Speech::Feature::*)(Flow::DataPtr<Flow::Timestamp>&)) & Speech::Feature::take, py::arg("data").none(false));
 
     py::class_<Flow::AbstractNode>(m, "AbstractNode")
             .def_readonly_static("param_threaded", &Flow::AbstractNode::paramThreaded)
@@ -274,8 +315,6 @@ void bindFlow(py::module_& m) {
             .def("set_parameter", &Flow::AbstractNode::setParameter)
             .def("erase_output_attributes", &Flow::AbstractNode::eraseOutputAttributes)
             .def("configure", &Flow::AbstractNode::configure)
-            .def("work", &Flow::AbstractNode::work)
-            .def("get_remaining_data_len", &Flow::AbstractNode::getRemainingDataLen)
             .def("add_unresolved_parameter", &Flow::AbstractNode::addUnresolvedParameter)
             .def("unresolved_attributes", &Flow::AbstractNode::unresolvedAttributes, py::return_value_policy::reference_internal)
             .def("__lt__", &Flow::AbstractNode::operator<);
@@ -283,8 +322,7 @@ void bindFlow(py::module_& m) {
     py::class_<Flow::Node, Flow::AbstractNode>(m, "Node", py::multiple_inheritance())
             .def("get_input", &Flow::Node::getInput)
             .def("get_output", &Flow::Node::getOutput)
-            .def("configure", &Flow::Node::configure)
-            .def("work", &Flow::Node::work);
+            .def("configure", &Flow::Node::configure);
 
     py::class_<Flow::SourceNode, Flow::Node>(m, "SourceNode", py::multiple_inheritance())
             .def("get_output", &Flow::SourceNode::getOutput);
@@ -299,7 +337,6 @@ void bindFlow(py::module_& m) {
             .def_static("filter_name", &Flow::InputNode::filterName)
             .def("set_parameter", &Flow::InputNode::setParameter)
             .def("configure", &Flow::InputNode::configure)
-            .def("work", &Flow::InputNode::work)
             .def("set_byte_stream_appender", &Flow::InputNode::setByteStreamAppender)
             .def("get_eos", &Flow::InputNode::getEOS)
             .def("set_eos", &Flow::InputNode::setEOS)
@@ -347,7 +384,9 @@ void bindFlow(py::module_& m) {
                         self.activateOutput(port); }, py::arg("port"))
             .def("put_data", [](Flow::Network& self, Flow::PortId port, const Flow::DataPtr<Flow::Data>& data) {
                         checkInputPort(self, port);
-                        return self.putData(port, data.get()); }, py::arg("port"), py::arg("data"), "Put data, or the Data.eos()/Data.ood() sentinel, on input `port`. The network keeps a reference while the data is queued.")
+                        if (!self.acceptsData(port, data.get()))
+                            throw py::type_error("input port " + std::to_string(port) + " does not take data of type " + data->datatype()->name() + " (see its \"datatype\" attribute)");
+                        return self.putData(port, data.get()); }, py::arg("port"), py::arg("data").none(false), "Put data, or the Data.eos()/Data.ood() sentinel, on input `port`. The network keeps a reference while the data is queued.")
             .def("put_eos", [](Flow::Network& self, Flow::PortId port) {
                         checkInputPort(self, port);
                         return self.putEos(port); }, py::arg("port"), "Signal end of stream on input `port`.")
@@ -366,8 +405,6 @@ void bindFlow(py::module_& m) {
                         return self.getAttribute(port, name); }, py::arg("port"), py::arg("name"))
             .def("set_parameter", &Flow::Network::setParameter)
             .def("configure", &Flow::Network::configure)
-            .def("work", &Flow::Network::work)
-            .def("get_remaining_data_len", &Flow::Network::getRemainingDataLen)
             .def("reset", &Flow::Network::reset)
             .def("go", &Flow::Network::go)
             .def("set_filename", &Flow::Network::setFilename)
@@ -391,7 +428,7 @@ void bindFlow(py::module_& m) {
                 Core::Ref<Speech::Feature> feature;
                 if (!self.convert(data, feature))
                     return py::none();
-                return py::cast(feature); }, py::arg("data"))
+                return py::cast(feature); }, py::arg("data").none(false))
             .def("main_port_id", &Speech::DataSource::mainPortId)
             .def("num_frames", &Speech::DataSource::nFrames, py::return_value_policy::reference_internal)
             .def("real_time", &Speech::DataSource::realTime)

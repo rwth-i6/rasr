@@ -13,12 +13,10 @@
  *  limitations under the License.
  */
 
-#include <pybind11/chrono.h>
-#include <pybind11/complex.h>
-#include <pybind11/functional.h>
-#include <pybind11/iostream.h>
+#ifndef _LIBRASR_FLOW_HH
+#define _LIBRASR_FLOW_HH
+
 #include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
 
 namespace py = pybind11;
 
@@ -26,3 +24,5 @@ namespace py = pybind11;
  * Create bindings for Flow and related classes
  */
 void bindFlow(py::module_& module);
+
+#endif  // _LIBRASR_FLOW_HH

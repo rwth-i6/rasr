@@ -13,6 +13,9 @@
  *  limitations under the License.
  */
 
+#ifndef _LIBRASR_CORPUS_HH
+#define _LIBRASR_CORPUS_HH
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -22,3 +25,5 @@ namespace py = pybind11;
  * Create bindings for Bliss::Corpus and related classes
  */
 void bindCorpus(py::module_& module);
+
+#endif  // _LIBRASR_CORPUS_HH

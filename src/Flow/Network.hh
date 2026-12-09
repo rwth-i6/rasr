@@ -353,6 +353,17 @@ public:
      */
     void activateOutput(PortId);
 
+    /** @return true if input port @param in is linked to a node, i.e. putData and putAttributes may be called on it. */
+    bool isInputLinked(PortId in) const {
+        return validInputPort(in) && inputs_[in].linkConnected();
+    }
+    /** @return true if linked input port @param in takes @param d: a sentinel, or data of the port's datatype. */
+    bool acceptsData(PortId in, const Data* d) const {
+        require(isInputLinked(in));
+        const Datatype* datatype = inputs_[in].link()->datatype();
+        return Data::isSentinel(d) || !datatype || d->datatype() == datatype;
+    }
+
     /** Put data on input port of network. */
     virtual bool putData(PortId in, Data* d);
     /** Send end-of-stream on input port of network. */

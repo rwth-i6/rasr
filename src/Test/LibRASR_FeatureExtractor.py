@@ -4,8 +4,10 @@ Tests for the feature extractor bindings of librasr. Requires librasr to be impo
 Run with: python3 src/Test/LibRASR_FeatureExtractor.py
 """
 
+import gc
 import unittest
 import wave
+import weakref
 from array import array
 from pathlib import Path
 
@@ -173,7 +175,8 @@ class FeatureExtractorTest(unittest.TestCase):
         extractor.count = 0
         extractor.raise_at = -1
         run_corpus(visitor)
-        self.assertGreater(extractor.count, 3)
+        _, samples = read_wav_samples()
+        self.assertEqual(extractor.count, len(samples))  # the whole segment again, nothing left over from the first run
 
     def test_data_source_get_feature_ends_with_eos(self):
         config = make_config()
@@ -347,8 +350,14 @@ class FeatureExtractorTest(unittest.TestCase):
         extractor = CollectingFeatureExtractor(config)
         source = extractor.data_source()
         self.assertIsInstance(source, librasr.DataSource)
-        del extractor  # reference_internal keeps the extractor alive while the source is referenced
+        extractor_ref = weakref.ref(extractor)
+        del extractor
+        gc.collect()
+        self.assertIsNotNone(extractor_ref())  # reference_internal keeps the extractor alive while the source is referenced
         self.assertEqual(source.output_name(source.get_output("features")), "features")
+        del source
+        gc.collect()
+        self.assertIsNone(extractor_ref())
 
 if __name__ == "__main__":
     unittest.main()

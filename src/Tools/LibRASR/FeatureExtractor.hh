@@ -13,6 +13,9 @@
  *  limitations under the License.
  */
 
+#ifndef _LIBRASR_FEATURE_EXTRACTOR_HH
+#define _LIBRASR_FEATURE_EXTRACTOR_HH
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -22,3 +25,5 @@ namespace py = pybind11;
  * Create bindings for FeatureExtractor and related classes
  */
 void bindFeatureExtractor(py::module_& module);
+
+#endif  // _LIBRASR_FEATURE_EXTRACTOR_HH

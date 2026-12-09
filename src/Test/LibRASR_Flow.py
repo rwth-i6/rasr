@@ -4,8 +4,10 @@ Tests for the Flow bindings of librasr. Requires librasr to be importable, e.g. 
 Run with: python3 src/Test/LibRASR_Flow.py
 """
 
+import gc
 import unittest
 import wave
+import weakref
 from array import array
 from pathlib import Path
 
@@ -166,9 +168,14 @@ class FlowTest(unittest.TestCase):
         self.assertIs(network.get_node("input"), node)
         self.assertIsNone(network.add_input_node(librasr.Configuration(config, "input")))
         self.assertIsNone(network.get_node("does-not-exist"))
+        network_ref = weakref.ref(network)
         del network
+        gc.collect()
         # reference_internal keeps the network alive while the node is referenced
-        self.assertEqual(node.get_eos(), node.get_eos())
+        self.assertIsNotNone(network_ref())
+        del node
+        gc.collect()
+        self.assertIsNone(network_ref())
 
 
     def test_flow_vector_types(self):
@@ -208,8 +215,14 @@ class FlowTest(unittest.TestCase):
         vector = librasr.VectorF32([1.0, 2.0, 3.0])
         first, second = np.asarray(vector), np.asarray(vector)
         self.assertTrue(np.shares_memory(first, second))
+        vector_ref = weakref.ref(vector)
         del vector
+        gc.collect()
+        self.assertIsNotNone(vector_ref())  # the views keep the vector alive
         self.assertEqual(first.tolist(), [1.0, 2.0, 3.0])
+        del first, second
+        gc.collect()
+        self.assertIsNone(vector_ref())
 
     def test_flow_data_source_yields_scaled_samples(self):
         with wave.open(str(AUDIO_FILE)) as audio:
@@ -351,6 +364,83 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(aggregate[0].is_same_object(first))  # holds the vectors, no copies
         self.assertEqual(len(librasr.AggregateVectorF32([])), 0)
         self.assertNotEqual(librasr.AggregateVectorF32.datatype_name, librasr.VectorF32.datatype_name)
+
+    def test_flow_data_has_no_value_equality(self):
+        # Flow::Data::operator== is a defect() in C++; identity is compared with is_same_object
+        vector = librasr.VectorF32([1.0])
+        self.assertFalse(vector == librasr.VectorF32([1.0]))
+        self.assertTrue(vector == vector)
+        self.assertFalse(librasr.Data.eos() == librasr.Data.ood())
+        self.assertTrue(librasr.Data.eos().is_same_object(librasr.Data.eos()))
+        self.assertEqual(len({vector, vector}), 1)  # hashable
+
+    def test_none_is_rejected_where_flow_data_is_expected(self):
+        for call in (
+            lambda: librasr.Feature(None),
+            lambda: librasr.Feature().take(None),
+            lambda: librasr.MmFeature(0).add(None),
+            lambda: librasr.MmFeature(1).set(0, None),
+        ):
+            with self.assertRaises(TypeError):
+                call()
+        with self.assertRaises(ValueError):
+            librasr.AggregateVectorF32([librasr.VectorF32([1.0]), None])
+        network, port_in, port_out = make_multiply_network()
+        with self.assertRaises(TypeError):
+            network.put_data(port_in, None)
+        # the network still works
+        network.put_data(port_in, librasr.VectorF32([1.5]))
+        self.assertEqual(network.get_data(port_out).to_list(), [3.0])
+
+    def test_mm_feature_index_checks(self):
+        feature = librasr.MmFeature(1)
+        vector = librasr.FeatureVector([1.0])
+        with self.assertRaises(IndexError):
+            feature.set(1, vector)
+        with self.assertRaises(IndexError):
+            feature.set([0, 7], vector)
+        with self.assertRaises(IndexError):
+            librasr.Feature().main_stream()
+
+    def test_network_input_checks(self):
+        network, port_in, port_out = make_multiply_network()
+        with self.assertRaises(TypeError):
+            network.put_data(port_in, librasr.VectorF64([1.0]))  # the port takes vector-f32
+        network.put_data(port_in, librasr.VectorF32([1.0]))
+        self.assertEqual(network.get_data(port_out).to_list(), [2.0])
+
+        config = librasr.Configuration()
+        config.set("*.log.channel", "nil")
+        unlinked = librasr.Network(config, False)
+        unlinked.build_from_string(MULTIPLY_NETWORK.replace('<in name="in"/>', '<in name="in"/>\n  <in name="unused"/>'))
+        port = unlinked.get_input("unused")
+        for call in (
+            lambda: unlinked.put_data(port, librasr.VectorF32([1.0])),
+            lambda: unlinked.put_eos(port),
+            lambda: unlinked.put_ood(port),
+            lambda: unlinked.put_attributes(port, librasr.Attributes()),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertFalse(hasattr(unlinked, "work"))
+        self.assertFalse(hasattr(unlinked, "get_remaining_data_len"))
+
+    def test_flow_data_timestamps_are_read_only(self):
+        # data returned by get_data is shared with every other link downstream of its node
+        for data in (librasr.VectorF32([1.0], 0.5, 1.5), librasr.AggregateVectorF32([librasr.VectorF32([1.0])], 0.5, 1.5)):
+            for call in (
+                lambda: data.set_start_time(0.0),
+                lambda: data.set_end_time(0.0),
+                lambda: data.set_timestamp(librasr.Timestamp(0.0, 1.0)),
+                lambda: data.expand_timestamp(librasr.Timestamp(0.0, 9.0)),
+                lambda: data.invalidate_timestamp(),
+            ):
+                with self.assertRaises(TypeError):
+                    call()
+            self.assertEqual((data.start_time(), data.end_time()), (0.5, 1.5))
+        timestamp = librasr.Timestamp(0.5, 1.5)
+        timestamp.set_start_time(0.25)  # plain timestamps stay writable
+        self.assertEqual(timestamp.start_time(), 0.25)
 
     def test_feature_from_aggregate_has_one_stream_per_vector(self):
         aggregate = librasr.AggregateVectorF32([librasr.VectorF32([1.0, 2.0]), librasr.VectorF32([3.0])], 0.5, 0.6)

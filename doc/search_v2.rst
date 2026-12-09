@@ -1482,10 +1482,10 @@ to bound memory/latency for long or streaming inputs.
 
 The last chunk of a segment also returns the outputs past the segment end, which an encoder computes from its
 internal padding, unless ``zero-padding`` appended zeros. This needs the segment end to be signaled before the last
-chunk runs, so these outputs are lost if the segment ends exactly at the end of a chunk center and ``right-padding``
-is 0. A stateful encoder whose chunks overlap (``left-padding``, ``right-padding`` or ``step-size < chunk-size``)
-needs a state manager that drops the overlap from the state, e.g. ``discard-suffix-length`` of the ``conformer``
-state manager.
+chunk runs, so these outputs are lost if the segment ends exactly at the end of a chunk center with
+``right-padding`` 0 and ``step-size >= chunk-size``. A stateful encoder whose chunks overlap (``left-padding``,
+``right-padding`` or ``step-size < chunk-size``) needs a state manager that drops the overlap from the state, e.g.
+``discard-suffix-length`` of the ``conformer`` state manager.
 
 .. code-block:: ini
 

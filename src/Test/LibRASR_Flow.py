@@ -385,11 +385,13 @@ class FlowTest(unittest.TestCase):
         network.put_attributes(port_in, attributes)
         network.configure()
         network.put_data(port_in, librasr.AggregateVectorF32([librasr.VectorF32([1.0], 0.0, 0.1), librasr.VectorF32([2.0], 0.0, 0.1)], 0.0, 0.1))
+        network.put_eos(port_in)
         data = network.get_data(port_out)
         # split forwards component 0 of the aggregate put in (with its own times), join wraps it into a new aggregate
         self.assertIsInstance(data, librasr.AggregateVectorF32)  # not a bare Data
         self.assertEqual([vector.to_list() for vector in data], [[1.0]])
         self.assertEqual((data.start_time(), data.end_time()), (0.0, 0.1))
+        self.assertTrue(network.get_data(port_out).is_eos())  # the disaggregation node forwards EOS
 
 
 if __name__ == "__main__":

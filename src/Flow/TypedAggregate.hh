@@ -176,10 +176,10 @@ bool TypedDisaggregateNode<T>::configure() {
 template<class T>
 bool TypedDisaggregateNode<T>::work(PortId) {
     DataPtr<TypedAggregate<DataType>> in;
-    DataPtr<DataType>                 out;
     if (!getData(0, in)) {
+        // forward the end-of-stream or out-of-data sentinel to every output
         for (OutputMap::const_iterator i = outputs_.begin(); i != outputs_.end(); ++i) {
-            putData(i->second, out.get());
+            putData(i->second, in.get());
         }
         return true;
     }

@@ -220,6 +220,18 @@ TEST_F(Onnx, ChunkedOnnxEncoderTest, FirstChunkSizeWithOverlappingChunksAndWindo
     EXPECT_EQ(run(16), std::string("0[0-8.33333]@11 4[1-11]@15 8[4-14]@end 12[6.66667-15]@end"));
 }
 
+// The outputs of zero-padding prepended to the first chunk are not returned
+TEST_F(Onnx, ChunkedOnnxEncoderTest, ZeroPaddingWithLeftContext) {
+    if (not useModel(false, false)) {
+        return;
+    }
+    setEncoderParameter("chunk-size", "8");
+    setEncoderParameter("step-size", "8");
+    setEncoderParameter("left-padding", "4");
+    setParameter("*.encoder.zero-padding", "true");
+    EXPECT_EQ(run(20), std::string("0[0-7]@7 4[0-7]@7 8[4-15]@15 12[4-15]@15 16[12-19]@end"));
+}
+
 // The outputs of zero-padding appended to the last chunk are not returned
 TEST_F(Onnx, ChunkedOnnxEncoderTest, ZeroPaddingWithRightContext) {
     if (not useModel(false, false)) {

@@ -301,9 +301,17 @@ Core::Status ChunkedOnnxEncoder::encode() {
     // Buffer all outputs for which the start input lies inside the chunk center. The rest corresponds to the padding frames and gets skipped.
     // The last chunk of a segment also keeps the outputs past the segment end, which an encoder computes from its internal padding,
     // unless they come from appended zero-padding.
-    size_t keepEnd    = isLastChunk and appendZeroCount == 0ul ? Core::Type<size_t>::max : clippedCenterEnd;
-    size_t startInput = chunkStart;
+    size_t keepEnd = isLastChunk and appendZeroCount == 0ul ? Core::Type<size_t>::max : clippedCenterEnd;
     for (size_t t = 0ul; t < nOutputs; ++t) {
+        // Output t starts at session input t * inputStep; outputs that start in prepended zero-padding are skipped
+        size_t sessionOffset = t * inputStep;
+        if (sessionOffset < prependZeroCount) {
+            continue;
+        }
+        size_t startInput = chunkStart + sessionOffset - prependZeroCount;
+        if (startInput >= keepEnd) {
+            break;
+        }
         size_t endInput = std::min(startInput + inputsPerOutput, availableEnd);
         if (startInput >= centerStart) {
             if (interpolationMode_ == InterpolationMode::NoInterpolation) {
@@ -324,11 +332,6 @@ Core::Status ChunkedOnnxEncoder::encode() {
                                 .input_end   = endInput},
                         windowIndex < window_.size() ? window_[windowIndex] : 1.0f);
             }
-        }
-        startInput += inputStep;
-
-        if (startInput >= keepEnd) {
-            break;
         }
     }
 

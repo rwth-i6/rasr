@@ -12,7 +12,7 @@
 #include <cuda_runtime.h>
 #endif
 
-#include "SharedWeightGroup.hh"
+#include "SharedInitializers.hh"
 #include "Util.hh"
 
 // 1.16: UpdateCUDAProviderOptionsWithValue, 1.18: CUDA provider option `use_tf32`
@@ -73,10 +73,6 @@ const Core::ParameterBool Session::paramCudaUseTf32("cuda-use-tf32",
                                                     " (onnxruntime default: yes). Faster, but results depend slightly on e.g. the batch size.",
                                                     true);
 
-const Core::ParameterString Session::paramWeightGroup("weight-group",
-                                                      "Name of a process-wide ONNX initializer weight group. Sessions with the same non-empty group share equal initializers.",
-                                                      "");
-
 const Core::Choice Session::executionProviderChoice(
         "cpu", ExecutionProviderType::cpu,
         "cuda", ExecutionProviderType::cuda,
@@ -96,10 +92,9 @@ Session::Session(Core::Configuration const& config)
           executionProviderType_(static_cast<ExecutionProviderType>(paramExecutionProviderType(config))),
           cudaDevice_(0),
           cudaStream_(nullptr),
-          weightGroup_(paramWeightGroup(config)),
           allocator_(),
           env_(createEnv()),
-          sharedWeightGroup_(nullptr),
+          sharedInitializers_(),
           session_(nullptr),
           inputNameMap_(),
           outputNameMap_() {
@@ -159,26 +154,24 @@ Session::Session(Core::Configuration const& config)
             error() << "Execution provider for ONNX session not known.";
     }
 
-    if (not weightGroup_.empty()) {
-        constexpr double gib = 1024.0 * 1024.0 * 1024.0;
-        // SharedWeightGroup reports errors by exceptions, like the ONNX Runtime C++ API it uses
-        try {
-            sharedWeightGroup_ = SharedWeightGroup::get(weightGroup_, executionProviderType_);
-            auto statistics    = sharedWeightGroup_->addInitializers(file_, session_opts);
-            log("ONNX weight group '%s' for %s: registered %zu new initializers (%.3f GiB) and %zu initializers already in the group (%.3f GiB), group total %.3f GiB",
-                weightGroup_.c_str(),
-                file_.c_str(),
-                statistics.newInitializers,
-                statistics.newBytes / gib,
-                statistics.sharedInitializers,
-                statistics.sharedBytes / gib,
-                statistics.groupBytes / gib);
-        }
-        catch (std::exception const& e) {
-            criticalError() << "Failed to prepare ONNX weight group '" << weightGroup_ << "' for " << file_ << ": " << e.what();
-        }
-        session_ = Ort::Session(env_, file_.c_str(), session_opts, sharedWeightGroup_->prepackedWeightsContainer());
-        sharedWeightGroup_->releaseHostPages();
+    // SharedInitializers reports errors by exceptions, like the ONNX Runtime C++ API it uses
+    try {
+        sharedInitializers_ = SharedInitializers::create(file_, executionProviderType_, cudaDevice_, session_opts);
+    }
+    catch (std::exception const& e) {
+        criticalError() << "Failed to load the external initializers of ONNX model " << file_ << ": " << e.what();
+    }
+    if (sharedInitializers_) {
+        constexpr double gib        = 1024.0 * 1024.0 * 1024.0;
+        auto const&      statistics = sharedInitializers_->statistics();
+        log("ONNX model %s: registered %zu new external initializers (%.3f GiB) and %zu external initializers already loaded by other sessions (%.3f GiB)",
+            file_.c_str(),
+            statistics.newInitializers,
+            statistics.newBytes / gib,
+            statistics.sharedInitializers,
+            statistics.sharedBytes / gib);
+        session_ = Ort::Session(env_, file_.c_str(), session_opts, sharedInitializers_->prepackedWeightsContainer());
+        sharedInitializers_->releaseHostPages();
     }
     else {
         session_ = Ort::Session(env_, file_.c_str(), session_opts);

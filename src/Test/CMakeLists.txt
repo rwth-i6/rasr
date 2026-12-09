@@ -57,6 +57,11 @@ if(${MODULE_PYTHON})
     target_sources(unit-test PRIVATE Tokenizer_HuggingFaceTokenizer.cc)
 endif()
 
+if(${MODULE_ONNX})
+    target_sources(unit-test PRIVATE Onnx_SharedInitializers.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx)
+endif()
+
 if(${MODULE_OPENMP})
     target_sources(unit-test PRIVATE Math_MultithreadingHelper.cc)
 endif()

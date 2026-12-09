@@ -16,7 +16,7 @@
 
 namespace Onnx {
 
-class SharedWeightGroup;
+class SharedInitializers;
 
 enum ExecutionProviderType {
     cpu,
@@ -33,7 +33,6 @@ public:
     static const Core::ParameterString paramStatePrefix;
     static const Core::ParameterBool   paramRemovePrefixFromKey;
     static const Core::ParameterBool   paramCudaUseTf32;
-    static const Core::ParameterString paramWeightGroup;
 
     static const Core::Choice          executionProviderChoice;
     static const Core::ParameterChoice paramExecutionProviderType;
@@ -85,12 +84,11 @@ private:
     const ExecutionProviderType executionProviderType_;
     int                         cudaDevice_;
     void*                       cudaStream_;  // cudaStream_t, destroyed after `session_`
-    const std::string           weightGroup_;
 
-    Ort::AllocatorWithDefaultOptions   allocator_;
-    Ort::Env                           env_;
-    std::shared_ptr<SharedWeightGroup> sharedWeightGroup_;
-    Ort::Session                       session_;
+    Ort::AllocatorWithDefaultOptions    allocator_;
+    Ort::Env                            env_;
+    std::unique_ptr<SharedInitializers> sharedInitializers_;
+    Ort::Session                        session_;
 
     std::unordered_map<std::string, size_t> inputNameMap_;
     std::unordered_map<std::string, size_t> outputNameMap_;

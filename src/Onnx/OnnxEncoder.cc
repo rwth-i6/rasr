@@ -195,17 +195,12 @@ const Core::ParameterBool ChunkedOnnxEncoder::paramZeroPadding(
         "If set, add zero-padding features at beginning and end of segment so that these chunks have the same total size as the others.",
         false);
 
-const Core::Choice ChunkedOnnxEncoder::chunkAlignmentChoice(
-        "left-aligned", ChunkAlignment::LeftAligned,
-        "right-aligned", ChunkAlignment::RightAligned,
-        Core::Choice::endMark());
-
-const Core::ParameterChoice ChunkedOnnxEncoder::paramChunkAlignment(
-        "chunk-alignment",
-        &chunkAlignmentChoice,
-        "Center of chunk i starts at input feature i * step-size (left-aligned) or ends with it (right-aligned, for causal encoders; "
-        "also keeps the outputs past the segment end).",
-        ChunkAlignment::LeftAligned);
+const Core::ParameterInt ChunkedOnnxEncoder::paramFirstChunkSize(
+        "first-chunk-size",
+        "The number of central input features of the first chunk of a segment, at most chunk-size. "
+        "The following chunk centers are shifted accordingly. Set to 0 to use chunk-size.",
+        0,
+        0);
 
 const Core::Choice ChunkedOnnxEncoder::windowTypeChoice(
         "none", WindowType::None,
@@ -240,35 +235,23 @@ ChunkedOnnxEncoder::ChunkedOnnxEncoder(Core::Configuration const& config, Nn::Mo
           leftPadding_(paramLeftPadding(config)),
           rightPadding_(paramRightPadding(config)),
           zeroPadding_(paramZeroPadding(config)),
-          chunkAlignment_(static_cast<ChunkAlignment>(paramChunkAlignment(config))),
-          outputGridStep_(inputStepSize_ != 0ul ? inputStepSize_ : inputsPerOutput_),
+          firstChunkSize_(paramFirstChunkSize(config) != 0 ? paramFirstChunkSize(config) : chunkSize_),
           interpolationMode_(static_cast<InterpolationMode>(paramInterpolationMode(config))),
-          chunkCenterEnd_(firstChunkCenterEnd()),
+          chunkCenterEnd_(firstChunkSize_),
           numDiscardedFeatures_(0ul),
           pendingOutputs_() {
     if (inputsPerOutput_ > chunkSize_) {
         error("Chunk size must be large enough to produce at least one output");
     }
-    if (chunkAlignment_ == ChunkAlignment::RightAligned) {
-        if (outputGridStep_ == 0ul) {
-            error("Right-aligned chunks require input-step-size or inputs-per-output to be set");
-        }
-        else if (stepSize_ % outputGridStep_ != 0ul) {
-            error("Right-aligned chunks require step-size to be a multiple of input-step-size (or inputs-per-output)");
-        }
-        if (zeroPadding_) {
-            error("Right-aligned chunks do not support zero-padding as prepended zeros would shift the output grid");
-        }
-        if (not stateVariables_.empty()) {
-            error("Right-aligned chunks do not support models with state variables since sessions overlap");
-        }
+    if (firstChunkSize_ > chunkSize_) {
+        error("First chunk size must not be larger than chunk size");
     }
     initWindow(static_cast<WindowType>(paramWindowType(config)));
 }
 
 void ChunkedOnnxEncoder::resetInternal() {
     Precursor::resetInternal();
-    chunkCenterEnd_       = firstChunkCenterEnd();
+    chunkCenterEnd_       = firstChunkSize_;
     numDiscardedFeatures_ = 0ul;
     pendingOutputs_.clear();
 }
@@ -291,6 +274,7 @@ Core::Status ChunkedOnnxEncoder::encode() {
     size_t centerStart      = chunkCenterStart();
     size_t chunkStart       = sessionStart(centerStart);
     size_t clippedCenterEnd = std::min(chunkCenterEnd_, availableEnd);
+    bool   isLastChunk      = not expectMoreFeatures_ and clippedCenterEnd == availableEnd;
     size_t chunkEnd         = std::min(clippedCenterEnd + rightPadding_, availableEnd);
 
     size_t prependZeroCount = 0ul;
@@ -315,9 +299,8 @@ Core::Status ChunkedOnnxEncoder::encode() {
     size_t inputStep          = (inputStepSize_ != 0ul) ? inputStepSize_ : inputsPerOutput;
 
     // Buffer all outputs for which the start input lies inside the chunk center. The rest corresponds to the padding frames and gets skipped.
-    // For right-aligned chunks, the center is not clipped to the segment end, so that the last chunk also keeps the outputs which the
-    // encoder computes from its internal padding.
-    size_t keepEnd    = chunkAlignment_ == ChunkAlignment::RightAligned ? chunkCenterEnd_ : clippedCenterEnd;
+    // The last chunk of a segment also keeps the outputs past the segment end, which an encoder computes from its internal padding.
+    size_t keepEnd    = isLastChunk ? Core::Type<size_t>::max : clippedCenterEnd;
     size_t startInput = chunkStart;
     for (size_t t = 0ul; t < nOutputs; ++t) {
         size_t endInput = std::min(startInput + inputsPerOutput, availableEnd);
@@ -330,15 +313,15 @@ Core::Status ChunkedOnnxEncoder::encode() {
                         .input_end   = endInput});
             }
             else {
-                // The window weight is selected by the output's position inside the unclipped chunk center
+                // The window weight is selected by the output's position inside the unclipped chunk center.
+                // An output past the chunk center is the only contribution to its frame, so its weight cancels out in `PendingOutput::finalize`.
                 size_t windowIndex = (startInput + chunkSize_ - chunkCenterEnd_) / inputStep;
-                verify(windowIndex < window_.size());
                 accumulatePendingOutput(
                         Nn::EncodedSpan{
                                 .encoding    = {outputView, outputSize, t * outputSize},
                                 .input_start = startInput,
                                 .input_end   = endInput},
-                        window_[windowIndex]);
+                        windowIndex < window_.size() ? window_[windowIndex] : 1.0f);
             }
         }
         startInput += inputStep;
@@ -347,8 +330,6 @@ Core::Status ChunkedOnnxEncoder::encode() {
             break;
         }
     }
-
-    bool isLastChunk = not expectMoreFeatures_ and clippedCenterEnd == availableEnd;
 
     // After the last chunk, the center starts at the segment end so that no further chunk is encoded
     chunkCenterEnd_ = isLastChunk ? availableEnd + chunkSize_ : chunkCenterEnd_ + stepSize_;
@@ -394,22 +375,12 @@ void ChunkedOnnxEncoder::PendingOutput::finalize(ChunkedOnnxEncoder::Interpolati
     }
 }
 
-size_t ChunkedOnnxEncoder::firstChunkCenterEnd() const {
-    return chunkAlignment_ == ChunkAlignment::LeftAligned ? chunkSize_ : 1ul;
-}
-
 size_t ChunkedOnnxEncoder::chunkCenterStart() const {
     return chunkCenterEnd_ > chunkSize_ ? chunkCenterEnd_ - chunkSize_ : 0ul;
 }
 
 size_t ChunkedOnnxEncoder::sessionStart(size_t centerStart) const {
-    size_t start = centerStart > leftPadding_ ? centerStart - leftPadding_ : 0ul;
-    if (chunkAlignment_ == ChunkAlignment::RightAligned) {
-        // Right-aligned centers generally don't start on a grid point, so the session start is aligned explicitly
-        // so that the session outputs lie on the same grid as offline encoding
-        start -= start % outputGridStep_;
-    }
-    return start;
+    return centerStart > leftPadding_ ? centerStart - leftPadding_ : 0ul;
 }
 
 void ChunkedOnnxEncoder::initWindow(WindowType windowType) {

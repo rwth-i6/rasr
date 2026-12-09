@@ -1470,15 +1470,19 @@ to bound memory/latency for long or streaming inputs.
   Default ``0`` each.
 * ``encoder.zero-padding`` (bool): whether to pad the first/last chunk with zeros to a uniform size. Default
   ``false``.
-* ``encoder.chunk-alignment`` (``left-aligned``/``right-aligned``): whether the center of chunk i starts or ends
-  at input feature ``i * step-size``. ``right-aligned`` is meant for causal encoders such as Nemotron: it avoids
-  waiting for the rest of a chunk and keeps the outputs past the segment end. It requires ``step-size`` to be a
-  multiple of ``input-step-size`` and supports neither ``zero-padding`` nor models with state variables.
-  Default ``left-aligned``.
+* ``encoder.first-chunk-size`` (int, in input features): size of the first chunk's center; the following chunks
+  are shifted accordingly, so that the center of chunk i ends at ``first-chunk-size + i * step-size``. For a stateful
+  encoder, set it so that each chunk ends where the encoder's outputs become final, e.g. ``8 * k + 1`` with ``chunk-size``
+  a multiple of ``8 * (k + 1)`` for an encoder with subsampling 8 and k frames of attention lookahead such as Nemotron. ``0`` uses ``chunk-size``. Default ``0``.
 * ``encoder.window-type`` (``none``/``triangular``/``hamming``): weighting window used to blend overlapping
   chunk outputs back together. Default ``triangular``.
 * ``encoder.interpolation-mode`` (``no-interpolation``/``linear``/``log-linear``/``neglog-linear``): how
   overlapping chunk outputs are interpolated. Default ``no-interpolation``.
+
+The last chunk of a segment also returns the outputs past the segment end, which an encoder computes from its internal
+padding. A stateful encoder whose chunks overlap (``left-padding``, ``right-padding`` or ``step-size < chunk-size``)
+needs a state manager that drops the overlap from the state, e.g. ``discard-suffix-length`` of the ``conformer`` state
+manager.
 
 .. code-block:: ini
 

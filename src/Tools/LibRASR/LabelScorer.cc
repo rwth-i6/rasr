@@ -241,6 +241,21 @@ void bindLabelScorer(py::module_& module) {
             "Override the suffix prompt (token ids after the speech embeddings) for a segment.\n"
             "`segment` is the handle of a `BatchedSearchAlgorithm` segment; the default is the segment of `SearchAlgorithm`.\n"
             "Call after `enter_segment` / `add_segment` and before passing the features of the segment.");
+
+    pyPrefixSpeechLmOnnxLabelScorer.def(
+            "set_steering",
+            [](Nn::PrefixSpeechLmOnnxLabelScorer& self, py::array_t<f32, py::array::c_style | py::array::forcecast> const& vectors, Nn::SegmentId segment) {
+                self.setSteering(std::vector<f32>(vectors.data(), vectors.data() + vectors.size()), segment);
+            },
+            py::arg("vectors"),
+            py::arg("segment") = Nn::defaultSegmentId,
+            "Set the activation steering vectors (float32 array [K, F], K = steerable layers of the step model) for a segment;\n"
+            "an empty array removes the steering. Call after `enter_segment` / `add_segment` and before passing the features.");
+
+    pyPrefixSpeechLmOnnxLabelScorer.def_property_readonly(
+            "num_steering_layers",
+            &Nn::PrefixSpeechLmOnnxLabelScorer::numSteeringLayers,
+            "Number of steerable layers K of the step model (0: no steering inputs).");
 #endif
 
     py::class_<Nn::ForcedSequenceLabelScorer, Nn::LabelScorer, Core::Ref<Nn::ForcedSequenceLabelScorer>> pyForcedSequenceLabelScorer(

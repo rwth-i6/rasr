@@ -21,6 +21,7 @@
 
 #include <Core/FIFOCache.hh>
 #include <Onnx/Model.hh>
+#include <Onnx/PersistentInput.hh>
 
 #include "BufferedLabelScorer.hh"
 #include "ModelCache.hh"
@@ -76,6 +77,12 @@ typedef Core::Ref<PrefixSpeechLmScoringContext const> PrefixSpeechLmScoringConte
  *
  * Multiple segments: encoder states, the initial context and caches are kept per segment. The initializer runs
  * once per segment, step contexts of all segments are batched together.
+ *
+ * Activation steering (optional, combined prefill/step model only): if the step model has the inputs
+ * "steering-table" (slots, K, F) and "steering-index" (batch), it adds the vectors of the slot of each batch entry to the
+ * outputs of K of its layers. A steering matrix (K, F) can be set per segment (`setSteering`); each steered segment gets
+ * its own slot, slot 0 stays zero (no steering). The table is kept in device memory and only uploaded again when it
+ * changes. The prefill of a segment uses its slot, the search steps too if `steering-scope` is "all", else slot 0.
  */
 class PrefixSpeechLmOnnxLabelScorer : public BufferedLabelScorer {
     using Precursor    = BufferedLabelScorer;
@@ -95,6 +102,7 @@ class PrefixSpeechLmOnnxLabelScorer : public BufferedLabelScorer {
     static const Core::ParameterInt       paramInputFeatureSize;
     static const Core::ParameterFloat     paramPlausibilityThreshold;
     static const Core::ParameterString    paramPromptGroup;
+    static const Core::ParameterString    paramSteeringScope;
 
 public:
     PrefixSpeechLmOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
@@ -113,6 +121,15 @@ public:
 
     // Name of the prompt group (`prompt-group`, empty: the default group), see `paramPromptGroup`
     std::string const& promptGroup() const;
+
+    // Activation steering of the segment: `vectors` (K * F values, row-major) are added to the outputs of the K steerable
+    // layers of the step model (inputs "steering-table" / "steering-index"). Call after the segment was started and
+    // before its features are passed, like the prompts.
+    void setSteering(std::vector<f32> const& vectors, SegmentId segment = defaultSegmentId);
+    // Whether the step model has steering inputs; the number of steerable layers K and the vector size F
+    bool   supportsSteering() const;
+    size_t numSteeringLayers() const;
+    size_t steeringDim() const;
     ScoringContextRef  extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
@@ -147,6 +164,8 @@ private:
         std::optional<std::vector<s32>> initialPrompt;  // Overrides of the prompts of the config
         std::optional<std::vector<s32>> suffixPrompt;
 
+        size_t steeringSlot = 0ul;  // Slot in the steering table, 0: not steered
+
         Core::FIFOCache<PrefixSpeechLmScoringContextRef, CachedScores, ScoringContextHash, ScoringContextEq>                  scoreCache;
         Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq> stateCache;
 
@@ -170,11 +189,18 @@ private:
     PrefillResult prefillWithStepModel(SegmentId segment, std::vector<s32> const& initialPrompt, std::vector<s32> const& suffixPrompt);
     // One call of the step model for one segment: the new positions `tokens` + `embeds` (may be nullptr) against the
     // given prefix states of `prefixLength` positions (0: empty cache)
-    PrefillResult runStepModelChunk(std::vector<s32> const& tokens, Onnx::Value const* embeds, std::vector<HistoryState const*> const& prefixStates, size_t prefixLength);
+    PrefillResult runStepModelChunk(std::vector<s32> const& tokens, Onnx::Value const* embeds, std::vector<HistoryState const*> const& prefixStates, size_t prefixLength, size_t steeringSlot);
     void          cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch);
 
     void setupEncoderStatesValue(SegmentId segment);
     void setupEncoderStatesSizeValue(SegmentId segment);
+
+    // Steering inputs of a step model run with the given slot per batch entry (nothing if the model has none)
+    void addSteeringInputs(std::vector<s32> const& slots, std::vector<std::pair<std::string, Onnx::Value>>& inputs);
+    // Return the steering slot of the segment data to the free slots
+    void releaseSteeringSlot(SegmentData& data);
+    // Only slot 0 (zeros), no slot in use
+    void resetSteeringSlots();
 
     void logScoringBreakdown() const override;
 
@@ -215,6 +241,18 @@ private:
     std::string stepScoresName_;
     std::string stepTopkScoresName_;
     std::string stepTopkIndicesName_;
+    std::string stepSteeringTableName_;
+    std::string stepSteeringIndexName_;
+
+    // Activation steering: table (slots, K, F) in host memory (slot 0 zero), its device copy, free slots
+    bool                  steerSearchSteps_ = false;  // `steering-scope` "all"
+    size_t                numSteeringLayers_ = 0ul;
+    size_t                steeringDim_       = 0ul;
+    size_t                numSteeringSlots_  = 0ul;
+    std::vector<f32>      steeringTable_;
+    std::vector<size_t>   freeSteeringSlots_;
+    Onnx::PersistentInput steeringTableInput_;
+    bool                  steeringTableChanged_ = false;
 
     // Includes both the initializer and the step session runs
     Core::StopWatch onnxSessionTime_;

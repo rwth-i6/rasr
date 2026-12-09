@@ -81,6 +81,8 @@ public:
     // Returns the recognition result
     // Prompts per prompt group of prefix speech LM label scorers (`prompt-group`): group -> prompt
     typedef std::map<std::string, std::vector<s32>> GroupPrompts;
+    // Activation steering vectors of shape [K, F] for prefix speech LM label scorers (see `setSteering` there)
+    typedef py::array_t<f32, py::array::c_style | py::array::forcecast> SteeringVectors;
 
     Traceback recognizeSegment(py::array_t<f32> const&                features,
                                std::string const&                     name                = "",
@@ -88,7 +90,8 @@ public:
                                std::optional<std::vector<s32>> const& suffixPrompt        = std::nullopt,
                                std::optional<std::vector<s32>> const& targetSequence      = std::nullopt,
                                GroupPrompts const&                    groupInitialPrompts = {},
-                               GroupPrompts const&                    groupSuffixPrompts  = {});
+                               GroupPrompts const&                    groupSuffixPrompts  = {},
+                               std::optional<SteeringVectors> const&  steering            = std::nullopt);
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns a n-best list of recognition results
@@ -99,7 +102,8 @@ public:
                                                  std::optional<std::vector<s32>> const& suffixPrompt        = std::nullopt,
                                                  std::optional<std::vector<s32>> const& targetSequence      = std::nullopt,
                                                  GroupPrompts const&                    groupInitialPrompts = {},
-                                                 GroupPrompts const&                    groupSuffixPrompts  = {});
+                                                 GroupPrompts const&                    groupSuffixPrompts  = {},
+                                                 std::optional<SteeringVectors> const&  steering            = std::nullopt);
 
 private:
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;
@@ -134,6 +138,8 @@ public:
     typedef std::optional<std::vector<std::vector<s32>>> Prompts;
     // Prompts per prompt group of prefix speech LM label scorers (`prompt-group`): group -> one prompt per segment
     typedef std::map<std::string, std::vector<std::vector<s32>>> GroupPrompts;
+    // Optional activation steering vectors of shape [K, F] per segment (None: not steered)
+    typedef std::optional<std::vector<std::optional<SearchAlgorithm::SteeringVectors>>> Steering;
 
     BatchedSearchAlgorithm(const Core::Configuration& c);
 
@@ -186,7 +192,8 @@ public:
     // Decodes up to `maxActiveSegments()` segments at the same time. `names` (only used for logging) is either empty
     // or has one entry per segment. The optional prompts override the prompts of prefix speech LM label scorers per segment
     // (the group prompts those of the label scorers of the respective `prompt-group`), the optional target sequences set
-    // the target sequences of forced-sequence label scorers per segment.
+    // the target sequences of forced-sequence label scorers per segment. The optional steering vectors (one [K, F] array or
+    // None per segment) set the activation steering of the prefix speech LM label scorers of the default prompt group.
     // Returns the recognition results in the order of the inputs.
     std::vector<Traceback> recognizeSegments(std::vector<py::array_t<f32>> const& features,
                                              std::vector<std::string> const&      names               = {},
@@ -194,7 +201,8 @@ public:
                                              Prompts const&                       suffixPrompts       = std::nullopt,
                                              Prompts const&                       targetSequences     = std::nullopt,
                                              GroupPrompts const&                  groupInitialPrompts = {},
-                                             GroupPrompts const&                  groupSuffixPrompts  = {});
+                                             GroupPrompts const&                  groupSuffixPrompts  = {},
+                                             Steering const&                      steering            = std::nullopt);
 
     // Same as `recognizeSegments` but returns a n-best list of recognition results for each segment.
     std::vector<std::vector<Traceback>> recognizeSegmentsNBest(std::vector<py::array_t<f32>> const& features,
@@ -204,7 +212,8 @@ public:
                                                                Prompts const&                       suffixPrompts       = std::nullopt,
                                                                Prompts const&                       targetSequences     = std::nullopt,
                                                                GroupPrompts const&                  groupInitialPrompts = {},
-                                                               GroupPrompts const&                  groupSuffixPrompts  = {});
+                                                               GroupPrompts const&                  groupSuffixPrompts  = {},
+                                                               Steering const&                      steering            = std::nullopt);
 
 private:
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;
@@ -220,6 +229,7 @@ private:
                            Prompts const&                                    targetSequences,
                            GroupPrompts const&                               groupInitialPrompts,
                            GroupPrompts const&                               groupSuffixPrompts,
+                           Steering const&                                   steering,
                            std::function<void(size_t, SegmentHandle)> const& storeResult);
 };
 

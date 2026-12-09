@@ -183,6 +183,7 @@ void bindSearchAlgorithm(py::module_& module) {
             py::arg("target_sequence")       = py::none(),
             py::arg("group_initial_prompts") = SearchAlgorithm::GroupPrompts(),
             py::arg("group_suffix_prompts")  = SearchAlgorithm::GroupPrompts(),
+            py::arg("steering")              = py::none(),
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return the recognition result.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.\n"
@@ -190,7 +191,9 @@ void bindSearchAlgorithm(py::module_& module) {
             "`prefix-speech-lm-onnx` label scorers for this segment.\n"
             "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.\n"
             "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> list of token ids) override\n"
-            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
+            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.\n"
+            "The optional `steering` (float32 array [K, F]) sets the activation steering vectors of the `prefix-speech-lm-onnx`\n"
+            "label scorers of the default prompt group (step model inputs `steering-table` / `steering-index`).");
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
@@ -203,6 +206,7 @@ void bindSearchAlgorithm(py::module_& module) {
             py::arg("target_sequence")       = py::none(),
             py::arg("group_initial_prompts") = SearchAlgorithm::GroupPrompts(),
             py::arg("group_suffix_prompts")  = SearchAlgorithm::GroupPrompts(),
+            py::arg("steering")              = py::none(),
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return a n-best list of results.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.\n"
@@ -210,7 +214,9 @@ void bindSearchAlgorithm(py::module_& module) {
             "`prefix-speech-lm-onnx` label scorers for this segment.\n"
             "The optional `target_sequence` (list of label ids) sets the target sequence of `forced-sequence` label scorers.\n"
             "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> list of token ids) override\n"
-            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
+            "the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.\n"
+            "The optional `steering` (float32 array [K, F]) sets the activation steering vectors of the `prefix-speech-lm-onnx`\n"
+            "label scorers of the default prompt group (step model inputs `steering-table` / `steering-index`).");
 
     pySearchAlgorithm.def(
             "model_combination",
@@ -332,8 +338,9 @@ void bindSearchAlgorithm(py::module_& module) {
                BatchedSearchAlgorithm::Prompts const&      suffixPrompts,
                BatchedSearchAlgorithm::Prompts const&      targetSequences,
                BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
-               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts) {
-                return self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts);
+               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts,
+               BatchedSearchAlgorithm::Steering const&     steering) {
+                return self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering);
             },
             py::arg("features"),
             py::arg("names")                 = std::vector<std::string>(),
@@ -342,6 +349,7 @@ void bindSearchAlgorithm(py::module_& module) {
             py::arg("target_sequences")      = py::none(),
             py::arg("group_initial_prompts") = BatchedSearchAlgorithm::GroupPrompts(),
             py::arg("group_suffix_prompts")  = BatchedSearchAlgorithm::GroupPrompts(),
+            py::arg("steering")              = py::none(),
             "Convenience function to recognize a list of segments given their features as numpy arrays of shape [T, F] or [1, T, F].\n"
             "Decodes up to `max_active_segments()` segments at the same time (configured in the search) with continuous\n"
             "batching and returns the recognition results in the order of the inputs.\n"
@@ -351,7 +359,10 @@ void bindSearchAlgorithm(py::module_& module) {
             "The optional `target_sequences` (one list of label ids per segment) set the target sequences of `forced-sequence`\n"
             "label scorers per segment.\n"
             "The optional `group_initial_prompts` / `group_suffix_prompts` (dict prompt group -> one list of token ids per\n"
-            "segment) override the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.");
+            "segment) override the prompts of the `prefix-speech-lm-onnx` label scorers of that `prompt-group`.\n"
+            "The optional `steering` (one float32 array [K, F] or None per segment) sets the activation steering vectors of\n"
+            "the `prefix-speech-lm-onnx` label scorers of the default prompt group (step model inputs `steering-table` /\n"
+            "`steering-index`); None: not steered.");
 
     pyBatchedSearchAlgorithm.def(
             "recognize_segments_n_best",
@@ -363,8 +374,9 @@ void bindSearchAlgorithm(py::module_& module) {
                BatchedSearchAlgorithm::Prompts const&      suffixPrompts,
                BatchedSearchAlgorithm::Prompts const&      targetSequences,
                BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
-               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts) {
-                return self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts);
+               BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts,
+               BatchedSearchAlgorithm::Steering const&     steering) {
+                return self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering);
             },
             py::arg("features"),
             py::arg("n"),
@@ -374,6 +386,7 @@ void bindSearchAlgorithm(py::module_& module) {
             py::arg("target_sequences")      = py::none(),
             py::arg("group_initial_prompts") = BatchedSearchAlgorithm::GroupPrompts(),
             py::arg("group_suffix_prompts")  = BatchedSearchAlgorithm::GroupPrompts(),
+            py::arg("steering")              = py::none(),
             "Same as `recognize_segments` but returns a n-best list of recognition results for each segment.");
 
     pyBatchedSearchAlgorithm.def(

@@ -243,7 +243,23 @@ static const std::vector<Onnx::IOSpecification> stepIoSpec = {
                 true,
                 {Onnx::ValueType::TENSOR},
                 {Onnx::ValueDataType::INT64},
-                {{-1, -1, -2}, {-1, 1, -2}}}};
+                {{-1, -1, -2}, {-1, 1, -2}}},
+        // Optional activation steering inputs: vectors (slots, K, F) added to the outputs of K layers, and the slot
+        // of each batch entry (slot 0: zeros, no steering)
+        Onnx::IOSpecification{
+                "steering-table",
+                Onnx::IODirection::INPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::FLOAT},
+                {{-1, -2, -2}}},
+        Onnx::IOSpecification{
+                "steering-index",
+                Onnx::IODirection::INPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::INT32},
+                {{-1}}}};
 
 const Core::ParameterIntVector PrefixSpeechLmOnnxLabelScorer::paramInitialPromptLabels(
         "initial-prompt-labels",
@@ -330,6 +346,13 @@ const Core::ParameterString PrefixSpeechLmOnnxLabelScorer::paramPromptGroup(
         "that scores with a different instruction). Empty: the default group.",
         "");
 
+const Core::ParameterString PrefixSpeechLmOnnxLabelScorer::paramSteeringScope(
+        "steering-scope",
+        "Activation steering (step model inputs steering-table/steering-index, vectors set per segment): \"prefill\" "
+        "steers only the prefill (prompt and encoder states; the search steps see the steered states via the cache), "
+        "\"all\" also every search step.",
+        "prefill");
+
 PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache)
         : Core::Component(config),
           Precursor(config, TransitionPresetType::LM),
@@ -376,6 +399,28 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
         }
         stepEmbedsDim_ = embedsShape[2];
     }
+
+    stepSteeringTableName_ = stepOnnxModel_->mapping.getOnnxName("steering-table");
+    stepSteeringIndexName_ = stepOnnxModel_->mapping.getOnnxName("steering-index");
+    if ((stepSteeringTableName_ == "") != (stepSteeringIndexName_ == "")) {
+        criticalError("Step model: either both or none of steering-table and steering-index must be mapped");
+    }
+    if (stepSteeringTableName_ != "") {
+        auto tableShape = stepOnnxModel_->session.getInputShape(stepSteeringTableName_);
+        if (tableShape.size() != 3ul or tableShape[1] <= 0l or tableShape[2] <= 0l) {
+            criticalError("The \"steering-table\" input of the step model must have the shape (slots, K, F) with fixed K and F");
+        }
+        numSteeringLayers_ = static_cast<size_t>(tableShape[1]);
+        steeringDim_       = static_cast<size_t>(tableShape[2]);
+        resetSteeringSlots();
+    }
+    auto steeringScope = paramSteeringScope(config);
+    if (steeringScope == "all") {
+        steerSearchSteps_ = true;
+    }
+    else if (steeringScope != "prefill") {
+        criticalError() << "Unknown steering-scope \"" << steeringScope << "\"; must be \"prefill\" or \"all\"";
+    }
     if (prefillWithStepModel_) {
         // No initializer model: the step model takes the encoder states itself
         if (stepEmbedsName_ == "") {
@@ -416,6 +461,7 @@ PrefixSpeechLmOnnxLabelScorer::SegmentData& PrefixSpeechLmOnnxLabelScorer::segme
 void PrefixSpeechLmOnnxLabelScorer::resetInternal() {
     Precursor::resetInternal();
     segmentData_.clear();
+    resetSteeringSlots();
 }
 
 void PrefixSpeechLmOnnxLabelScorer::resetStatisticsInternal() {
@@ -428,13 +474,21 @@ void PrefixSpeechLmOnnxLabelScorer::resetStatisticsInternal() {
 void PrefixSpeechLmOnnxLabelScorer::addSegment(SegmentId segment) {
     Precursor::addSegment(segment);
     // Create the segment data here, so that it is never inserted while contexts of other segments are processed
-    segmentData_.erase(segment);
+    auto old = segmentData_.find(segment);
+    if (old != segmentData_.end()) {
+        releaseSteeringSlot(old->second);
+        segmentData_.erase(old);
+    }
     segmentData(segment);
 }
 
 void PrefixSpeechLmOnnxLabelScorer::removeSegment(SegmentId segment) {
     Precursor::removeSegment(segment);
-    segmentData_.erase(segment);
+    auto data = segmentData_.find(segment);
+    if (data != segmentData_.end()) {
+        releaseSteeringSlot(data->second);
+        segmentData_.erase(data);
+    }
 }
 
 PrefixSpeechLmOnnxLabelScorer::CachedScores PrefixSpeechLmOnnxLabelScorer::withPlausibleLabels(std::shared_ptr<std::vector<Score>> dense) const {
@@ -491,6 +545,87 @@ void PrefixSpeechLmOnnxLabelScorer::setSuffixPrompt(std::vector<s32> const& prom
     // The prefill may have been computed with the previous prompt
     data.scoreCache.clear();
     data.stateCache.clear();
+}
+
+bool PrefixSpeechLmOnnxLabelScorer::supportsSteering() const {
+    return stepSteeringTableName_ != "";
+}
+
+size_t PrefixSpeechLmOnnxLabelScorer::numSteeringLayers() const {
+    return numSteeringLayers_;
+}
+
+size_t PrefixSpeechLmOnnxLabelScorer::steeringDim() const {
+    return steeringDim_;
+}
+
+void PrefixSpeechLmOnnxLabelScorer::setSteering(std::vector<f32> const& vectors, SegmentId segment) {
+    if (not supportsSteering()) {
+        error("Steering vectors were given but the step model has no steering-table/steering-index inputs");
+        return;
+    }
+    if (not prefillWithStepModel_) {
+        error("Steering is only supported with prefill-with-step-model (the initializer model has no steering inputs)");
+        return;
+    }
+    size_t size = numSteeringLayers_ * steeringDim_;
+    if (not vectors.empty() and vectors.size() != size) {
+        error() << "Got " << vectors.size() << " steering values; the step model expects " << numSteeringLayers_ << " x " << steeringDim_;
+        return;
+    }
+
+    auto& data = segmentData(segment);
+    if (vectors.empty()) {
+        releaseSteeringSlot(data);  // no steering
+    }
+    else {
+        if (data.steeringSlot == 0ul) {
+            if (freeSteeringSlots_.empty()) {
+                data.steeringSlot = numSteeringSlots_++;
+                steeringTable_.resize(numSteeringSlots_ * size, 0.0f);
+            }
+            else {
+                data.steeringSlot = freeSteeringSlots_.back();
+                freeSteeringSlots_.pop_back();
+            }
+        }
+        std::copy(vectors.begin(), vectors.end(), steeringTable_.begin() + data.steeringSlot * size);
+        steeringTableChanged_ = true;
+    }
+    // The prefill may have been computed with the previous steering
+    data.scoreCache.clear();
+    data.stateCache.clear();
+}
+
+void PrefixSpeechLmOnnxLabelScorer::releaseSteeringSlot(SegmentData& data) {
+    if (data.steeringSlot == 0ul) {
+        return;
+    }
+    // The table entry stays as it is until the slot is reused; no batch entry refers to it anymore
+    freeSteeringSlots_.push_back(data.steeringSlot);
+    data.steeringSlot = 0ul;
+}
+
+void PrefixSpeechLmOnnxLabelScorer::resetSteeringSlots() {
+    numSteeringSlots_ = 1ul;  // slot 0: zeros
+    steeringTable_.assign(numSteeringLayers_ * steeringDim_, 0.0f);
+    freeSteeringSlots_.clear();
+    steeringTableChanged_ = true;
+}
+
+void PrefixSpeechLmOnnxLabelScorer::addSteeringInputs(std::vector<s32> const& slots, std::vector<std::pair<std::string, Onnx::Value>>& inputs) {
+    if (not supportsSteering()) {
+        return;
+    }
+    if (steeringTableChanged_) {
+        auto table = Onnx::Value::createEmpty<f32>({static_cast<int64_t>(numSteeringSlots_), static_cast<int64_t>(numSteeringLayers_), static_cast<int64_t>(steeringDim_)});
+        std::copy(steeringTable_.begin(), steeringTable_.end(), table.data<f32>());
+        steeringTableInput_.set(std::move(table));
+        steeringTableChanged_ = false;
+    }
+    // Uploaded to the device on the first use after a change, then reused
+    inputs.emplace_back(stepSteeringTableName_, steeringTableInput_.view(stepOnnxModel_->session));
+    inputs.emplace_back(stepSteeringIndexName_, Onnx::Value::create(slots));
 }
 
 ScoringContextRef PrefixSpeechLmOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
@@ -802,7 +937,8 @@ PrefixSpeechLmOnnxLabelScorer::PrefillResult PrefixSpeechLmOnnxLabelScorer::pref
 PrefixSpeechLmOnnxLabelScorer::PrefillResult PrefixSpeechLmOnnxLabelScorer::runStepModelChunk(std::vector<s32> const&                 tokens,
                                                                                               Onnx::Value const*                      embeds,
                                                                                               std::vector<HistoryState const*> const& prefixStates,
-                                                                                              size_t                                  prefixLength) {
+                                                                                              size_t                                  prefixLength,
+                                                                                              size_t                                  steeringSlot) {
     std::vector<std::pair<std::string, Onnx::Value>> inputs;
     std::vector<std::string>                         targets;
     std::vector<size_t>                              prefixLengths{prefixLength};
@@ -842,6 +978,7 @@ PrefixSpeechLmOnnxLabelScorer::PrefillResult PrefixSpeechLmOnnxLabelScorer::runS
     if (stepPrefixLengthName_ != "") {
         inputs.emplace_back(stepPrefixLengthName_, Onnx::Value::create(std::vector<s32>{static_cast<s32>(prefixLengths.front())}));
     }
+    addSteeringInputs({static_cast<s32>(steeringSlot)}, inputs);
     targets.emplace(targets.begin(), stepScoresName_);
 
     // The state outputs of the first call (no state inputs on the device) would go to the host by default
@@ -876,7 +1013,7 @@ PrefixSpeechLmOnnxLabelScorer::PrefillResult PrefixSpeechLmOnnxLabelScorer::pref
     setupEncoderStatesValue(segment);
 
     // 1. Initial prompt and encoder states, empty cache
-    auto prefill = runStepModelChunk(initialPrompt, &data.encoderStatesValue, {}, 0ul);
+    auto prefill = runStepModelChunk(initialPrompt, &data.encoderStatesValue, {}, 0ul, data.steeringSlot);
     if (suffixPrompt.empty()) {
         return prefill;
     }
@@ -893,7 +1030,7 @@ PrefixSpeechLmOnnxLabelScorer::PrefillResult PrefixSpeechLmOnnxLabelScorer::pref
         verify_eq(prefill.states.size(), 1ul);
         prefixStates.push_back(&prefill.states.back());
     }
-    auto suffix = runStepModelChunk(suffixPrompt, nullptr, prefixStates, prefill.length);
+    auto suffix = runStepModelChunk(suffixPrompt, nullptr, prefixStates, prefill.length, data.steeringSlot);
 
     PrefillResult result;
     result.scores = std::move(suffix.scores);
@@ -970,6 +1107,15 @@ void PrefixSpeechLmOnnxLabelScorer::cacheStatesAndScores(std::vector<PrefixSpeec
     if (stepPrefixLengthName_ != "") {
         std::vector<s32> stateLengths(prefixLengths.begin(), prefixLengths.end());
         inputs.emplace_back(stepPrefixLengthName_, Onnx::Value::create(stateLengths));
+    }
+    if (supportsSteering()) {
+        std::vector<s32> slots(scoringContextBatch.size(), 0);
+        if (steerSearchSteps_) {
+            for (size_t i = 0ul; i < scoringContextBatch.size(); ++i) {
+                slots[i] = static_cast<s32>(segmentData(scoringContextBatch[i]->segment).steeringSlot);
+            }
+        }
+        addSteeringInputs(slots, inputs);
     }
 
     // Score outputs first, then the states

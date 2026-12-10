@@ -205,6 +205,11 @@ const Core::ParameterInt TreeTimesyncBeamSearch::paramNumHistogramBins(
         100,
         2);
 
+const Core::ParameterBool TreeTimesyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterBool TreeTimesyncBeamSearch::paramCollapseRepeatedLabels(
         "collapse-repeated-labels",
         "Collapse repeated emission of the same label into one output. If false, every emission is treated like a new output.",
@@ -266,6 +271,7 @@ TreeTimesyncBeamSearch::TreeTimesyncBeamSearch(Core::Configuration const& config
           maxWordEndBeamSize_(paramMaxWordEndBeamSize(config)),
           wordEndScoreThreshold_(paramWordEndScoreThreshold(config)),
           scoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           blankLabelIndex_(Nn::invalidLabelIndex),
           silenceLabelIndex_(Nn::invalidLabelIndex),
           blankLemma_(),
@@ -516,16 +522,19 @@ Core::Status TreeTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* se
         labelScorer->reset();
     }
 
+    commonPrefixCache_.reset();
+
     // Reset beam to a single empty hypothesis
     beam_.clear();
     beam_.push_back(LabelHypothesis());
     beam_.front().scoringContexts.clear();
     for (auto& labelScorer : labelScorers_) {
-        auto status = labelScorer->getInitialScoringContext(beam_.front().scoringContexts.emplace_back());
-        if (not status.ok()) {
+        auto initialContext = labelScorer->getInitialScoringContext();
+        if (not initialContext) {
             initializationTime_.stop();
-            return status;
+            return initialContext.error();
         }
+        beam_.front().scoringContexts.push_back(*initialContext);
     }
     beam_.front().currentState = network_->rootState;
     beam_.front().lmHistory    = languageModel_->startHistory();
@@ -570,13 +579,12 @@ Core::Status TreeTimesyncBeamSearch::finishSegment() {
         }
     }
     featureProcessingTime_.stop();
-    unsigned numSteps;
-    auto     status = decodeManySteps(numSteps);
-    if (not status.ok()) {
-        return closeSearchStepsOnError(status);
+    auto numSteps = decodeManySteps();
+    if (not numSteps) {
+        return closeSearchStepsOnError(numSteps.error());
     }
     finalizeTime_.start();
-    status = finalizeHypotheses();
+    auto status = finalizeHypotheses();
     finalizeTime_.stop();
     if (not status.ok()) {
         return closeSearchStepsOnError(status);
@@ -640,38 +648,39 @@ Core::Ref<const LatticeTrace> TreeTimesyncBeamSearch::getCommonPrefix() const {
     }
 
     // The head trace of a hypothesis is its last word end, which is never replaced
-    RootTraceSearcher searcher(traces, true);
-    if (not searcher.rootTrace()) {
+    auto prefix = commonPrefixCache_.commonPrefix(traces, true);
+    if (not prefix) {
         warning("Common prefix of all traces is a sentinel value");
     }
 
-    return Core::Ref<const LatticeTrace>(searcher.rootTrace());
+    return prefix;
 }
 
-Core::Status TreeTimesyncBeamSearch::decodeStep(bool& stepMade) {
-    stepMade = false;
+Core::Expected<bool> TreeTimesyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
-        return Core::Status();
+        return false;
     }
 
     recognitionTime_.start();
 
-    bool hasExtensions = false;
-    auto status        = scoreAndPruneExtensions(hasExtensions);
+    auto hasExtensions = scoreAndPruneExtensions();
 
-    if (not status.ok() or not hasExtensions) {
+    if (not hasExtensions or not *hasExtensions) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return closeSearchStepsOnError(status);
+        if (not hasExtensions) {
+            return std::unexpected(closeSearchStepsOnError(hasExtensions.error()));
+        }
+        return false;
     }
 
     buildWithinWordHypsTime_.start();
-    status = buildNewBeamFromExtensions();
+    auto status = buildNewBeamFromExtensions();
     buildWithinWordHypsTime_.stop();
     if (not status.ok()) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return closeSearchStepsOnError(status);
+        return std::unexpected(closeSearchStepsOnError(status));
     }
 
     // Recombine hypotheses at the same state with the same scoring context and LM history
@@ -697,7 +706,7 @@ Core::Status TreeTimesyncBeamSearch::decodeStep(bool& stepMade) {
     if (not status.ok()) {
         closeStepStatistics();
         recognitionTime_.stop();
-        return closeSearchStepsOnError(status);
+        return std::unexpected(closeSearchStepsOnError(status));
     }
 
     beam_.swap(newBeam_);
@@ -730,8 +739,7 @@ Core::Status TreeTimesyncBeamSearch::decodeStep(bool& stepMade) {
     recognitionTime_.stop();
 
     logStepStatistics();
-    stepMade = true;
-    return Core::Status();
+    return true;
 }
 
 TreeTimesyncBeamSearch::LabelHypothesis const& TreeTimesyncBeamSearch::getBestHypothesis() const {
@@ -884,13 +892,17 @@ void TreeTimesyncBeamSearch::scorePruning(std::vector<Element>& hypotheses, Scor
             std::remove_if(
                     hypotheses.begin(),
                     hypotheses.end(),
-                    [](auto const& hyp) {
-                        return Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max;
-                    }),
+                    [](auto const& hyp) { return isInfinite(hyp.score); }),
             hypotheses.end());
 
     if (hypotheses.empty()) {
         return;
+    }
+
+    if (not histogramPruningEnabled_ and hypotheses.size() > maxBeamSize) {
+        // Plain max beam size pruning: keep exactly the maxBeamSize best hypotheses
+        std::nth_element(hypotheses.begin(), hypotheses.begin() + maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.score < b.score; });
+        hypotheses.resize(maxBeamSize);
     }
 
     if (hypotheses.size() <= maxBeamSize and relativeThreshold == Core::Type<Score>::max) {
@@ -1029,8 +1041,7 @@ void TreeTimesyncBeamSearch::recombination(std::vector<TreeTimesyncBeamSearch::L
     hypotheses.swap(tempHypotheses_);
 }
 
-Core::Status TreeTimesyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions) {
-    hasExtensions = false;
+Core::Expected<bool> TreeTimesyncBeamSearch::scoreAndPruneExtensions() {
     /*
      * Collect all possible extensions for all hypotheses in the beam.
      * We build a list of all scoring contexts that need to be passed to the LabelScorer for scoring scored inside `scoringContexts_`.
@@ -1058,32 +1069,29 @@ Core::Status TreeTimesyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            auto                   status = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_, scoreAccessors);
-            if (not status.ok()) {
-                return status;
-            }
+            scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
         }
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
         // view into memory owned by `scoreAccessors`, so they share its scope.
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans;
-        std::vector<Nn::TimeframeIndex>                scoreTimes;
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans;
+        std::vector<Nn::TimeframeIndex>           scoreTimes;
 
         // Read the scores out of the accessors and apply them to the extension candidates; for
         // the first scorer this also creates them. Lazily computing scorers do their work here.
         {
             Core::StopWatch::Scope readoutTimer(scoreReadoutTimes_[scorerIdx]);
-            readOutScoreAccessors(scoreAccessors, denseScoreSpans, scoreTimes);
+            readOutScoreAccessors(scoreAccessors, scoreSpans, scoreTimes);
             if (scorerIdx == 0ul) {
-                createWithinWordExtensions(scoreAccessors, denseScoreSpans, scoreTimes);
+                createWithinWordExtensions(scoreAccessors, scoreSpans, scoreTimes);
             }
             else {
-                updateWithinWordExtensionScores(scorerIdx, scoreAccessors, denseScoreSpans, scoreTimes);
+                updateWithinWordExtensionScores(scorerIdx, scoreAccessors, scoreSpans, scoreTimes);
             }
         }
 
         if (withinWordExtensions_.empty()) {
-            return Core::Status();
+            return false;
         }
 
         if (scorerIdx == 0ul) {
@@ -1109,7 +1117,7 @@ Core::Status TreeTimesyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions
             stepwiseStatisticsChannel_ << Core::XmlFull("num-within-word-hyps-after-intermediate-pruning", withinWordExtensions_.size()) + Core::XmlAttribute("scorer", scorerIdx + 1);
         }
         if (withinWordExtensions_.empty()) {
-            return Core::Status();
+            return false;
         }
 
         if (not isLastScorer) {
@@ -1117,23 +1125,22 @@ Core::Status TreeTimesyncBeamSearch::scoreAndPruneExtensions(bool& hasExtensions
         }
     }
 
-    hasExtensions = not withinWordExtensions_.empty();
-    return Core::Status();
+    return not withinWordExtensions_.empty();
 }
 
-void TreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
-    denseScoreSpans.assign(scoreAccessors.size(), std::nullopt);
+void TreeTimesyncBeamSearch::readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>>& scoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const {
+    scoreSpans.assign(scoreAccessors.size(), std::nullopt);
     scoreTimes.assign(scoreAccessors.size(), 0);
 
     for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
         if (scoreAccessors[accessorIdx]) {
-            denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-            scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+            scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+            scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
         }
     }
 }
 
-void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
+void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     auto const& labelScorer      = labelScorers_.front();
     Score       currentBestScore = Core::Type<Score>::max;
 
@@ -1145,8 +1152,8 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
             // No extensions for hyps that couldn't be scored
             continue;
         }
-        auto const& denseScores = denseScoreSpans[contextIndex];
-        auto        scoreTime   = scoreTimes[contextIndex];
+        auto const& scoreSpan = scoreSpans[contextIndex];
+        auto        scoreTime = scoreTimes[contextIndex];
 
         // Iterate over the successors of this hypothesis' current state in the tree
         for (size_t i = stateSuccessorsOffset_[hyp.currentState]; i < stateSuccessorsOffset_[hyp.currentState + 1]; ++i) {
@@ -1173,9 +1180,7 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
             auto extScore       = hyp.score;
             auto extTime        = hyp.timeframe;
             if (labelScorer->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
                 extTime = std::max(extTime, scoreTime);
             }
 
@@ -1207,7 +1212,7 @@ void TreeTimesyncBeamSearch::createWithinWordExtensions(std::vector<std::optiona
     }
 }
 
-void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
+void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
     auto const& labelScorer = labelScorers_[scorerIdx];
 
     for (auto& ext : withinWordExtensions_) {
@@ -1222,10 +1227,8 @@ void TreeTimesyncBeamSearch::updateWithinWordExtensionScores(size_t scorerIdx, s
             continue;
         }
 
-        auto const& denseScores = denseScoreSpans[contextIndex];
-        ext.score += (denseScores and ext.nextToken < denseScores->size())
-                             ? (*denseScores)[ext.nextToken]
-                             : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+        auto const& scoreSpan = scoreSpans[contextIndex];
+        ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
         ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIndex]);
     }
 }
@@ -1250,14 +1253,7 @@ Core::Status TreeTimesyncBeamSearch::buildNewBeamFromExtensions() {
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            auto status = labelScorers_[scorerIdx]->extendedScoringContext(
-                    baseHyp.scoringContexts[scorerIdx],
-                    extension.nextToken,
-                    extension.transitionType,
-                    newScoringContexts.emplace_back());
-            if (not status.ok()) {
-                return status;
-            }
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(baseHyp.scoringContexts[scorerIdx], extension.nextToken, extension.transitionType)));
         }
 
         newBeam_.push_back({baseHyp, extension, newScoringContexts});
@@ -1337,14 +1333,11 @@ Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
             auto const*                     lemmaPron = lexicon_->lemmaPronunciation(exit.pronunciation);
             auto const*                     lemma     = lemmaPron->lemma();
 
-            Score                               lmScore = 0;
-            const Bliss::SyntacticTokenSequence sts     = lemma->syntacticTokenSequence();
-            if (sts.size() != 0) {
-                require(sts.size() == 1);
-                wordEndExtensionLmTime_.start();
-                lmScore = languageModel_->score(hyp.lmHistory, sts.front());
-                wordEndExtensionLmTime_.stop();
-            }
+            // The last token is only appended to the LM history after pruning
+            Lm::History lmPrefixHistory;
+            wordEndExtensionLmTime_.start();
+            Score lmScore = languageModel_->scoreTokenSequence(hyp.lmHistory, lemma->syntacticTokenSequence(), lmPrefixHistory);
+            wordEndExtensionLmTime_.stop();
 
             Nn::TransitionType wordEndTransitionType = Nn::TransitionType::WORD_EXIT;
             if (lemma == blankLemma_) {
@@ -1364,11 +1357,7 @@ Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
                 }
                 auto& scoreAccessor = wordEndScoreAccessors_[scorerIdx];
                 if (not scoreAccessor) {
-                    std::optional<Nn::ScoreAccessorRef> fetched;
-                    auto                                status = labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx], fetched);
-                    if (not status.ok()) {
-                        return status;
-                    }
+                    std::optional<Nn::ScoreAccessorRef> fetched = TRY(labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx]));
                     if (not fetched) {
                         continue;
                     }
@@ -1378,11 +1367,12 @@ Core::Status TreeTimesyncBeamSearch::createWordEndExtensions() {
             }
 
             wordEndExtensions_.push_back({
-                    .pron           = lemmaPron,
-                    .rootState      = exit.transitState,
-                    .score          = hyp.score + lmScore + penalty,
-                    .transitionType = wordEndTransitionType,
-                    .baseHypIndex   = hypIndex,
+                    .pron            = lemmaPron,
+                    .rootState       = exit.transitState,
+                    .score           = hyp.score + lmScore + penalty,
+                    .transitionType  = wordEndTransitionType,
+                    .baseHypIndex    = hypIndex,
+                    .lmPrefixHistory = lmPrefixHistory,
             });
         }
     }
@@ -1396,32 +1386,30 @@ void TreeTimesyncBeamSearch::buildWordEndHypotheses() {
     for (auto const& extension : wordEndExtensions_) {
         auto const& baseHyp = newBeam_[extension.baseHypIndex];
 
-        auto        newLmHistory = baseHyp.lmHistory;
+        // The preceding syntactic tokens have already been appended during scoring
+        auto        newLmHistory = extension.lmPrefixHistory;
         auto const& sts          = extension.pron->lemma()->syntacticTokenSequence();
+        if (sts.size() != 0) {
+            lmHistoryExtensionTime_.start();
+            newLmHistory = languageModel_->extendedHistory(newLmHistory, sts[sts.size() - 1]);
+            lmHistoryExtensionTime_.stop();
+        }
 
         LanguageModelLookahead::ContextLookaheadReference newLookahead        = baseHyp.lookahead;
         Lm::History                                       newLookaheadHistory = baseHyp.lookaheadHistory;
         Score                                             newLookaheadBackOff = baseHyp.lookaheadBackOff;
 
-        if (sts.size() != 0) {
-            require(sts.size() == 1);
-            const Bliss::SyntacticToken* st = sts.front();
-            lmHistoryExtensionTime_.start();
-            newLmHistory = languageModel_->extendedHistory(newLmHistory, st);
-            lmHistoryExtensionTime_.stop();
+        if (enableLmLookahead_) {
+            wordEndLmLookaheadTime_.start();
+            Lm::extendHistoryByLemma(lookaheadLm_, extension.pron->lemma(), newLookaheadHistory);
 
-            if (enableLmLookahead_) {
-                wordEndLmLookaheadTime_.start();
-                newLookaheadHistory = lookaheadLm_->extendedHistory(baseHyp.lookaheadHistory, st);
-
-                if (!(newLookaheadHistory == baseHyp.lookaheadHistory)) {
-                    // The lookahead context changed, so a table the base may have backed off to no
-                    // longer applies: start the new word from the table for the new context.
-                    getLmLookahead(newLookahead, newLookaheadHistory);
-                    newLookaheadBackOff = 0.0;
-                }
-                wordEndLmLookaheadTime_.stop();
+            if (!(newLookaheadHistory == baseHyp.lookaheadHistory)) {
+                // The lookahead context changed, so a table the base may have backed off to no
+                // longer applies: start the new word from the table for the new context.
+                getLmLookahead(newLookahead, newLookaheadHistory);
+                newLookaheadBackOff = 0.0;
             }
+            wordEndLmLookaheadTime_.stop();
         }
 
         wordEndHypotheses_.push_back({baseHyp, extension, newLmHistory, newLookahead, newLookaheadHistory, newLookaheadBackOff});
@@ -1625,18 +1613,16 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
             }
 
             std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
-            finalizeScoringTime_.start();
-            auto status = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_, scoreAccessors);
-            finalizeScoringTime_.stop();
-            if (not status.ok()) {
-                return status;
+            {
+                Core::StopWatch::Scope scoringTimer(finalizeScoringTime_);
+                scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
             }
-            std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-            std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+            std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+            std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
                 if (scoreAccessors[accessorIdx]) {
-                    denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                    scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                    scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                    scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
                 }
             }
 
@@ -1645,12 +1631,7 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
                     continue;
                 }
                 auto& ext = withinWordExtensions_[extensionIdx];
-                if (denseScoreSpans[extensionIdx] and sentenceEndLabelIndex_ < denseScoreSpans[extensionIdx]->size()) {
-                    ext.score += (*denseScoreSpans[extensionIdx])[sentenceEndLabelIndex_];
-                }
-                else {
-                    ext.score += (*scoreAccessors[extensionIdx])->getScore(ext.transitionType, sentenceEndLabelIndex_);
-                }
+                ext.score += Nn::lookupScore(scoreSpans[extensionIdx], *scoreAccessors[extensionIdx], ext.transitionType, sentenceEndLabelIndex_);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[extensionIdx]);
             }
         }

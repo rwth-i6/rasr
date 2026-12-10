@@ -22,6 +22,8 @@
 #include <Python/Search.hh>
 #include <Speech/ModelCombination.hh>
 
+#include "Errors.hh"
+
 // Return the lanuage model
 Lm::ScaledLanguageModel* getLanguageModel(Speech::ModelCombination& modelCombination) {
     return modelCombination.languageModel().get();
@@ -125,10 +127,8 @@ void bindSearchAlgorithm(py::module_& module) {
             "Intermediate and final results can be retrieved via `get_current_best_traceback()`.\n"
             "There is also a convenience function `recognize_segment` that performs all\n"
             "these steps in one go given an array of segment features.\n\n"
-            "`enter_segment`, `finish_segment`, `put_feature` and `put_features` return a `Status`.\n"
-            "The methods that return a result set `status()` instead and return an empty result on failure.\n"
-            "After a non-OK status, the current segment can't be continued: until the next `enter_segment`, all other calls\n"
-            "return that status, or an empty result, without running the search again.");
+            "Errors, e.g. a failing model run, raise a `RuntimeError`. After an error, the current segment can't be continued:\n"
+            "until the next `enter_segment`, all other calls raise the same error without running the search again.");
 
     pySearchAlgorithm.def(
             py::init<const Core::Configuration&>(),
@@ -136,55 +136,60 @@ void bindSearchAlgorithm(py::module_& module) {
             "Initialize search algorithm using a RASR config.");
 
     pySearchAlgorithm.def(
-            "status",
-            &SearchAlgorithm::status,
-            "Return the status of the last call.");
-
-    pySearchAlgorithm.def(
             "enter_segment",
-            &SearchAlgorithm::enterSegment,
+            [](SearchAlgorithm& self, std::string const& name) { throwOnError(self.enterSegment(name)); },
             py::arg("name") = "",
-            "Call at the beginning of a new segment. Returns a `Status`.\n\n"
+            "Call at the beginning of a new segment.\n\n"
             "Opens a `segment` element in the log so that all messages until\n"
             "`finish_segment()` are grouped under it. The optional `name` is only\n"
             "used to identify the segment in the log.");
 
     pySearchAlgorithm.def(
             "finish_segment",
-            &SearchAlgorithm::finishSegment,
-            "Call after all features of the current segment have been passed. Returns a `Status`.");
+            [](SearchAlgorithm& self) { throwOnError(self.finishSegment()); },
+            "Call after all features of the current segment have been passed.");
 
     pySearchAlgorithm.def(
             "put_feature",
-            &SearchAlgorithm::putFeature,
+            [](SearchAlgorithm& self, py::array_t<f32> const& feature) { throwOnError(self.putFeature(feature)); },
             py::arg("feature_vector"),
-            "Pass a single feature as a numpy array of shape [F] or [1, F]. Returns a `Status`.");
+            "Pass a single feature as a numpy array of shape [F] or [1, F].");
 
     pySearchAlgorithm.def(
             "put_features",
-            &SearchAlgorithm::putFeatures,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features) { throwOnError(self.putFeatures(features)); },
             py::arg("feature_array"),
-            "Pass multiple features as a numpy array of shape [T, F] or [1, T, F]. Returns a `Status`.");
+            "Pass multiple features as a numpy array of shape [T, F] or [1, T, F].");
 
     pySearchAlgorithm.def(
             "get_current_best_traceback",
-            &SearchAlgorithm::getCurrentBestTraceback,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCurrentBestTraceback()); },
             "Get the best traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "get_common_prefix",
-            &SearchAlgorithm::getCommonPrefix,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCommonPrefix()); },
             "Get the stable traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
+            "cut_traces_before_common_prefix",
+            [](SearchAlgorithm& self) { throwOnError(self.cutTracesBeforeCommonPrefix()); },
+            "Drop the search history before the result of the last `get_common_prefix()`, so that it stays bounded in\n"
+            "long segments. Afterwards, tracebacks of this segment only contain the words after that prefix.\n"
+            "For the rest of the segment, the entries of `get_current_n_best_list()` only reach back to that prefix,\n"
+            "and their times are shifted by its time.");
+
+    pySearchAlgorithm.def(
             "get_current_n_best_list",
-            &SearchAlgorithm::getCurrentNBestList,
+            [](SearchAlgorithm& self, size_t n) { return valueOrThrow(self.getCurrentNBestList(n)); },
             py::arg("n"),
             "Get a n-best list of tracebacks given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "recognize_segment",
-            &SearchAlgorithm::recognizeSegment,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, std::string const& name) {
+                return valueOrThrow(self.recognizeSegment(features, name));
+            },
             py::arg("features"),
             py::arg("name") = "",
             "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return the recognition result.\n\n"
@@ -193,7 +198,9 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
-            &SearchAlgorithm::recognizeSegmentNBest,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, size_t n, std::string const& name) {
+                return valueOrThrow(self.recognizeSegmentNBest(features, n, name));
+            },
             py::arg("features"),
             py::arg("n"),
             py::arg("name") = "",

@@ -16,6 +16,8 @@
 #ifndef STATE_MANAGED_ONNX_LABEL_SCORER_HH
 #define STATE_MANAGED_ONNX_LABEL_SCORER_HH
 
+#include <unordered_map>
+
 #include <Core/FIFOCache.hh>
 #include <Onnx/Model.hh>
 #include <Onnx/PersistentInput.hh>
@@ -38,6 +40,9 @@ struct StateManagedOnnxScoringContext : public ScoringContext {
     mutable Core::Ref<StateManagedOnnxScoringContext const> parent;
 
     mutable std::shared_ptr<HistoryState> state;
+
+    // Only set once the parent is cut, since the scores can't be recomputed afterwards
+    mutable std::shared_ptr<std::vector<Score>> scores;
 
     StateManagedOnnxScoringContext(HistoryState&& initialState);
     StateManagedOnnxScoringContext(std::vector<LabelIndex>&&                       labelSeq,
@@ -62,15 +67,15 @@ public:
 
     Core::Status addInput(DataView const& input) override;
 
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
-    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
     void resetInternal() override;
 
-    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
-    Core::Status computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
-    size_t       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+    Core::Expected<std::optional<ScoreAccessorRef>>              computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    size_t                                                       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
     using Precursor    = BufferedLabelScorer;
@@ -115,11 +120,19 @@ private:
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
     Core::FIFOCache<StateManagedOnnxScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq>       stateCache_;
 
+    // Whether the ONNX model takes the encoder states as input
+    bool usesEncoderStates() const;
+
     void setupEncoderStatesValue();
     void setupEncoderStatesSizeValue();
 
+    // Score vectors that have been looked up or computed during one `computeScoreAccessors` call.
+    // Unlike the score cache, entries can't be evicted while the call still needs them.
+    using ResolvedScoreMap = std::unordered_map<StateManagedOnnxScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
+
     // Forward a batch of scoringContexts through the ONNX model and put the resulting states and scores into the caches
-    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch);
+    // and the scores into `resolvedScores`
+    Core::Status cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ResolvedScoreMap& resolvedScores);
 
     void logScoringBreakdown() const override;
 };

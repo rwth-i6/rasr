@@ -29,6 +29,7 @@
 #include <Search/Histogram.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -49,6 +50,7 @@ public:
     static const Core::ParameterIntVector   paramMaxBeamSizes;
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterInt         paramMaxLabelsPerFrame;
     static const Core::ParameterInt         paramBlankLabelIndex;
@@ -75,8 +77,9 @@ public:
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
+    void                            cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) override;
 
-    Core::Status decodeStep(bool& stepMade) override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -127,6 +130,7 @@ private:
     std::vector<bool>   useScorePruning_;
     std::vector<Score>  scoreThresholds_;
     Histogram           scoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     size_t              maxLabelsPerFrame_;
     Nn::LabelIndex      blankLabelIndex_;
@@ -150,6 +154,7 @@ private:
     std::vector<Core::Ref<Nn::LabelScorer>> labelScorers_;
     Bliss::LexiconRef                       lexicon_;
     std::vector<LabelHypothesis>            beam_;
+    mutable CommonPrefixCache               commonPrefixCache_;
 
     std::vector<LabelHypothesis> innerHyps_;  // Hyps that are active at the current timestep, so which can still be extended
     std::vector<LabelHypothesis> outerHyps_;  // Hyps that are finished for this timestep are waiting for the next timestep (ended with blank)
@@ -220,10 +225,10 @@ private:
      * Score `extensions` (raw score) with labelScorers_[1..], applying intermediate score-threshold
      * and max-beam-size pruning after each of them except the last.
      * `countStatistics` enables the intermediate pruning statistics.
-     * `scored` is false if one of these label scorers can't score any of the needed contexts yet, e.g. because it
+     * Returns false if one of these label scorers can't score any of the needed contexts yet, e.g. because it
      * hasn't received enough input. Then the timestep has to be redone later.
      */
-    Core::Status scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics, bool& scored);
+    Core::Expected<bool> scoreAndPruneWithRemainingLabelScorers(std::vector<ExtensionCandidate>& extensions, std::vector<LabelHypothesis> const& baseHyps, bool countStatistics);
 
     /*
      * Append a new hypothesis to `hyps` for every extension in `extensions_` on top of its base hyp in `innerHyps_`

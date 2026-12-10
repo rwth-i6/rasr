@@ -3,6 +3,9 @@ add_executable(
     Bliss_Orthography.cc
     Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
+    Bliss_VocabTextLexiconParser.cc
+    Core_Expected.cc
+    Core_Status.cc
     Core_StringUtilities.cc
     Core_Thread.cc
     Core_ThreadPool.cc
@@ -18,6 +21,7 @@ add_executable(
     Math_LinearConjugateGradient.cc
     Math_Utilities.cc
     Registry.cc
+    Search_Traceback.cc
     Speech_AllophoneStateGraphBuilder.cc
     Test_File.cc
     Test_Lexicon.cc
@@ -41,6 +45,7 @@ if(${MODULE_NN})
                 Nn_NeuralNetworkLayer.cc
                 Nn_NeuralNetworkTrainer.cc
                 Nn_PreprocessingLayer.cc
+                Nn_ScoreAccessor.cc
                 Nn_Statistics.cc
     )
 endif()
@@ -71,6 +76,7 @@ target_link_libraries(
             RasrMath
             RasrMm
             RasrNn
+            RasrSearch
             RasrSpeech
             RasrTokenizer
             cppunit

@@ -282,16 +282,14 @@ std::vector<int64_t> Session::getOutputShape(std::string const& name) const {
     return res;
 }
 
-Core::Status Session::run(std::vector<std::pair<std::string, Value>>&& inputs,
-                          std::vector<std::string> const&              output_names,
-                          std::vector<Value>&                          outputs) {
-    return run(std::move(inputs), output_names, outputs, {});
+Core::Expected<std::vector<Value>> Session::run(std::vector<std::pair<std::string, Value>>&& inputs,
+                                                std::vector<std::string> const&              output_names) {
+    return run(std::move(inputs), output_names, {});
 }
 
-Core::Status Session::run(std::vector<std::pair<std::string, Value>>&& inputs,
-                          std::vector<std::string> const&              output_names,
-                          std::vector<Value>&                          outputs,
-                          std::vector<MemoryLocation> const&           output_locations) {
+Core::Expected<std::vector<Value>> Session::run(std::vector<std::pair<std::string, Value>>&& inputs,
+                                                std::vector<std::string> const&              output_names,
+                                                std::vector<MemoryLocation> const&           output_locations) {
     verify(output_locations.empty() or output_locations.size() == output_names.size());
 
     std::unordered_set<std::string> deviceInputs;
@@ -315,9 +313,9 @@ Core::Status Session::run(std::vector<std::pair<std::string, Value>>&& inputs,
     }
 
     if (not deviceInputs.empty() or anyDeviceOutput) {
-        return runWithBinding(inputs, output_names, outputs, locations);
+        return runWithBinding(inputs, output_names, locations);
     }
-    return runPlain(std::move(inputs), output_names, outputs);
+    return runPlain(std::move(inputs), output_names);
 }
 
 void* Session::cudaStream() const {
@@ -378,9 +376,8 @@ void Session::initializeStateVariablesMetadata() {
     }
 }
 
-Core::Status Session::runPlain(std::vector<std::pair<std::string, Value>>&& inputs,
-                               std::vector<std::string> const&              output_names,
-                               std::vector<Value>&                          outputs) {
+Core::Expected<std::vector<Value>> Session::runPlain(std::vector<std::pair<std::string, Value>>&& inputs,
+                                                     std::vector<std::string> const&              output_names) {
     Ort::RunOptions run_options;
 
     std::vector<char const*> input_names;
@@ -400,21 +397,20 @@ Core::Status Session::runPlain(std::vector<std::pair<std::string, Value>>&& inpu
         out_vals = session_.Run(run_options, input_names.data(), input_vals.data(), inputs.size(), output_cnames.data(), output_cnames.size());
     }
     catch (Ort::Exception& e) {
-        return Core::Status(Core::StatusCode::Internal, std::string("Exception during ONNX session run: ") + e.what());
+        return std::unexpected(Core::Status(Core::StatusCode::Internal, std::string("Exception during ONNX session run: ") + e.what()));
     }
 
-    outputs.resize(out_vals.size());
+    std::vector<Value> outputs(out_vals.size());
     for (size_t i = 0ul; i < outputs.size(); i++) {
         outputs[i] = std::move(out_vals[i]);
     }
 
-    return Core::Status();
+    return outputs;
 }
 
-Core::Status Session::runWithBinding(std::vector<std::pair<std::string, Value>>& inputs,
-                                     std::vector<std::string> const&             output_names,
-                                     std::vector<Value>&                         outputs,
-                                     std::vector<MemoryLocation> const&          output_locations) {
+Core::Expected<std::vector<Value>> Session::runWithBinding(std::vector<std::pair<std::string, Value>>& inputs,
+                                                           std::vector<std::string> const&             output_names,
+                                                           std::vector<MemoryLocation> const&          output_locations) {
 #ifdef MODULE_CUDA
     // Configuration errors: the callers can't continue without the outputs
     if (executionProviderType_ != ExecutionProviderType::cuda) {
@@ -446,16 +442,15 @@ Core::Status Session::runWithBinding(std::vector<std::pair<std::string, Value>>&
     }
     catch (Ort::Exception& e) {
         inputs.clear();  // like in `runPlain`, where the inputs are moved into the run
-        return Core::Status(Core::StatusCode::Internal, std::string("Exception during ONNX session run: ") + e.what());
+        return std::unexpected(Core::Status(Core::StatusCode::Internal, std::string("Exception during ONNX session run: ") + e.what()));
     }
 
     // Free the inputs as early as the run without binding does
     inputs.clear();
-    outputs = std::move(results);
-    return Core::Status();
+    return results;
 #else
     criticalError() << "ONNX session inputs/outputs in device memory require RASR compiled with MODULE_CUDA";
-    return Core::Status(Core::StatusCode::FailedPrecondition, "ONNX session inputs/outputs in device memory require RASR compiled with MODULE_CUDA");
+    return std::unexpected(Core::Status(Core::StatusCode::FailedPrecondition, "ONNX session inputs/outputs in device memory require RASR compiled with MODULE_CUDA"));
 #endif
 }
 

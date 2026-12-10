@@ -48,10 +48,10 @@ public:
     Core::Status signalNoMoreFeatures() override;
 
     // Get start context from decoder component
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Get extended context from decoder component
-    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Cleanup decoder component. Encoder is "self-cleaning" already in that it only stores outputs until they are
     // retrieved.
@@ -68,10 +68,10 @@ public:
     void reset() override;
 
     // Return accessor from decoder component
-    Core::Status getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> getScoreAccessor(ScoringContextRef scoringContext) override;
 
     // Return accessors from decoder component
-    Core::Status getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
 
 private:
     Core::Ref<Encoder>           encoder_;

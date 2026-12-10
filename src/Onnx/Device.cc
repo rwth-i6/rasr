@@ -165,9 +165,8 @@ void copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, s
             return;
         case DeviceType::CUDA:
 #ifdef MODULE_CUDA
-            // Synchronous on the legacy default stream, which waits for the work on all blocking streams,
-            // e.g. the session streams, and is waited for by it
-            checkCuda(cudaMemcpy(deviceData, hostData, bytes, cudaMemcpyHostToDevice), "Copying to the CUDA device (cudaMemcpy)");
+            checkCuda(cudaMemcpyAsync(deviceData, hostData, bytes, cudaMemcpyHostToDevice, cudaStreamPerThread), "Copying to the CUDA device (cudaMemcpyAsync)");
+            checkCuda(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy to the CUDA device");
             return;
 #else
             unsupported(type, "Copying memory");
@@ -184,7 +183,8 @@ void copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, s
             return;
         case DeviceType::CUDA:
 #ifdef MODULE_CUDA
-            checkCuda(cudaMemcpy(hostData, deviceData, bytes, cudaMemcpyDeviceToHost), "Copying from the CUDA device (cudaMemcpy)");
+            checkCuda(cudaMemcpyAsync(hostData, deviceData, bytes, cudaMemcpyDeviceToHost, cudaStreamPerThread), "Copying from the CUDA device (cudaMemcpyAsync)");
+            checkCuda(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy from the CUDA device");
             return;
 #else
             unsupported(type, "Copying memory");

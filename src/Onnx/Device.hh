@@ -48,7 +48,13 @@ void* allocateDeviceMemory(DeviceType type, int deviceIndex, size_t bytes);
 // Free memory from `allocateDeviceMemory` (nullptr is ignored), also safe at program exit after the device API shut down
 void freeDeviceMemory(DeviceType type, void* data);
 
-// Synchronous copies between host memory and memory of a device of the given type
+/*
+ * Synchronous copies between host memory and memory of a device of the given type.
+ * For CUDA they run on the calling thread's per-thread default stream and wait only for that stream, so they don't
+ * wait for (or block) work of other sessions on the device, as the legacy default stream would. They are not ordered
+ * against work still queued on a session's stream: session runs synchronize their outputs before they return, but
+ * device data written asynchronously elsewhere needs `synchronizeDevice` first (as `Value::toHost` does).
+ */
 void copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, size_t bytes);
 void copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, size_t bytes);
 

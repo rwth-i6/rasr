@@ -23,8 +23,8 @@
 #include <Core/FIFOCache.hh>
 #include <Core/ReferenceCounting.hh>
 #include <Mm/FeatureScorer.hh>
+#include <Onnx/DeviceCachedValue.hh>
 #include <Onnx/OnnxInitUpdateScoreBundle.hh>
-#include <Onnx/PersistentInput.hh>
 #include <Speech/Feature.hh>
 
 #include "BufferedLabelScorer.hh"
@@ -120,8 +120,8 @@ private:
 
     // Store the onnx values with all encoder states and lengths inside so that it doesn't have to be recomputed every time
     // The encoder states are passed to the session runs as views to avoid copies (and copied only once to the device of a session on a device, e.g. CUDA)
-    Onnx::PersistentInput encoderStatesValue_;
-    Onnx::Value           encoderStatesSizeValue_;
+    Onnx::DeviceCachedValue encoderStatesValue_;
+    Onnx::Value             encoderStatesSizeValue_;
 
     // Preparing the session inputs that are not hidden states and moving hidden states between the
     // caches and the batches. The session times and the marshalling done inside `initUpdateScoreBundle_`

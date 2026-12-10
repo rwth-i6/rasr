@@ -13,7 +13,7 @@
 
 namespace Onnx {
 
-class PersistentInput;
+class DeviceCachedValue;
 class Session;
 
 enum class ValueType : int {
@@ -58,7 +58,7 @@ enum class MemoryLocation : int {
 
 class Value {
 public:
-    friend PersistentInput;
+    friend DeviceCachedValue;
     friend Session;
 
     template<typename... Args>

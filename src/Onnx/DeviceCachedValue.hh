@@ -12,8 +12,8 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
-#ifndef _ONNX_PERSISTENT_INPUT_HH
-#define _ONNX_PERSISTENT_INPUT_HH
+#ifndef _ONNX_DEVICE_CACHED_VALUE_HH
+#define _ONNX_DEVICE_CACHED_VALUE_HH
 
 #include "Device.hh"
 #include "Value.hh"
@@ -26,13 +26,13 @@ namespace Onnx {
  * For sessions on a device (e.g. CUDA), the tensor is additionally copied to that device once (at the first run that
  * needs it) and the view refers to the device memory, so onnxruntime doesn't copy it to the device in every run either.
  */
-class PersistentInput {
+class DeviceCachedValue {
 public:
-    PersistentInput();
-    ~PersistentInput();
+    DeviceCachedValue();
+    ~DeviceCachedValue();
 
-    PersistentInput(PersistentInput const&)            = delete;
-    PersistentInput& operator=(PersistentInput const&) = delete;
+    DeviceCachedValue(DeviceCachedValue const&)            = delete;
+    DeviceCachedValue& operator=(DeviceCachedValue const&) = delete;
 
     bool empty() const;
 
@@ -62,4 +62,4 @@ private:
 
 }  // namespace Onnx
 
-#endif  // _ONNX_PERSISTENT_INPUT_HH
+#endif  // _ONNX_DEVICE_CACHED_VALUE_HH

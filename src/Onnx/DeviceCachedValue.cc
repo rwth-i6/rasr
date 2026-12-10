@@ -12,13 +12,13 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
-#include "PersistentInput.hh"
+#include "DeviceCachedValue.hh"
 
 #include <Core/Assertions.hh>
 
 namespace Onnx {
 
-PersistentInput::PersistentInput()
+DeviceCachedValue::DeviceCachedValue()
         : host_(),
           device_(nullptr),
           deviceCapacity_(0ul),
@@ -27,26 +27,26 @@ PersistentInput::PersistentInput()
           uploaded_(false) {
 }
 
-PersistentInput::~PersistentInput() {
+DeviceCachedValue::~DeviceCachedValue() {
     freeDeviceMemory(deviceType_, device_);
 }
 
-bool PersistentInput::empty() const {
+bool DeviceCachedValue::empty() const {
     return host_.empty();
 }
 
-void PersistentInput::set(Value&& value) {
+void DeviceCachedValue::set(Value&& value) {
     require(not value.isOnDevice());
     host_     = std::move(value);
     uploaded_ = false;
 }
 
-void PersistentInput::clear() {
+void DeviceCachedValue::clear() {
     host_     = Value();
     uploaded_ = false;
 }
 
-Value PersistentInput::view(DeviceType deviceType, int deviceIndex) {
+Value DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
     require(not empty());
     if (deviceType == DeviceType::CPU) {
         return host_.view();
@@ -60,7 +60,7 @@ Value PersistentInput::view(DeviceType deviceType, int deviceIndex) {
                                           shape.data(), shape.size(), info.GetElementType()));
 }
 
-void PersistentInput::upload(DeviceType deviceType, int deviceIndex) {
+void DeviceCachedValue::upload(DeviceType deviceType, int deviceIndex) {
     size_t bytes = host_.value_.GetTensorSizeInBytes();
     require_gt(bytes, 0ul);
     if (bytes > deviceCapacity_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {

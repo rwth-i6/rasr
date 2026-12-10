@@ -19,8 +19,8 @@
 #include <unordered_map>
 
 #include <Core/FIFOCache.hh>
+#include <Onnx/DeviceCachedValue.hh>
 #include <Onnx/Model.hh>
-#include <Onnx/PersistentInput.hh>
 
 #include "BufferedLabelScorer.hh"
 #include "ModelCache.hh"
@@ -109,8 +109,8 @@ private:
     std::string encoderStatesSizeName_;
 
     // Passed to every session run, as views to avoid copies (and copied only once to the device of a session on a device, e.g. CUDA)
-    Onnx::PersistentInput encoderStatesValue_;
-    Onnx::Value           encoderStatesSizeValue_;
+    Onnx::DeviceCachedValue encoderStatesValue_;
+    Onnx::Value             encoderStatesSizeValue_;
 
     Core::StopWatch onnxSessionTime_;
     // Merging the prefix states into the batched session inputs and splitting the outputs back up

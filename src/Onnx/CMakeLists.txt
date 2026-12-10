@@ -3,6 +3,7 @@ add_library(
     BLstmStateManager.cc
     ConformerStateManager.cc
     Device.cc
+    DeviceCachedValue.cc
     DummyStateManager.cc
     IOSpecification.cc
     Model.cc
@@ -12,7 +13,6 @@ add_library(
     OnnxForwardNode.cc
     OnnxInitUpdateScoreBundle.cc
     OnnxLstmStateManager.cc
-    PersistentInput.cc
     Session.cc
     StateManager.cc
     Value.cc

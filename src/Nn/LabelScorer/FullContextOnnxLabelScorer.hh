@@ -16,6 +16,7 @@
 #define FULL_CONTEXT_ONNX_LABEL_SCORER_HH
 
 #include <Onnx/Model.hh>
+#include <Onnx/PersistentInput.hh>
 
 #include <memory>
 #include <optional>
@@ -117,8 +118,9 @@ private:
     bool usesAllFeatures_;     // "encoder-states" (optionally with "encoder-states-size"): the whole segment, so the buffer is kept and scoring waits for its end
 
     // Store the onnx values with all encoder states and lengths inside so that it doesn't have to be recomputed every time
-    Onnx::Value encoderStatesValue_;
-    Onnx::Value encoderStatesSizeValue_;
+    // The encoder states are passed to the session runs as views to avoid copies (and uploaded to the device only once for CUDA sessions)
+    Onnx::PersistentInput encoderStatesValue_;
+    Onnx::Value           encoderStatesSizeValue_;
 
     Core::StopWatch onnxSessionTime_;
     // Building the batched session inputs (incl. encoder states and padded histories) and copying the resulting scores into the cache

@@ -135,7 +135,7 @@ void FullContextOnnxLabelScorer::resetInternal() {
     tensorMarshallingTime_.reset();
     contextPreparationTime_.reset();
     scoreCache_.clear();
-    encoderStatesValue_     = Onnx::Value();
+    encoderStatesValue_.clear();
     encoderStatesSizeValue_ = Onnx::Value();
 }
 
@@ -148,7 +148,7 @@ Core::Status FullContextOnnxLabelScorer::addInput(DataView const& input) {
     auto status = Precursor::addInput(input);
 
     if (not encoderStatesValue_.empty()) {  // Any previously computed encoder-states values are outdated now, so reset them
-        encoderStatesValue_     = Onnx::Value();
+        encoderStatesValue_.clear();
         encoderStatesSizeValue_ = Onnx::Value();
     }
     return status;
@@ -380,11 +380,11 @@ Core::Status FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoring
 
     if (encoderStatesName_ != "") {
         setupEncoderStatesValue();
-        sessionInputs.emplace_back(encoderStatesName_, encoderStatesValue_);
+        sessionInputs.emplace_back(encoderStatesName_, encoderStatesValue_.view(onnxModel_->session));
     }
     if (encoderStatesSizeName_ != "") {
         setupEncoderStatesSizeValue();
-        sessionInputs.emplace_back(encoderStatesSizeName_, encoderStatesSizeValue_);
+        sessionInputs.emplace_back(encoderStatesSizeName_, encoderStatesSizeValue_.view());
     }
 
     // Requests in this batch may have different history lengths, therefore the history tensor is
@@ -441,12 +441,13 @@ void FullContextOnnxLabelScorer::setupEncoderStatesValue() {
     u32  T                    = bufferSize();
     auto inputFeatureDataView = getInput(0);
 
-    encoderStatesValue_ = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
+    auto encoderStates = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
 
     for (size_t t = 0ul; t < T; ++t) {
         inputFeatureDataView = getInput(t);
-        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStatesValue_.data<f32>(0, t));
+        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStates.data<f32>(0, t));
     }
+    encoderStatesValue_.set(std::move(encoderStates));
 }
 
 void FullContextOnnxLabelScorer::setupEncoderStatesSizeValue() {

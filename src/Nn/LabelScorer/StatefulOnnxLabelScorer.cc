@@ -211,10 +211,9 @@ Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
 
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 
-    if (not encoderStatesValue_.empty()) {  // Any previously computed hidden state values are outdated now so reset them
-        encoderStatesValue_.clear();
-        encoderStatesSizeValue_ = Onnx::Value();
-    }
+    // Any previously computed encoder values are outdated now (either may be set without the other)
+    encoderStatesValue_.clear();
+    encoderStatesSizeValue_ = Onnx::Value();
     return status;
 }
 
@@ -225,6 +224,8 @@ void StatefulOnnxLabelScorer::resetInternal() {
     contextPreparationTime_.reset();
     stateCache_.clear();
     scoreCache_.clear();
+    encoderStatesValue_.clear();
+    encoderStatesSizeValue_ = Onnx::Value();
 }
 
 Core::Status StatefulOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {

@@ -11,6 +11,7 @@
 #include <Core/Component.hh>
 #include <Core/Expected.hh>
 
+#include "Device.hh"
 #include "OnnxStateVariable.hh"
 #include "Value.hh"
 
@@ -54,21 +55,18 @@ public:
     /*
      * Run with a memory location per output (empty: all DEFAULT)
      * DEFAULT: state outputs go to the device if their state input is there, all other outputs to the host
-     * Device inputs or outputs require the CUDA execution provider
+     * Device inputs or outputs require a session on that device (see `deviceType()` and `deviceIndex()`)
      */
     Core::Expected<std::vector<Value>> run(std::vector<std::pair<std::string, Value>>&& inputs,
                                            std::vector<std::string> const&              output_names,
                                            std::vector<MemoryLocation> const&           output_locations);
 
     /*
-     * cudaStream_t of this session (nullptr without the CUDA execution provider)
-     * Write device memory for inputs of this session on this stream
-     * Runs of this session are ordered on it, other sessions use their own streams
+     * Device that the execution provider of this session computes on, i.e. where inputs in device memory save copies:
+     * CUDA for the CUDA execution provider (if RASR was compiled with MODULE_CUDA), CPU otherwise
      */
-    void* cudaStream() const;
-
-    // Whether the session runs on the CUDA execution provider, i.e. whether inputs in device memory save copies
-    bool usesCuda() const;
+    DeviceType deviceType() const;
+    int        deviceIndex() const;
 
     std::string                     getCustomMetadata(std::string const& key) const;
     std::vector<std::string> const& getCustomMetadataKeys() const;
@@ -84,7 +82,7 @@ private:
     const bool                  cudaUseTf32_;
     const ExecutionProviderType executionProviderType_;
     int                         cudaDevice_;
-    void*                       cudaStream_;  // cudaStream_t, destroyed after `session_`
+    void*                       cudaStream_;  // cudaStream_t that the session computes on, destroyed after `session_`
 
     Ort::AllocatorWithDefaultOptions allocator_;
     Ort::Env                         env_;

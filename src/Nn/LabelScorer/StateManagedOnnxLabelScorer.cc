@@ -430,7 +430,7 @@ Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<State
     }
     if (encoderStatesName_ != "") {
         setupEncoderStatesValue();
-        inputs.emplace_back(encoderStatesName_, encoderStatesValue_.view(onnxModel_->session));
+        inputs.emplace_back(encoderStatesName_, encoderStatesValue_.view(onnxModel_->session.deviceType(), onnxModel_->session.deviceIndex()));
     }
     if (encoderStatesSizeName_ != "") {
         setupEncoderStatesSizeValue();

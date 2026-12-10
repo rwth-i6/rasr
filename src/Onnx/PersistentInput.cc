@@ -14,41 +14,21 @@
  */
 #include "PersistentInput.hh"
 
-#include <Core/Application.hh>
-
-#ifdef MODULE_CUDA
-#include <cuda_runtime.h>
-#endif
+#include <Core/Assertions.hh>
 
 namespace Onnx {
-
-#ifdef MODULE_CUDA
-namespace {
-
-void checkCuda(cudaError_t status, char const* what) {
-    if (status != cudaSuccess) {
-        Core::Application::us()->criticalError("Onnx::PersistentInput: %s failed: %s", what, cudaGetErrorString(status));
-    }
-}
-
-}  // namespace
-#endif
 
 PersistentInput::PersistentInput()
         : host_(),
           device_(nullptr),
           deviceCapacity_(0ul),
-          deviceId_(0),
+          deviceType_(DeviceType::CPU),
+          deviceIndex_(0),
           uploaded_(false) {
 }
 
 PersistentInput::~PersistentInput() {
-#ifdef MODULE_CUDA
-    // Errors are ignored here: at program exit the CUDA context may already be destroyed
-    if (device_ != nullptr) {
-        cudaFree(device_);
-    }
-#endif
+    freeDeviceMemory(deviceType_, device_);
 }
 
 bool PersistentInput::empty() const {
@@ -66,49 +46,37 @@ void PersistentInput::clear() {
     uploaded_ = false;
 }
 
-Value PersistentInput::view(Session const& session) {
+Value PersistentInput::view(DeviceType deviceType, int deviceIndex) {
     require(not empty());
-    if (not session.usesCuda()) {
+    if (deviceType == DeviceType::CPU) {
         return host_.view();
     }
-#ifdef MODULE_CUDA
-    if (not uploaded_) {
-        upload(session);
+    if (not uploaded_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {
+        upload(deviceType, deviceIndex);
     }
-    Ort::MemoryInfo memoryInfo("Cuda", OrtDeviceAllocator, deviceId_, OrtMemTypeDefault);
-
     auto info  = host_.value_.GetTensorTypeAndShapeInfo();
     auto shape = info.GetShape();
-    return Value(Ort::Value::CreateTensor(memoryInfo, device_, host_.value_.GetTensorSizeInBytes(), shape.data(), shape.size(), info.GetElementType()));
-#else
-    defect();  // `usesCuda` is false without MODULE_CUDA
-    return Value();
-#endif
+    return Value(Ort::Value::CreateTensor(deviceMemoryInfo(deviceType_, deviceIndex_), device_, host_.value_.GetTensorSizeInBytes(),
+                                          shape.data(), shape.size(), info.GetElementType()));
 }
 
-void PersistentInput::upload(Session const& session) {
-#ifdef MODULE_CUDA
+void PersistentInput::upload(DeviceType deviceType, int deviceIndex) {
     size_t bytes = host_.value_.GetTensorSizeInBytes();
     require_gt(bytes, 0ul);
-    if (bytes > deviceCapacity_) {
-        // cudaFree waits for pending work on the old memory
-        if (device_ != nullptr) {
-            checkCuda(cudaFree(device_), "Freeing device memory (cudaFree)");
-            device_         = nullptr;
-            deviceCapacity_ = 0ul;
-        }
-        // The memory belongs to the current device, which the views refer to
-        checkCuda(cudaGetDevice(&deviceId_), "Getting the current CUDA device");
-        checkCuda(cudaMalloc(&device_, bytes), "Allocating device memory (cudaMalloc)");
+    if (bytes > deviceCapacity_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {
+        // Waits for pending work on the old memory
+        freeDeviceMemory(deviceType_, device_);
+        device_         = nullptr;
+        deviceCapacity_ = 0ul;
+        deviceType_     = deviceType;
+        deviceIndex_    = deviceIndex;
+        device_         = allocateDeviceMemory(deviceType_, deviceIndex_, bytes);
         deviceCapacity_ = bytes;
     }
-    // On the stream of the session, so the copy is ordered after its earlier runs that may still read the old data
-    auto stream = static_cast<cudaStream_t>(session.cudaStream());
-    checkCuda(cudaMemcpyAsync(device_, host_.value_.GetTensorRawData(), bytes, cudaMemcpyHostToDevice, stream), "Copying to the device (cudaMemcpyAsync)");
-    // Wait for the copy, so the host tensor may be released or changed right away (it may be in pinned memory)
-    checkCuda(cudaStreamSynchronize(stream), "Synchronizing the CUDA stream of the session");
+    // Synchronous: runs that read the old data have finished (session runs synchronize their outputs), and the host
+    // tensor may be released or changed right afterwards
+    copyHostToDevice(deviceType_, device_, host_.value_.GetTensorRawData(), bytes);
     uploaded_ = true;
-#endif
 }
 
 }  // namespace Onnx

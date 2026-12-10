@@ -118,7 +118,7 @@ private:
     bool usesAllFeatures_;     // "encoder-states" (optionally with "encoder-states-size"): the whole segment, so the buffer is kept and scoring waits for its end
 
     // Store the onnx values with all encoder states and lengths inside so that it doesn't have to be recomputed every time
-    // The encoder states are passed to the session runs as views to avoid copies (and uploaded to the device only once for CUDA sessions)
+    // The encoder states are passed to the session runs as views to avoid copies (and copied only once to the device of a session on a device, e.g. CUDA)
     Onnx::PersistentInput encoderStatesValue_;
     Onnx::Value           encoderStatesSizeValue_;
 

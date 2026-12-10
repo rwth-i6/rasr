@@ -380,7 +380,7 @@ Core::Status FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoring
 
     if (encoderStatesName_ != "") {
         setupEncoderStatesValue();
-        sessionInputs.emplace_back(encoderStatesName_, encoderStatesValue_.view(onnxModel_->session));
+        sessionInputs.emplace_back(encoderStatesName_, encoderStatesValue_.view(onnxModel_->session.deviceType(), onnxModel_->session.deviceIndex()));
     }
     if (encoderStatesSizeName_ != "") {
         setupEncoderStatesSizeValue();

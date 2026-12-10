@@ -9,6 +9,8 @@
 #include <Math/FastMatrix.hh>
 #include <Math/FastVector.hh>
 
+#include "Device.hh"
+
 namespace Onnx {
 
 class PersistentInput;
@@ -191,8 +193,11 @@ public:
 
     /* -------------------- Memory location -------------------- */
 
-    // Whether the tensor data is in CUDA device memory
+    // Whether the tensor data is in device memory (of any device other than the host)
     bool isOnDevice() const;
+
+    // Whether the tensor data is in memory of the given device (for CPU: in host memory)
+    bool isOnDevice(DeviceType deviceType, int deviceIndex = 0) const;
 
     // Copy of the tensor in host memory (a plain copy for host tensors)
     Value toHost() const;
@@ -209,13 +214,12 @@ public:
     T const* rawData() const;
 
     /*
-     * Wrap existing CUDA device memory of the current device as a tensor, without taking ownership.
+     * Wrap existing memory of the given device as a tensor, without taking ownership.
      * The memory must stay valid as long as the returned value is used (including session runs with it).
-     * The device is the current one (cudaGetDevice) at the time of the call, sessions use the device that was
-     * current when they were created (both must be the same, i.e. don't switch devices in between).
+     * To use it as a session input, pass the session's device (`Session::deviceType()` and `Session::deviceIndex()`).
      */
     template<typename T>
-    static Value wrapDeviceMemory(T* data, std::vector<int64_t> const& dim);
+    static Value wrapDeviceMemory(T* data, std::vector<int64_t> const& dim, DeviceType deviceType, int deviceIndex = 0);
 
 protected:
     Ort::Value value_;

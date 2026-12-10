@@ -108,7 +108,7 @@ private:
     std::string encoderStatesName_;
     std::string encoderStatesSizeName_;
 
-    // Passed to every session run, as views to avoid copies (and uploaded to the device only once for CUDA sessions)
+    // Passed to every session run, as views to avoid copies (and copied only once to the device of a session on a device, e.g. CUDA)
     Onnx::PersistentInput encoderStatesValue_;
     Onnx::Value           encoderStatesSizeValue_;
 

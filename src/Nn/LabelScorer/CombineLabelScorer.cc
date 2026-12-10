@@ -14,6 +14,10 @@
  */
 
 #include "CombineLabelScorer.hh"
+
+#include <algorithm>
+#include <mutex>
+
 #include <Nn/Module.hh>
 #include "Types.hh"
 
@@ -78,28 +82,22 @@ public:
         });
     }
 
-    std::optional<DenseScoreSpan> getDenseScores() const override {
-        if (subAccessors_.empty()) {
-            return std::nullopt;
-        }
-
-        std::vector<DenseScoreTerm> denseScoreTerms;
-        size_t                      denseSize = 0ul;
-        for (auto const& subAccessor : subAccessors_) {
-            auto denseScores = subAccessor->getDenseScores();
-            if (not denseScores) {
-                return std::nullopt;
+    // Sum of the views of all sub-accessors (see `ScoreSpan::sum`), computed once per accessor.
+    // None if a sub-accessor has no view.
+    std::optional<ScoreSpan> getScores() const override {
+        std::call_once(scoresComputed_, [this]() {
+            std::vector<ScoreSpan> subViews;
+            subViews.reserve(subAccessors_.size());
+            for (auto const& subAccessor : subAccessors_) {
+                auto subView = subAccessor->getScores();
+                if (not subView) {
+                    return;  // scores of this sub-accessor only via `getScore`
+                }
+                subViews.push_back(std::move(*subView));
             }
-            if (denseScoreTerms.empty()) {
-                denseSize = denseScores->size();
-            }
-            else if (denseScores->size() != denseSize) {
-                return std::nullopt;
-            }
-            denseScoreTerms.insert(denseScoreTerms.end(), denseScores->terms.begin(), denseScores->terms.end());
-        }
-
-        return DenseScoreSpan(std::move(denseScoreTerms));
+            scores_ = ScoreSpan::sum(subViews, sparseLabels_, sparseScores_);
+        });
+        return scores_;
     }
 
     // Max of timeframes from sub-scorers
@@ -111,6 +109,11 @@ public:
 
 private:
     std::vector<ScoreAccessorRef> subAccessors_;
+
+    mutable std::once_flag           scoresComputed_;
+    mutable std::optional<ScoreSpan> scores_;
+    mutable std::vector<LabelIndex>  sparseLabels_;  // storage of a sparse `scores_`
+    mutable std::vector<Score>       sparseScores_;
 };
 
 }  // namespace

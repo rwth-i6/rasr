@@ -63,32 +63,23 @@ void Encoder::addInputs(DataView const& input, size_t nTimesteps) {
 }
 
 Core::Expected<std::optional<EncodedSpan>> Encoder::getNextOutput() {
-    // Check if there are still outputs in the buffer to pass
-    if (not outputBuffer_.empty()) {
-        EncodedSpan output = outputBuffer_.front();
-        outputBuffer_.pop_front();
-        return output;
+    // Run the encoder until it produces an output or cannot run any more. A run can produce no output,
+    // e.g. a chunk whose outputs are all held back to be interpolated with later chunks. Returning none then
+    // would make the caller stop fetching although the encoder could still run.
+    while (outputBuffer_.empty()) {
+        if (not canEncode()) {
+            return std::nullopt;
+        }
+        encodeTime_.start();
+        auto status = encode();
+        encodeTime_.stop();
+        TRY(std::move(status));
+        postEncodeCleanup();
     }
 
-    // Output buffer is empty but encoder is not ready? -> Return none
-    if (not canEncode()) {
-        return std::nullopt;
-    }
-
-    // Encoder is ready to run, so run it and try fetching an output again.
-    encodeTime_.start();
-    auto status = encode();
-    encodeTime_.stop();
-    TRY(std::move(status));
-    postEncodeCleanup();
-
-    // If there are still no outputs after encoding, return None to avoid recursive call
-    // resulting in infinite loop
-    if (outputBuffer_.empty()) {
-        return std::nullopt;
-    }
-
-    return getNextOutput();
+    EncodedSpan output = outputBuffer_.front();
+    outputBuffer_.pop_front();
+    return output;
 }
 
 void Encoder::resetInternal() {

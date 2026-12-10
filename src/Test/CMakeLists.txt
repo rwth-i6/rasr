@@ -58,6 +58,11 @@ if(${MODULE_PYTHON})
     target_sources(unit-test PRIVATE Tokenizer_HuggingFaceTokenizer.cc)
 endif()
 
+if(${MODULE_ONNX} AND ${MODULE_PYTHON})
+    target_sources(unit-test PRIVATE Onnx_ChunkedOnnxEncoder.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx RasrPython)
+endif()
+
 if(${MODULE_OPENMP})
     target_sources(unit-test PRIVATE Math_MultithreadingHelper.cc)
 endif()

@@ -35,8 +35,8 @@ public:
     // transitions that don't emit a label, and `infinityScore` otherwise
     Score getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
 
-    // Only the next label of the target sequence can follow via a label transition
-    std::optional<SparseScoreSpan> getSparseScores() const override;
+    // Sparse view: only the next label of the target sequence can follow via a label transition
+    std::optional<ScoreSpan> getScores() const override;
 
 private:
     std::shared_ptr<std::vector<LabelIndex> const> targetSequence_;
@@ -89,16 +89,16 @@ public:
         return Core::Status();
     }
 
-    Core::Status getInitialScoringContext(ScoringContextRef& initialScoringContext) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Scoring context with the number of emitted target labels increased by one if the transition emits a label
-    Core::Status extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
     void resetInternal() override {}
 
     // Fails if no target sequence is set
-    Core::Status computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     Score                                          infinityScore_;

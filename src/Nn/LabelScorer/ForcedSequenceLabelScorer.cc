@@ -50,11 +50,11 @@ Score ForcedSequenceScoreAccessor::getScore(TransitionType transitionType, Label
     return 0.0;
 }
 
-std::optional<SparseScoreSpan> ForcedSequenceScoreAccessor::getSparseScores() const {
+std::optional<ScoreSpan> ForcedSequenceScoreAccessor::getScores() const {
     static constexpr Score zeroScore = 0.0;
     size_t                 numLabels = position_ < targetSequence_->size() ? 1ul : 0ul;
-    return SparseScoreSpan{.labels = std::span<LabelIndex const>(targetSequence_->data() + position_, numLabels),
-                           .scores = std::span<Score const>(&zeroScore, numLabels)};
+    return ScoreSpan(std::span<LabelIndex const>(targetSequence_->data() + position_, numLabels),
+                     ScoreTerm{.scores = std::span<Score const>(&zeroScore, numLabels)});
 }
 
 const Core::ParameterFloat ForcedSequenceLabelScorer::paramInfinityScore(
@@ -73,28 +73,24 @@ void ForcedSequenceLabelScorer::setTargetSequence(std::vector<LabelIndex> const&
     targetSequence_ = std::make_shared<std::vector<LabelIndex> const>(targetSequence);
 }
 
-Core::Status ForcedSequenceLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
-    initialScoringContext = Core::ref(new StepScoringContext());
-    return Core::Status();
+Core::Expected<ScoringContextRef> ForcedSequenceLabelScorer::getInitialScoringContext() {
+    return Core::ref(new StepScoringContext());
 }
 
-Core::Status ForcedSequenceLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
+Core::Expected<ScoringContextRef> ForcedSequenceLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     if (not emitsLabel(transitionType)) {
-        extendedContext = scoringContext;
-        return Core::Status();
+        return scoringContext;
     }
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
-    extendedContext = Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
-    return Core::Status();
+    return Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
 }
 
-Core::Status ForcedSequenceLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+Core::Expected<std::optional<ScoreAccessorRef>> ForcedSequenceLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     if (not targetSequence_) {
-        return Core::Status(Core::StatusCode::FailedPrecondition, "No target sequence set, call `setTargetSequence` before scoring");
+        return std::unexpected(Core::Status(Core::StatusCode::FailedPrecondition, "No target sequence set, call `setTargetSequence` before scoring"));
     }
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
-    scoreAccessor = Core::ref(new ForcedSequenceScoreAccessor(targetSequence_, stepScoringContext->currentStep, infinityScore_));
-    return Core::Status();
+    return Core::ref(new ForcedSequenceScoreAccessor(targetSequence_, stepScoringContext->currentStep, infinityScore_));
 }
 
 }  // namespace Nn

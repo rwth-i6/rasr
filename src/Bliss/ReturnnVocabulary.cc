@@ -114,16 +114,16 @@ bool parsePythonDict(std::string const& content, VocabularyEntries& entries) {
 
 namespace Bliss {
 
-Core::Status ReturnnVocabulary::load(std::string const& filename, ReturnnVocabulary& vocabulary) {
+Core::Expected<ReturnnVocabulary> ReturnnVocabulary::load(std::string const& filename) {
     Core::CompressedInputStream in(filename.c_str());
     if (not in) {
-        return Core::Status(Core::StatusCode::NotFound, "Failed to open vocabulary file '" + filename + "'");
+        return std::unexpected(Core::Status(Core::StatusCode::NotFound, "Failed to open vocabulary file '" + filename + "'"));
     }
     std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
     VocabularyEntries entries;
     if (not parsePythonDict(content, entries)) {
-        return Core::Status(Core::StatusCode::InvalidFileFormat, "Malformed python dict in vocabulary file '" + filename + "'");
+        return std::unexpected(Core::Status(Core::StatusCode::InvalidFileFormat, "Malformed python dict in vocabulary file '" + filename + "'"));
     }
 
     ReturnnVocabulary result;
@@ -135,8 +135,8 @@ Core::Status ReturnnVocabulary::load(std::string const& filename, ReturnnVocabul
     result.tokens_.resize(result.ids_.size());
     for (auto const& [token, id] : result.ids_) {
         if (id >= result.ids_.size()) {
-            return Core::Status(Core::StatusCode::InvalidFileFormat,
-                                Core::form("Id %u of token '%s' in vocabulary file '%s' exceeds the number of tokens", id, token.c_str(), filename.c_str()));
+            return std::unexpected(Core::Status(Core::StatusCode::InvalidFileFormat,
+                                                Core::form("Id %u of token '%s' in vocabulary file '%s' exceeds the number of tokens", id, token.c_str(), filename.c_str())));
         }
         if (not used[id] or token > result.tokens_[id]) {
             result.tokens_[id] = token;
@@ -145,11 +145,10 @@ Core::Status ReturnnVocabulary::load(std::string const& filename, ReturnnVocabul
     }
     auto size = std::find(used.begin(), used.end(), false) - used.begin();
     if (size == 0 or std::find(used.begin() + size, used.end(), true) != used.end()) {
-        return Core::Status(Core::StatusCode::InvalidFileFormat, "Ids in vocabulary file '" + filename + "' do not cover 0 to N-1");
+        return std::unexpected(Core::Status(Core::StatusCode::InvalidFileFormat, "Ids in vocabulary file '" + filename + "' do not cover 0 to N-1"));
     }
     result.tokens_.resize(size);
-    vocabulary = std::move(result);
-    return {};
+    return result;
 }
 
 u32 ReturnnVocabulary::size() const {

@@ -28,6 +28,8 @@
 #include <Nn/Module.hh>
 #include <Python/LabelScorer.hh>
 
+#include "Errors.hh"
+
 // Make it so that a `py::object` can use `Core::Ref` as a holder type instead of the usual `std::unique_ptr`.
 // See https://pybind11.readthedocs.io/en/stable/advanced/smart_ptrs.html#custom-smart-pointers for official documentation.
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
@@ -127,7 +129,7 @@ void bindLabelScorer(py::module_& module) {
             " - `extended_scoring_context`\n"
             " - `add_inputs`\n"
             " - `compute_scores_with_times`\n"
-            "All of them except `reset` and `allowed_transition_types` return a `Status`, alone or as the first element of a tuple.");
+            "Errors are reported by raising an exception, which makes the search fail the current segment.");
 
     pyLabelScorer.def(
             py::init<Core::Configuration const&>(),
@@ -141,14 +143,13 @@ void bindLabelScorer(py::module_& module) {
 
     pyLabelScorer.def(
             "signal_no_more_features",
-            &Nn::LabelScorer::signalNoMoreFeatures,
-            "Signal to the label scorer that all features for the current segment have been passed. Returns a `Status`.");
+            [](Nn::LabelScorer& self) { throwOnError(self.signalNoMoreFeatures()); },
+            "Signal to the label scorer that all features for the current segment have been passed.");
 
     pyLabelScorer.def(
             "get_initial_scoring_context",
-            [](Python::PythonLabelScorer& self) { return self.getInitialPythonScoringContext(); },
-            "Create some arbitrary (hashable) python object which symbolizes the scoring context in the first search step.\n"
-            "Returns a tuple of a `Status` and the scoring context.");
+            [](Python::PythonLabelScorer& self) { return valueOrThrow(self.getInitialPythonScoringContext()); },
+            "Create some arbitrary (hashable) python object which symbolizes the scoring context in the first search step.");
 
     pyLabelScorer.def(
             "allowed_transition_types",
@@ -160,7 +161,7 @@ void bindLabelScorer(py::module_& module) {
             [](Python::PythonLabelScorer& self,
                py::object const&          context,
                Nn::LabelIndex             nextToken,
-               Nn::TransitionType         transitionType) { return self.extendedPythonScoringContext(context, nextToken, transitionType); },
+               Nn::TransitionType         transitionType) { return valueOrThrow(self.extendedPythonScoringContext(context, nextToken, transitionType)); },
             py::arg("context"),
             py::arg("next_token"),
             py::arg("transition_type"),
@@ -170,24 +171,22 @@ void bindLabelScorer(py::module_& module) {
             "    next_token: The most recent token that has been hypothesized and can now be integrated into the scoring context.\n"
             "    transition_type: The kind of transition that has just been performed.\n\n"
             "Returns:\n"
-            "    A tuple of a `Status` and the extended scoring context. The type of the context should be the same as the type of the input `context`.");
+            "    The extended scoring context. The type of the context should be the same as the type of the input `context`.");
 
     pyLabelScorer.def(
             "add_inputs",
             [](
                     Python::PythonLabelScorer& self,
-                    py::array const&           inputs) { return self.addPythonInputs(inputs); },
+                    py::array const&           inputs) { throwOnError(self.addPythonInputs(inputs)); },
             py::arg("inputs"),
             "Feed an array of input features to the label scorer.\n\n"
             "Args:\n"
-            "    inputs: A numpy array of shape [T, F] containing the input features for `T` time steps.\n\n"
-            "Returns:\n"
-            "    A `Status`.");
+            "    inputs: A numpy array of shape [T, F] containing the input features for `T` time steps.");
 
     pyLabelScorer.def(
             "compute_scores_with_times",
             [](Python::PythonLabelScorer&     self,
-               std::vector<py::object> const& contexts) { return self.getPythonScoresWithTimes(contexts); },
+               std::vector<py::object> const& contexts) { return valueOrThrow(self.getPythonScoresWithTimes(contexts)); },
             py::arg("contexts"),
             "Compute the scores and timestamps of tokens given the current scoring contexts. Timestamps need to be computed because\n"
             "each label scorer may implement custom logic about how much time is advanced depending on the situation\n"
@@ -196,7 +195,7 @@ void bindLabelScorer(py::module_& module) {
             "    contexts: A list of length `B` containing current scoring contexts for all requests. The type is the same as the one returned by"
             "              `get_initial_scoring_context` and `extended_scoring_context`.\n"
             "Returns:\n"
-            "    A tuple of a `Status` and a vector of length `B` containing either `None` if the label scorer is not ready to process the requests\n"
+            "    A vector of length `B` containing either `None` if the label scorer is not ready to process the requests\n"
             "    (e.g. expects more features or segment end signal) or a tuple of a score-list and a timestamp for each context. The returned\n"
             "    timestamps will be used to form word boundaries in the search traceback.");
 

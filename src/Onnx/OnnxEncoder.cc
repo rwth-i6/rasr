@@ -80,12 +80,8 @@ Core::Status OnnxEncoder::encode() {
 
     size_t nInputs = inputBuffer_.size();
 
-    std::optional<SessionRunResult> runResult;
-    auto                            status = runSession(runResult, 0ul, nInputs);
-    if (not status.ok()) {
-        return status;
-    }
-    auto [outputView, nOutputs, outputSize] = *runResult;
+    SessionRunResult runResult              = TRY(runSession(0ul, nInputs));
+    auto [outputView, nOutputs, outputSize] = runResult;
 
     size_t inputsPerOutput = (inputsPerOutput_ != 0ul) ? inputsPerOutput_ : (nInputs / nOutputs + (nInputs % nOutputs != 0ul));
     size_t inputStep       = (inputStepSize_ != 0ul) ? inputStepSize_ : inputsPerOutput;
@@ -103,7 +99,7 @@ Core::Status OnnxEncoder::encode() {
     return Core::Status();
 }
 
-Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding, size_t rightZeroPadding) {
+Core::Expected<OnnxEncoder::SessionRunResult> OnnxEncoder::runSession(size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding, size_t rightZeroPadding) {
     verify(inputStartIndex + nInputs <= inputBuffer_.size());
     verify(nInputs > 0ul);
 
@@ -135,13 +131,10 @@ Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, si
     stateManager_->extendTargets(outputNames, stateVariables_);
 
     // Run session
-    std::vector<Value> sessionOutputs;
     onnxSessionTime_.start();
-    auto status = onnxModel_->session.run(std::move(sessionInputs), outputNames, sessionOutputs);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), outputNames);
     onnxSessionTime_.stop();
-    if (not status.ok()) {
-        return status;
-    }
+    std::vector<Value> sessionOutputs = TRY(std::move(runResult));
     ++numSessionRuns_;
 
     // Retrieve outputs
@@ -156,8 +149,7 @@ Core::Status OnnxEncoder::runSession(std::optional<SessionRunResult>& result, si
     }
     stateManager_->updateStates(outputStates);
 
-    result = SessionRunResult{.outputView = std::move(outputView), .nOutputs = T_out, .outputSize = outputSize};
-    return Core::Status();
+    return SessionRunResult{.outputView = std::move(outputView), .nOutputs = T_out, .outputSize = outputSize};
 }
 
 void OnnxEncoder::logEncodeBreakdown() const {
@@ -203,6 +195,13 @@ const Core::ParameterBool ChunkedOnnxEncoder::paramZeroPadding(
         "If set, add zero-padding features at beginning and end of segment so that these chunks have the same total size as the others.",
         false);
 
+const Core::ParameterInt ChunkedOnnxEncoder::paramFirstChunkSize(
+        "first-chunk-size",
+        "The number of central input features of the first chunk of a segment, at most chunk-size. "
+        "The following chunk centers are shifted accordingly. Set to 0 to use chunk-size.",
+        0,
+        0);
+
 const Core::Choice ChunkedOnnxEncoder::windowTypeChoice(
         "none", WindowType::None,
         "triangular", WindowType::Triangular,
@@ -236,19 +235,23 @@ ChunkedOnnxEncoder::ChunkedOnnxEncoder(Core::Configuration const& config, Nn::Mo
           leftPadding_(paramLeftPadding(config)),
           rightPadding_(paramRightPadding(config)),
           zeroPadding_(paramZeroPadding(config)),
+          firstChunkSize_(paramFirstChunkSize(config) != 0 ? paramFirstChunkSize(config) : chunkSize_),
           interpolationMode_(static_cast<InterpolationMode>(paramInterpolationMode(config))),
-          chunkCenterStart_(0ul),
+          chunkCenterEnd_(firstChunkSize_),
           numDiscardedFeatures_(0ul),
           pendingOutputs_() {
     if (inputsPerOutput_ > chunkSize_) {
         error("Chunk size must be large enough to produce at least one output");
+    }
+    if (firstChunkSize_ > chunkSize_) {
+        error("First chunk size must not be larger than chunk size");
     }
     initWindow(static_cast<WindowType>(paramWindowType(config)));
 }
 
 void ChunkedOnnxEncoder::resetInternal() {
     Precursor::resetInternal();
-    chunkCenterStart_     = 0ul;
+    chunkCenterEnd_       = firstChunkSize_;
     numDiscardedFeatures_ = 0ul;
     pendingOutputs_.clear();
 }
@@ -257,10 +260,10 @@ bool ChunkedOnnxEncoder::canEncode() const {
     size_t availableEnd = numDiscardedFeatures_ + inputBuffer_.size();
 
     if (not expectMoreFeatures_) {
-        return availableEnd > chunkCenterStart_;
+        return availableEnd > chunkCenterStart();
     }
 
-    return availableEnd >= chunkCenterStart_ + chunkSize_ + rightPadding_;
+    return availableEnd >= chunkCenterEnd_ + rightPadding_;
 }
 
 Core::Status ChunkedOnnxEncoder::encode() {
@@ -268,17 +271,19 @@ Core::Status ChunkedOnnxEncoder::encode() {
 
     // Figure out which inputs need to be supplied to the session and which parts belong to the chunk center
     // If zero-padding is enabled, also count how many zero-features need to be prepended or appended to the session input
-    size_t chunkStart     = chunkCenterStart_ > leftPadding_ ? chunkCenterStart_ - leftPadding_ : 0ul;
-    size_t chunkCenterEnd = std::min(chunkCenterStart_ + chunkSize_, availableEnd);
-    size_t chunkEnd       = std::min(chunkCenterEnd + rightPadding_, availableEnd);
+    size_t centerStart      = chunkCenterStart();
+    size_t chunkStart       = sessionStart(centerStart);
+    size_t clippedCenterEnd = std::min(chunkCenterEnd_, availableEnd);
+    bool   isLastChunk      = not expectMoreFeatures_ and clippedCenterEnd == availableEnd;
+    size_t chunkEnd         = std::min(clippedCenterEnd + rightPadding_, availableEnd);
 
     size_t prependZeroCount = 0ul;
-    if (zeroPadding_ and leftPadding_ > chunkCenterStart_ - chunkStart) {
-        prependZeroCount = leftPadding_ - (chunkCenterStart_ - chunkStart);
+    if (zeroPadding_ and leftPadding_ > centerStart - chunkStart) {
+        prependZeroCount = leftPadding_ - (centerStart - chunkStart);
     }
     size_t appendZeroCount = 0ul;
-    if (zeroPadding_ and rightPadding_ > chunkEnd - chunkCenterEnd) {
-        appendZeroCount = rightPadding_ - (chunkEnd - chunkCenterEnd);
+    if (zeroPadding_ and rightPadding_ > chunkEnd - clippedCenterEnd) {
+        appendZeroCount = rightPadding_ - (chunkEnd - clippedCenterEnd);
     }
 
     // If we need to access e.g. feature 17 and so far 10 features have been discarded,
@@ -286,59 +291,66 @@ Core::Status ChunkedOnnxEncoder::encode() {
     size_t inputStartIndex = chunkStart - numDiscardedFeatures_;
     size_t nInputs         = chunkEnd - chunkStart;
 
-    std::optional<SessionRunResult> runResult;
-    auto                            status = runSession(runResult, inputStartIndex, nInputs, prependZeroCount, appendZeroCount);
-    if (not status.ok()) {
-        return status;
-    }
-    auto [outputView, nOutputs, outputSize] = *runResult;
+    SessionRunResult runResult              = TRY(runSession(inputStartIndex, nInputs, prependZeroCount, appendZeroCount));
+    auto [outputView, nOutputs, outputSize] = runResult;
 
     size_t totalSessionInputs = prependZeroCount + nInputs + appendZeroCount;
     size_t inputsPerOutput    = (inputsPerOutput_ != 0ul) ? inputsPerOutput_ : (totalSessionInputs / nOutputs + (totalSessionInputs % nOutputs != 0ul));
     size_t inputStep          = (inputStepSize_ != 0ul) ? inputStepSize_ : inputsPerOutput;
 
-    // Buffer all outputs for which the start input lies inside the interval [chunkCenterStart_, chunkCenterEnd)
-    // The rest corresponds to the padding frames and gets skipped.
-    size_t startInput     = chunkStart;
-    auto   weightIterator = window_.begin();
+    // Buffer all outputs for which the start input lies inside the chunk center. The rest corresponds to the padding frames and gets skipped.
+    // The last chunk of a segment also keeps the outputs past the segment end, which an encoder computes from its internal padding,
+    // unless they come from appended zero-padding.
+    size_t keepEnd = isLastChunk and appendZeroCount == 0ul ? Core::Type<size_t>::max : clippedCenterEnd;
     for (size_t t = 0ul; t < nOutputs; ++t) {
+        // Output t starts at session input t * inputStep; outputs that start in prepended zero-padding are skipped
+        size_t sessionOffset = t * inputStep;
+        if (sessionOffset < prependZeroCount) {
+            continue;
+        }
+        size_t startInput = chunkStart + sessionOffset - prependZeroCount;
+        if (startInput >= keepEnd) {
+            break;
+        }
         size_t endInput = std::min(startInput + inputsPerOutput, availableEnd);
-        if (startInput >= chunkCenterStart_) {
-            Nn::EncodedSpan output{
-                    .encoding    = {outputView, outputSize, t * outputSize},
-                    .input_start = startInput,
-                    .input_end   = endInput};
+        if (startInput >= centerStart) {
             if (interpolationMode_ == InterpolationMode::NoInterpolation) {
-                outputBuffer_.push_back(output);
+                // Outputs past the segment end are associated with its last feature
+                outputBuffer_.push_back(Nn::EncodedSpan{
+                        .encoding    = {outputView, outputSize, t * outputSize},
+                        .input_start = std::min(startInput, endInput - 1ul),
+                        .input_end   = endInput});
             }
             else {
-                accumulatePendingOutput(output, *weightIterator);
+                // The window weight is selected by the output's position inside the unclipped chunk center.
+                // An output past the chunk center is the only contribution to its frame, so its weight cancels out in `PendingOutput::finalize`.
+                size_t windowIndex = (startInput + chunkSize_ - chunkCenterEnd_) / inputStep;
+                accumulatePendingOutput(
+                        Nn::EncodedSpan{
+                                .encoding    = {outputView, outputSize, t * outputSize},
+                                .input_start = startInput,
+                                .input_end   = endInput},
+                        windowIndex < window_.size() ? window_[windowIndex] : 1.0f);
             }
-            ++weightIterator;
-        }
-        startInput += inputStep;
-
-        if (startInput >= chunkCenterEnd) {
-            break;
         }
     }
 
-    bool isLastChunk  = not expectMoreFeatures_ and chunkCenterEnd == availableEnd;
-    chunkCenterStart_ = isLastChunk ? availableEnd : chunkCenterStart_ + stepSize_;
+    // After the last chunk, the center starts at the segment end so that no further chunk is encoded
+    chunkCenterEnd_ = isLastChunk ? availableEnd + chunkSize_ : chunkCenterEnd_ + stepSize_;
 
     if (interpolationMode_ != InterpolationMode::NoInterpolation) {
         if (isLastChunk) {
             flushPendingOutputsUpTo(Core::Type<size_t>::max);
         }
         else {
-            flushPendingOutputsUpTo(chunkCenterStart_);
+            flushPendingOutputsUpTo(chunkCenterStart());
         }
     }
     return Core::Status();
 }
 
 void ChunkedOnnxEncoder::postEncodeCleanup() {
-    size_t firstNeededIndex = chunkCenterStart_ > leftPadding_ ? chunkCenterStart_ - leftPadding_ : 0ul;
+    size_t firstNeededIndex = sessionStart(chunkCenterStart());
     size_t numToDiscard     = std::min(firstNeededIndex - numDiscardedFeatures_, inputBuffer_.size());
 
     inputBuffer_.erase(inputBuffer_.begin(), inputBuffer_.begin() + numToDiscard);
@@ -365,6 +377,14 @@ void ChunkedOnnxEncoder::PendingOutput::finalize(ChunkedOnnxEncoder::Interpolati
         default:
             break;
     }
+}
+
+size_t ChunkedOnnxEncoder::chunkCenterStart() const {
+    return chunkCenterEnd_ > chunkSize_ ? chunkCenterEnd_ - chunkSize_ : 0ul;
+}
+
+size_t ChunkedOnnxEncoder::sessionStart(size_t centerStart) const {
+    return centerStart > leftPadding_ ? centerStart - leftPadding_ : 0ul;
 }
 
 void ChunkedOnnxEncoder::initWindow(WindowType windowType) {
@@ -441,7 +461,7 @@ void ChunkedOnnxEncoder::flushPendingOutputsUpTo(size_t inputStart) {
         outputBuffer_.push_back(
                 Nn::EncodedSpan{
                         .encoding    = {pendingOutput.accumulator, pendingOutput.accumulatorSize},
-                        .input_start = it->first,
+                        .input_start = std::min(it->first, pendingOutput.inputEnd - 1ul),
                         .input_end   = pendingOutput.inputEnd,
                 });
         it = pendingOutputs_.erase(it);

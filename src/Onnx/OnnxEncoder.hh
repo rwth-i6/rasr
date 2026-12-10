@@ -67,7 +67,7 @@ protected:
 
     // Runs onnxModel_ on features from inputBuffer_[inputStartIndex : inputStartIndex + nInputs]
     // Potentially add zero-padding features to inputs before running session
-    Core::Status runSession(std::optional<SessionRunResult>& result, size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding = 0ul, size_t rightZeroPadding = 0ul);
+    Core::Expected<SessionRunResult> runSession(size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding = 0ul, size_t rightZeroPadding = 0ul);
 
     void logEncodeBreakdown() const override;
     void logAdditionalStatistics() const override;
@@ -83,6 +83,15 @@ protected:
  *    features 25 to 75 are returned
  *  - The third chunk consists of features 40 to 90 and the outputs corresponding to
  *    features 50 to 90 are returned
+ * The center of chunk i ends at first-chunk-size + i * step-size and spans chunk-size features, clipped at the segment
+ * start. A first-chunk-size smaller than chunk-size lets a stateful encoder run its first chunk as soon as its first
+ * outputs are final, and all later chunks right when their last outputs are final.
+ * The last chunk of a segment also returns the outputs past the segment end, which an encoder computes from its internal
+ * padding, unless zero-padding was appended. This needs the segment end to be signaled before the last chunk runs, so
+ * these outputs are lost if the segment ends exactly at the end of a chunk center, with right-padding 0 and
+ * step-size >= chunk-size.
+ * A stateful encoder whose sessions overlap (left-padding, right-padding or step-size < chunk-size) needs a state
+ * manager that drops the overlapping part from the state, e.g. `discard-suffix-length` of the conformer state manager.
  */
 class ChunkedOnnxEncoder : public OnnxEncoder {
 public:
@@ -93,6 +102,7 @@ public:
     static const Core::ParameterInt    paramLeftPadding;
     static const Core::ParameterInt    paramRightPadding;
     static const Core::ParameterBool   paramZeroPadding;
+    static const Core::ParameterInt    paramFirstChunkSize;
     static const Core::Choice          windowTypeChoice;
     static const Core::ParameterChoice paramWindowType;
     static const Core::Choice          interpolationModeChoice;
@@ -141,12 +151,19 @@ private:
     size_t            leftPadding_;
     size_t            rightPadding_;
     bool              zeroPadding_;
+    size_t            firstChunkSize_;
     std::vector<f32>  window_;
     InterpolationMode interpolationMode_;
 
-    size_t                          chunkCenterStart_;  // Current absolute chunk start position disregarding how many features have been discarded so far
+    size_t                          chunkCenterEnd_;  // Current absolute chunk end position disregarding discarded features and the segment end
     size_t                          numDiscardedFeatures_;
     std::map<size_t, PendingOutput> pendingOutputs_;  // Associate outputs with their input start time to interpolate outputs from different chunks. Ordered for flushing
+
+    // Absolute start of the current chunk center, clipped at 0
+    size_t chunkCenterStart() const;
+
+    // First input feature of the session for a chunk whose center starts at `centerStart`
+    size_t sessionStart(size_t centerStart) const;
 
     // Pre-compute window weights for expected chunk output size
     void initWindow(WindowType windowType);

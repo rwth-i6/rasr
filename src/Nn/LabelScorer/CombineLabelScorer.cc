@@ -14,6 +14,10 @@
  */
 
 #include "CombineLabelScorer.hh"
+
+#include <algorithm>
+#include <mutex>
+
 #include <Nn/Module.hh>
 #include "Types.hh"
 
@@ -78,28 +82,22 @@ public:
         });
     }
 
-    std::optional<DenseScoreSpan> getDenseScores() const override {
-        if (subAccessors_.empty()) {
-            return std::nullopt;
-        }
-
-        std::vector<DenseScoreTerm> denseScoreTerms;
-        size_t                      denseSize = 0ul;
-        for (auto const& subAccessor : subAccessors_) {
-            auto denseScores = subAccessor->getDenseScores();
-            if (not denseScores) {
-                return std::nullopt;
+    // Sum of the views of all sub-accessors (see `ScoreSpan::sum`), computed once per accessor.
+    // None if a sub-accessor has no view.
+    std::optional<ScoreSpan> getScores() const override {
+        std::call_once(scoresComputed_, [this]() {
+            std::vector<ScoreSpan> subViews;
+            subViews.reserve(subAccessors_.size());
+            for (auto const& subAccessor : subAccessors_) {
+                auto subView = subAccessor->getScores();
+                if (not subView) {
+                    return;  // scores of this sub-accessor only via `getScore`
+                }
+                subViews.push_back(std::move(*subView));
             }
-            if (denseScoreTerms.empty()) {
-                denseSize = denseScores->size();
-            }
-            else if (denseScores->size() != denseSize) {
-                return std::nullopt;
-            }
-            denseScoreTerms.insert(denseScoreTerms.end(), denseScores->terms.begin(), denseScores->terms.end());
-        }
-
-        return DenseScoreSpan(std::move(denseScoreTerms));
+            scores_ = ScoreSpan::sum(subViews, sparseLabels_, sparseScores_);
+        });
+        return scores_;
     }
 
     // Max of timeframes from sub-scorers
@@ -111,6 +109,11 @@ public:
 
 private:
     std::vector<ScoreAccessorRef> subAccessors_;
+
+    mutable std::once_flag           scoresComputed_;
+    mutable std::optional<ScoreSpan> scores_;
+    mutable std::vector<LabelIndex>  sparseLabels_;  // storage of a sparse `scores_`
+    mutable std::vector<Score>       sparseScores_;
 };
 
 }  // namespace
@@ -144,29 +147,22 @@ void CombineLabelScorer::logStatistics() const {
 
 Core::Status CombineLabelScorer::signalNoMoreFeatures() {
     for (auto& scorer : scorers_) {
-        auto status = scorer->signalNoMoreFeatures();
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(scorer->signalNoMoreFeatures());
     }
     return Core::Status();
 }
 
-Core::Status CombineLabelScorer::getInitialScoringContext(ScoringContextRef& initialScoringContext) {
+Core::Expected<ScoringContextRef> CombineLabelScorer::getInitialScoringContext() {
     std::vector<ScoringContextRef> scoringContexts;
     scoringContexts.reserve(scorers_.size());
 
     for (auto const& scorer : scorers_) {
-        auto status = scorer->getInitialScoringContext(scoringContexts.emplace_back());
-        if (not status.ok()) {
-            return status;
-        }
+        scoringContexts.push_back(TRY(scorer->getInitialScoringContext()));
     }
-    initialScoringContext = Core::ref(new CombineScoringContext(std::move(scoringContexts)));
-    return Core::Status();
+    return Core::ref(new CombineScoringContext(std::move(scoringContexts)));
 }
 
-Core::Status CombineLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType, ScoringContextRef& extendedContext) {
+Core::Expected<ScoringContextRef> CombineLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     auto combineContext = dynamic_cast<CombineScoringContext const*>(scoringContext.get());
 
     std::vector<ScoringContextRef> extScoringContexts;
@@ -176,13 +172,9 @@ Core::Status CombineLabelScorer::extendedScoringContext(ScoringContextRef scorin
     auto contextIt = combineContext->scoringContexts.begin();
 
     for (; scorerIt != scorers_.end(); ++scorerIt, ++contextIt) {
-        auto status = (*scorerIt)->extendedScoringContext(*contextIt, nextToken, transitionType, extScoringContexts.emplace_back());
-        if (not status.ok()) {
-            return status;
-        }
+        extScoringContexts.push_back(TRY((*scorerIt)->extendedScoringContext(*contextIt, nextToken, transitionType)));
     }
-    extendedContext = Core::ref(new CombineScoringContext(std::move(extScoringContexts)));
-    return Core::Status();
+    return Core::ref(new CombineScoringContext(std::move(extScoringContexts)));
 }
 
 void CombineLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {
@@ -205,20 +197,14 @@ void CombineLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> 
 
 Core::Status CombineLabelScorer::addInput(DataView const& input) {
     for (auto& scorer : scorers_) {
-        auto status = scorer->addInput(input);
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(scorer->addInput(input));
     }
     return Core::Status();
 }
 
 Core::Status CombineLabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
     for (auto& scorer : scorers_) {
-        auto status = scorer->addInputs(input, nTimesteps);
-        if (not status.ok()) {
-            return status;
-        }
+        TRY(scorer->addInputs(input, nTimesteps));
     }
     return Core::Status();
 }
@@ -229,7 +215,7 @@ void CombineLabelScorer::reset() {
     }
 }
 
-Core::Status CombineLabelScorer::getScoreAccessor(ScoringContextRef scoringContext, std::optional<ScoreAccessorRef>& scoreAccessor) {
+Core::Expected<std::optional<ScoreAccessorRef>> CombineLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
     auto combineContext = dynamic_cast<CombineScoringContext const*>(scoringContext.get());
 
     auto                          combinedAccessor = Core::ref(new CombinedScoreAccessor());
@@ -239,25 +225,19 @@ Core::Status CombineLabelScorer::getScoreAccessor(ScoringContextRef scoringConte
     auto scorerIt  = scorers_.begin();
     auto contextIt = combineContext->scoringContexts.begin();
     for (; scorerIt != scorers_.end(); ++scorerIt, ++contextIt) {
-        std::optional<ScoreAccessorRef> subAccessor;
-        auto                            status = (*scorerIt)->getScoreAccessor(*contextIt, subAccessor);
-        if (not status.ok()) {
-            return status;
-        }
+        std::optional<ScoreAccessorRef> subAccessor = TRY((*scorerIt)->getScoreAccessor(*contextIt));
         // If any of the sub-scorers can't score, the overall result is also None
         if (not subAccessor) {
-            scoreAccessor = std::nullopt;
-            return Core::Status();
+            return std::nullopt;
         }
 
         combinedAccessor->addSubAccessor(*subAccessor);
     }
 
-    scoreAccessor = combinedAccessor;
-    return Core::Status();
+    return combinedAccessor;
 }
 
-Core::Status CombineLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts, std::vector<std::optional<ScoreAccessorRef>>& scoreAccessors) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> CombineLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     // Collect CombineScoringContexts
     std::vector<CombineScoringContext const*> combineContexts;
     combineContexts.reserve(scoringContexts.size());
@@ -265,8 +245,7 @@ Core::Status CombineLabelScorer::getScoreAccessors(std::vector<ScoringContextRef
         combineContexts.push_back(dynamic_cast<CombineScoringContext const*>(scoringContext.get()));
     }
 
-    auto& combinedAccessors = scoreAccessors;
-    combinedAccessors.clear();
+    std::vector<std::optional<ScoreAccessorRef>> combinedAccessors;
     combinedAccessors.reserve(scoringContexts.size());
     for (size_t i = 0ul; i < scoringContexts.size(); ++i) {
         combinedAccessors.push_back(Core::ref(new CombinedScoreAccessor()));
@@ -285,11 +264,7 @@ Core::Status CombineLabelScorer::getScoreAccessors(std::vector<ScoringContextRef
         }
 
         // Get score accessors for sub-scorer and merge them into the existing combinedAccessors
-        std::vector<std::optional<ScoreAccessorRef>> subAccessors;
-        auto                                         status = scorers_[scorerIdx]->getScoreAccessors(subScorerContexts, subAccessors);
-        if (not status.ok()) {
-            return status;
-        }
+        std::vector<std::optional<ScoreAccessorRef>> subAccessors = TRY(scorers_[scorerIdx]->getScoreAccessors(subScorerContexts));
         for (size_t i = 0ul; i < combinedAccessors.size(); ++i) {
             if (not combinedAccessors[i]) {
                 // Null accessors continue to be null for all further scorers
@@ -304,13 +279,13 @@ Core::Status CombineLabelScorer::getScoreAccessors(std::vector<ScoringContextRef
 
                 // Break early if all elements are null
                 if (numNullAccessors == combinedAccessors.size()) {
-                    return Core::Status();
+                    return combinedAccessors;
                 }
             }
         }
     }
 
-    return Core::Status();
+    return combinedAccessors;
 }
 
 }  // namespace Nn

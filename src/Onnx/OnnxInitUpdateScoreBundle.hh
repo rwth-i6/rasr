@@ -24,7 +24,7 @@
 
 #include <Core/Component.hh>
 #include <Core/Configuration.hh>
-#include <Core/Status.hh>
+#include <Core/Expected.hh>
 #include <Core/StopWatch.hh>
 #include <Nn/LabelScorer/ModelCache.hh>
 #include <Nn/LabelScorer/Types.hh>
@@ -101,17 +101,15 @@ public:
     std::string scorerOnnxName(std::string const& key) const;
 
     // Run the state initializer to obtain the hidden state for the first step
-    Core::Status initialState(OnnxNamedValuesRef& hiddenState, SessionInputs extraInputs = {});
+    Core::Expected<OnnxNamedValuesRef> initialState(SessionInputs extraInputs = {});
 
     // Run the state updater on a batch of hidden states to obtain one updated hidden state per batch entry
-    Core::Status updatedStates(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
-                               std::vector<OnnxNamedValuesRef>&       newHiddenStates,
-                               SessionInputs                          extraInputs = {});
+    Core::Expected<std::vector<OnnxNamedValuesRef>> updatedStates(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
+                                                                  SessionInputs                          extraInputs = {});
 
     // Run the scorer on a batch of hidden states to obtain one score vector per batch entry
-    Core::Status scores(std::vector<OnnxNamedValuesRef> const&                hiddenStatesBatch,
-                        std::vector<std::shared_ptr<std::vector<Nn::Score>>>& scoreVecs,
-                        SessionInputs                                         extraInputs = {});
+    Core::Expected<std::vector<std::shared_ptr<std::vector<Nn::Score>>>> scores(std::vector<OnnxNamedValuesRef> const& hiddenStatesBatch,
+                                                                                SessionInputs                          extraInputs = {});
 
     // Time spent in the session runs of the individual models
     Core::StopWatch const& initializerSessionTime() const;

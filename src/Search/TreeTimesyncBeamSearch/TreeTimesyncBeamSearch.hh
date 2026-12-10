@@ -30,6 +30,7 @@
 #include <Search/PersistentStateTree.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -83,7 +84,7 @@ public:
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
 
-    Core::Status decodeStep(bool& stepMade) override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -106,11 +107,12 @@ protected:
     };
 
     struct WordEndExtensionCandidate {
-        Bliss::LemmaPronunciation const* pron;            // Proposed lemma pronunciation
-        StateId                          rootState;       // Proposed root-state to transition to
-        Score                            score;           // Would-be total score of the full hypothesis after LM score contribution
-        Nn::TransitionType               transitionType;  // Type of transition towward `rootState`
-        size_t                           baseHypIndex;    // Index of base hypothesis in beam
+        Bliss::LemmaPronunciation const* pron;             // Proposed lemma pronunciation
+        StateId                          rootState;        // Proposed root-state to transition to
+        Score                            score;            // Would-be total score of the full hypothesis after LM score contribution
+        Nn::TransitionType               transitionType;   // Type of transition towward `rootState`
+        size_t                           baseHypIndex;     // Index of base hypothesis in beam
+        Lm::History                      lmPrefixHistory;  // LM history of the base hypothesis extended by all but the last syntactic token of `pron`
 
         bool operator<(WordEndExtensionCandidate const& other) {
             return score < other.score;
@@ -204,6 +206,7 @@ private:
     std::vector<WithinWordExtensionCandidate> withinWordExtensions_;
     std::vector<WordEndExtensionCandidate>    wordEndExtensions_;
     std::vector<LabelHypothesis>              beam_;
+    mutable CommonPrefixCache                 commonPrefixCache_;
     std::vector<LabelHypothesis>              newBeam_;
     std::vector<LabelHypothesis>              wordEndHypotheses_;
     std::vector<Nn::ScoringContextRef>        scoringContexts_;
@@ -313,26 +316,26 @@ private:
     /*
      * Run the multi-scorer loop: create within-word extensions from the first scorer, update scores
      * with subsequent scorers, apply intermediate pruning after each scorer.
-     * Populates `withinWordExtensions_`. `hasExtensions` is false if no extensions survive (decode step should abort).
+     * Populates `withinWordExtensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    Core::Status scoreAndPruneExtensions(bool& hasExtensions);
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
-     * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
+     * Read the scores and timeframes of the current label scorer into `scoreSpans` and
      * `scoreTimes`. Lazily computing scorers do their work here.
      */
-    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
+    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>>& scoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
 
     /*
      * Create the within-word extension candidates from the scores of the first label scorer,
      * pre-pruning by score while they are created.
      */
-    void createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void createWithinWordExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing within-word extension candidates.
      */
-    void updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void updateWithinWordExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
      * Collect the scoring contexts for the next label scorer into `scoringContexts_`, dropping the

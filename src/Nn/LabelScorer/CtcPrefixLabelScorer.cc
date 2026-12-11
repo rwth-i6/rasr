@@ -153,10 +153,6 @@ Score CtcPrefixScoreAccessor::getScore(TransitionType transitionType, LabelIndex
     return scoreDelta(extendedPrefixScore(scoringContext_, labelIndex, ctcScores_), *scoringContext_->prefixScore);
 }
 
-TimeframeIndex CtcPrefixScoreAccessor::getTime() const {
-    return scoringContext_->labelSeq.size();
-}
-
 /*
  * =============================
  * === CtcPrefixLabelScorer ====

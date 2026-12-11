@@ -339,7 +339,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StateManagedOnnxLab
             }
             scores = resolved->second;
         }
-        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(scores, context->labelSeq.empty() ? 0ul : context->labelSeq.size() - 1ul));
+        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(scores, 0ul));
     }
     contextPreparationTime_.stop();
 

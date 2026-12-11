@@ -32,10 +32,6 @@ namespace {
 // selection "lib-rasr" refers to "lib-rasr.search-algorithm.max-beam-size".
 // The checks mirror the preconditions of Core::Configuration, which would otherwise abort the python process.
 
-std::string absoluteName(Core::Configuration const& config, std::string const& name) {
-    return config.getSelection().empty() ? name : config.getSelection() + "." + name;
-}
-
 // Path of a parameter or selection, e.g. "search-algorithm.max-beam-size"
 void checkPath(std::string const& path) {
     if (not Core::Configuration::isWellFormedParameterName(path)) {
@@ -112,7 +108,7 @@ std::string toString(py::handle value) {
 Core::Configuration subConfiguration(Core::Configuration const& config, std::string const& path) {
     checkPath(path);
     Core::Configuration result(config);
-    result.setSelection(absoluteName(config, path));
+    result.setSelection(Core::Configuration::prepareResourceName(config.getSelection(), path));
     return result;
 }
 
@@ -135,13 +131,13 @@ void setValue(Core::Configuration& config, std::string const& name, py::object c
     else {
         string = toString(value);
     }
-    config.set(absoluteName(config, name), string);
+    config.set(Core::Configuration::prepareResourceName(config.getSelection(), name), string);
 }
 
 std::optional<std::string> getValue(Core::Configuration const& config, std::string const& name) {
     checkPath(name);
     // Core::Configuration::get only accepts single names, so the parent of the parameter is selected first
-    size_t              separator = name.rfind('.');
+    size_t              separator = name.rfind(Core::Configuration::resource_separation_char);
     Core::Configuration parent    = separator == std::string::npos ? config : subConfiguration(config, name.substr(0, separator));
     std::string         value;
     if (parent.get(separator == std::string::npos ? name : name.substr(separator + 1), value)) {

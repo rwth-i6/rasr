@@ -1,0 +1,438 @@
+/* Copyright 2025 RWTH Aachen University. All rights reserved.
+ *
+ *  Licensed under the RWTH ASR License (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.hltpr.rwth-aachen.de/rwth-asr/rwth-asr-license.html
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+#include "Flow.hh"
+
+#include <complex>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include <pybind11/complex.h>
+#include <pybind11/stl.h>
+
+// Before any Flow header: declares the Core::BinaryStream operators for std::complex that
+// Flow::Vector<std::complex<T>> needs.
+#include <Math/Complex.hh>
+
+#include <Flow/Attributes.hh>
+#include <Flow/Data.hh>
+#include <Flow/InputNode.hh>
+#include <Flow/Link.hh>
+#include <Flow/Module.hh>
+#include <Flow/TypedAggregate.hh>
+#include <Flow/Vector.hh>
+#include <Speech/Module.hh>
+
+PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
+PYBIND11_DECLARE_HOLDER_TYPE(T, Core::TsRef<T>, true);
+PYBIND11_DECLARE_HOLDER_TYPE(T, Flow::DataPtr<T>, true);
+
+namespace {
+
+const char* const getDataDoc =
+        "Pull the next data object from `port`. When the network has no data, returns the end-of-stream "
+        "(Data.eos()) or out-of-data (Data.ood()) sentinel. Both are falsy, so `while data := source.get_data(port):` "
+        "stops at either; then `data.is_ood()` tells whether more input may follow. Raises RuntimeError if nothing "
+        "was produced (a node failed; see the RASR log), and IndexError for an invalid port.";
+
+// Publicist class that exposes Flow::Network's protected port checks. RASR require()s a valid and linked port
+// and data of the port's datatype, and aborts the process otherwise; the bindings check first and raise instead.
+struct NetworkPorts : public Flow::Network {
+    using Flow::Network::validInputPort;
+    using Flow::Network::validOutputPort;
+};
+
+void checkInputPort(Flow::Network const& network, Flow::PortId port) {
+    if (!(network.*(&NetworkPorts::validInputPort))(port)) {
+        throw py::index_error("invalid input port " + std::to_string(port));
+    }
+    if (!network.isInputLinked(port)) {
+        throw py::value_error("input port " + std::to_string(port) + " is not linked to any node of the network");
+    }
+}
+
+void checkOutputPort(Flow::Network const& network, Flow::PortId port) {
+    if (!(network.*(&NetworkPorts::validOutputPort))(port)) {
+        throw py::index_error("invalid output port " + std::to_string(port));
+    }
+}
+
+/*
+ * What get_data and get_feature return when the network delivered no data: the EOS or OOD sentinel
+ * that `data` holds. Anything else means no output was produced (an invalid port, a node failure that
+ * RASR has logged, or data of a type the caller cannot take).
+ */
+template<class T>
+py::object sentinelOrThrow(Flow::DataPtr<T> const& data, Flow::PortId port) {
+    if (data == Flow::Data::eos()) {
+        return py::cast(Flow::DataPtr<Flow::Data>(Flow::Data::eos()));
+    }
+    if (data == Flow::Data::ood()) {
+        return py::cast(Flow::DataPtr<Flow::Data>(Flow::Data::ood()));
+    }
+    throw std::runtime_error("Flow network produced no data on port " + std::to_string(port) +
+                             ": a node failed (see the RASR log), or the data has an unexpected type");
+}
+
+template<class Source>
+py::object getData(Source& source, Flow::PortId port) {
+    checkOutputPort(source, port);
+    Flow::DataPtr<Flow::Data> data;
+    if (source.getData(port, data)) {
+        return py::cast(data);
+    }
+    return sentinelOrThrow(data, port);
+}
+
+/*
+ * Like Speech::DataSource::getData(PortId, Core::Ref<Feature>&), but returns the sentinel at the end
+ * instead of dropping it. Data that cannot be converted is skipped, as in RASR, which logs an error.
+ */
+py::object getFeature(Speech::DataSource& source, Flow::PortId port) {
+    checkOutputPort(source, port);
+    Flow::DataPtr<Flow::Timestamp> data;
+    while (source.getData(port, data)) {
+        Core::Ref<Speech::Feature> feature;
+        if (source.convert(data, feature)) {
+            return py::cast(feature);
+        }
+    }
+    return sentinelOrThrow(data, port);
+}
+
+/*
+ * Build a Flow::TypedAggregate<Flow::Vector<f32>> from vectors given in Python. pybind11 turns a None element into
+ * an empty DataPtr, which points at the generic reference-counting sentinel rather than at a vector.
+ */
+Flow::DataPtr<Speech::Feature::FlowFeature> makeAggregate(std::vector<Flow::DataPtr<Speech::Feature::FlowVector>> const& vectors) {
+    for (auto const& vector : vectors) {
+        if (!vector) {
+            throw py::value_error("AggregateVectorF32: every element must be a VectorF32, not None");
+        }
+    }
+    auto* aggregate = new Speech::Feature::FlowFeature();
+    aggregate->assign(vectors.begin(), vectors.end());
+    return Flow::DataPtr<Speech::Feature::FlowFeature>(aggregate);
+}
+
+/*
+ * Flow data objects returned by get_data are shared by every link downstream of the node that produced them, so
+ * Python must not change their timestamps either. Shadows the setters Timestamp binds; plain Timestamps keep them.
+ */
+template<class C>
+void makeTimestampReadOnly(C& cls) {
+    for (const char* name : {"set_start_time", "set_end_time", "set_timestamp", "expand_timestamp", "invalidate_timestamp"}) {
+        cls.def(name, [](py::args, py::kwargs) {
+            throw py::type_error("Flow data is read-only; pass start_time and end_time to the constructor");
+        });
+    }
+}
+
+/*
+ * Bind Flow::Vector<T>, the data type Flow nodes pass between each other (samples, feature vectors).
+ * Read-only from Python: a node's output can be shared by several downstream links, so writing into
+ * it would change the data for all of them. Supports the buffer protocol, so numpy.asarray() gives a
+ * read-only view without copying.
+ */
+template<class T>
+void bindFlowVector(py::module_& m, const char* name) {
+    using V = Flow::Vector<T>;
+    py::class_<V, Flow::Timestamp, Flow::DataPtr<V>> cls(m, name, py::buffer_protocol());
+    cls.def(py::init<>())
+            .def(py::init<const std::vector<T>&>(), py::arg("values"))
+            .def(py::init<const std::vector<T>&, Flow::Time, Flow::Time>(), py::arg("values"), py::arg("start_time"), py::arg("end_time"))
+            .def("__len__", [](const V& self) { return self.size(); })
+            .def("__getitem__", [](const V& self, size_t index) {
+                if (index >= self.size())
+                    throw py::index_error();
+                return self[index];
+            })
+            .def("__iter__", [](const V& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def("to_list", [](const V& self) { return std::vector<T>(self.begin(), self.end()); })
+            .def_property_readonly_static("datatype_name", [](py::object) { return V::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.")
+            .def_buffer([](V& self) { return py::buffer_info(self.data(), sizeof(T), py::format_descriptor<T>::format(), 1, {self.size()}, {sizeof(T)}, /*readonly=*/true); });
+    makeTimestampReadOnly(cls);
+}
+
+}  // namespace
+
+void bindFlow(py::module_& m) {
+    py::class_<Flow::Data, Flow::DataPtr<Flow::Data>>(m, "Data")
+            .def(py::init<>())
+            .def(py::init<const Flow::Data&>())
+            .def_static("eos", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::eos()); }, "The end-of-stream sentinel. Falsy.")
+            .def_static("ood", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::ood()); }, "The out-of-data sentinel: no input for now, more may follow. Falsy.")
+            .def("__bool__", [](const Flow::Data& self) { return Flow::Data::isNotSentinel(&self); }, "False for the EOS and OOD sentinels, true for data.")
+            .def("is_eos", [](const Flow::Data& self) { return &self == Flow::Data::eos(); })
+            .def("is_ood", [](const Flow::Data& self) { return &self == Flow::Data::ood(); })
+            .def("is_sentinel", [](const Flow::Data& self) { return Flow::Data::isSentinel(&self); })
+            .def("is_same_object", [](Flow::Data& self, const Flow::Data* data) { return &self == data; })
+            .def("datatype", &Flow::Data::datatype, py::return_value_policy::reference_internal);
+
+    py::class_<Flow::Datatype>(m, "Datatype")
+            .def("name", &Flow::Datatype::name, py::return_value_policy::reference_internal);
+
+    py::class_<Flow::Link>(m, "Link")
+            .def("clear", &Flow::Link::clear)
+            .def("is_data_available", &Flow::Link::isDataAvailable)
+            .def("get_remaining_data_len", &Flow::Link::getRemainingDataLen);
+
+    py::class_<Flow::Timestamp, Flow::Data, Flow::DataPtr<Flow::Timestamp>>(m, "Timestamp")
+            .def(py::init<Flow::Time, Flow::Time>())
+            .def("set_start_time", &Flow::Timestamp::setStartTime)
+            .def("get_start_time", &Flow::Timestamp::getStartTime)
+            .def("start_time", &Flow::Timestamp::startTime)
+            .def("set_end_time", &Flow::Timestamp::setEndTime)
+            .def("get_end_time", &Flow::Timestamp::getEndTime)
+            .def("end_time", &Flow::Timestamp::endTime)
+            .def("set_timestamp", &Flow::Timestamp::setTimestamp)
+            .def("expand_timestamp", &Flow::Timestamp::expandTimestamp)
+            .def("invalidate_timestamp", &Flow::Timestamp::invalidateTimestamp)
+            .def("is_valid_timestamp", &Flow::Timestamp::isValidTimestamp)
+            .def("equals_to_start_time", &Flow::Timestamp::equalsToStartTime)
+            .def("equal_start_time", &Flow::Timestamp::equalStartTime)
+            .def("equals_to_end_time", &Flow::Timestamp::equalsToEndTime)
+            .def("equal_end_time", &Flow::Timestamp::equalEndTime)
+            .def("contains", (bool(Flow::Timestamp::*)(Flow::Time) const) & Flow::Timestamp::contains)
+            .def("contains", (bool(Flow::Timestamp::*)(const Flow::Timestamp&) const) & Flow::Timestamp::contains)
+            .def("overlap", &Flow::Timestamp::overlap);
+
+    bindFlowVector<u8>(m, "VectorU8");
+    bindFlowVector<s8>(m, "VectorS8");
+    bindFlowVector<u16>(m, "VectorU16");
+    bindFlowVector<s16>(m, "VectorS16");
+    bindFlowVector<u32>(m, "VectorU32");
+    bindFlowVector<f32>(m, "VectorF32");
+    bindFlowVector<f64>(m, "VectorF64");
+    bindFlowVector<std::complex<f32>>(m, "VectorComplexF32");
+    bindFlowVector<std::complex<f64>>(m, "VectorComplexF64");
+
+    // Flow::TypedAggregate<Flow::Vector<f32>>, what a "generic-aggregation-vector-f32" node outputs: one
+    // VectorF32 per input, merged frame by frame. Speech::Feature turns it into one stream per vector.
+    // Read-only from Python, like the vectors it holds.
+    using FlowFeature = Speech::Feature::FlowFeature;
+    py::class_<FlowFeature, Flow::Timestamp, Flow::DataPtr<FlowFeature>> aggregate(m, "AggregateVectorF32");
+    aggregate
+            .def(py::init(&makeAggregate), py::arg("vectors"))
+            .def(py::init([](const std::vector<Flow::DataPtr<Speech::Feature::FlowVector>>& vectors, Flow::Time startTime, Flow::Time endTime) {
+                     auto result = makeAggregate(vectors);
+                     result->setStartTime(startTime);
+                     result->setEndTime(endTime);
+                     return result;
+                 }),
+                 py::arg("vectors"), py::arg("start_time"), py::arg("end_time"))
+            .def("__len__", [](const FlowFeature& self) { return self.size(); })
+            .def("__getitem__", [](const FlowFeature& self, size_t index) {
+                if (index >= self.size())
+                    throw py::index_error();
+                return self[index];
+            })
+            .def("__iter__", [](const FlowFeature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def_property_readonly_static("datatype_name", [](py::object) { return FlowFeature::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.");
+    makeTimestampReadOnly(aggregate);
+
+    // Read-only from Python: Mm::Feature holds its streams as TsRef<const Vector> and may share one vector
+    // between streams, features and C++ consumers, so writing into a stream would change all of them.
+    py::class_<Mm::Feature::Vector, Core::TsRef<Mm::Feature::Vector>>(m, "FeatureVector", py::buffer_protocol())
+            .def(py::init([](const Mm::FeatureVector& values) { return Core::TsRef<Mm::Feature::Vector>(new Mm::Feature::Vector(values)); }),
+                 py::arg("values"))
+            .def("__len__", &Mm::Feature::Vector::size)
+            .def("__getitem__", [](const Mm::Feature::Vector& self, size_t index) {
+                if (index >= self.size())
+                    throw py::index_error();
+                return self[index];
+            })
+            .def("__iter__", [](const Mm::Feature::Vector& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
+            .def("to_list", [](const Mm::Feature::Vector& self) { return Mm::FeatureVector(self.begin(), self.end()); })
+            .def_buffer([](Mm::Feature::Vector& self) { return py::buffer_info(self.data(), sizeof(Mm::FeatureType), py::format_descriptor<Mm::FeatureType>::format(), 1,
+                                                                               {self.size()}, {sizeof(Mm::FeatureType)}, /*readonly=*/true); });
+
+    py::class_<Mm::Feature, Core::Ref<Mm::Feature>>(m, "MmFeature")
+            .def(py::init<size_t>())
+            .def("add", (size_t(Mm::Feature::*)(const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add, py::arg("vector").none(false))
+            .def("add", (void(Mm::Feature::*)(size_t, const Core::TsRef<const Mm::Feature::Vector>&)) & Mm::Feature::add, py::arg("index"), py::arg("vector").none(false))
+            .def(
+                    "set", [](Mm::Feature& self, size_t index, const Core::TsRef<const Mm::Feature::Vector>& vector) {
+                        if (index >= self.nStreams())
+                            throw py::index_error();
+                        self.set(index, vector);
+                    },
+                    py::arg("index"), py::arg("vector").none(false))
+            .def("set", [](Mm::Feature& self, const std::vector<size_t>& indices, const Core::TsRef<const Mm::Feature::Vector>& vector) {
+                        for (size_t index : indices) {
+                            if (index >= self.nStreams())
+                                throw py::index_error();
+                        }
+                        self.set(indices, vector); }, py::arg("indices"), py::arg("vector").none(false))
+            .def("clear", &Mm::Feature::clear)
+            .def("main_stream", [](const Mm::Feature& self) {
+                        if (self.nStreams() == 0)
+                            throw py::index_error("feature has no streams");
+                        return self.mainStream(); })
+            .def("set_number_of_streams", &Mm::Feature::setNumberOfStreams)
+            .def("num_streams", &Mm::Feature::nStreams)
+            .def("__len__", &Mm::Feature::nStreams, "Number of streams.")
+            .def("__getitem__", [](const Mm::Feature& self, size_t index) {
+                        if (index >= self.nStreams())
+                            throw py::index_error();
+                        return self[index]; }, "The stream at `index` (0 is the main stream).")
+            .def("__iter__", [](const Mm::Feature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>());
+
+    py::class_<Speech::Feature, Mm::Feature, Core::Ref<Speech::Feature>>(m, "Feature")
+            .def(py::init<>())
+            .def(py::init<Flow::DataPtr<Speech::Feature::FlowVector>&>(), py::arg("data").none(false))
+            .def(py::init<Flow::DataPtr<Speech::Feature::FlowFeature>&>(), py::arg("data").none(false))
+            .def("set_timestamp", &Speech::Feature::setTimestamp)
+            .def("timestamp", [](const Speech::Feature& self) {
+                const Flow::Timestamp& timestamp = self.timestamp();
+                return Flow::DataPtr<Flow::Timestamp>(new Flow::Timestamp(timestamp.startTime(), timestamp.endTime()));
+            })
+            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowVector>&)) & Speech::Feature::take, py::arg("data").none(false))
+            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowFeature>&)) & Speech::Feature::take, py::arg("data").none(false))
+            .def("take", (bool(Speech::Feature::*)(Flow::DataPtr<Flow::Timestamp>&)) & Speech::Feature::take, py::arg("data").none(false));
+
+    py::class_<Flow::AbstractNode>(m, "AbstractNode")
+            .def_readonly_static("param_threaded", &Flow::AbstractNode::paramThreaded)
+            .def_readonly_static("param_ignore_unknown_parameters", &Flow::AbstractNode::paramIgnoreUnknownParameters)
+            .def("run", &Flow::AbstractNode::Run)
+            .def("set_threaded", (void(Flow::AbstractNode::*)(bool)) & Flow::AbstractNode::setThreaded)
+            .def("set_threaded", (void(Flow::AbstractNode::*)(const std::string&)) & Flow::AbstractNode::setThreaded)
+            .def("is_threaded", &Flow::AbstractNode::isThreaded)
+            .def("add_parameter", &Flow::AbstractNode::addParameter)
+            .def("set_parameter", &Flow::AbstractNode::setParameter)
+            .def("erase_output_attributes", &Flow::AbstractNode::eraseOutputAttributes)
+            .def("configure", &Flow::AbstractNode::configure)
+            .def("add_unresolved_parameter", &Flow::AbstractNode::addUnresolvedParameter)
+            .def("unresolved_attributes", &Flow::AbstractNode::unresolvedAttributes, py::return_value_policy::reference_internal)
+            .def("__lt__", &Flow::AbstractNode::operator<);
+
+    py::class_<Flow::Node, Flow::AbstractNode>(m, "Node", py::multiple_inheritance())
+            .def("get_input", &Flow::Node::getInput)
+            .def("get_output", &Flow::Node::getOutput)
+            .def("configure", &Flow::Node::configure);
+
+    py::class_<Flow::SourceNode, Flow::Node>(m, "SourceNode", py::multiple_inheritance())
+            .def("get_output", &Flow::SourceNode::getOutput);
+
+    py::class_<Flow::InputNode, Flow::SourceNode>(m, "InputNode", py::multiple_inheritance())
+            .def(py::init<const Core::Configuration&>())
+            .def_readonly_static("param_sample_rate", &Flow::InputNode::paramSampleRate)
+            .def_readonly_static("choice_sample_type", &Flow::InputNode::choiceSampleType)
+            .def_readonly_static("param_sample_type", &Flow::InputNode::paramSampleType)
+            .def_readonly_static("param_track_count", &Flow::InputNode::paramTrackCount)
+            .def_readonly_static("param_block_size", &Flow::InputNode::paramBlockSize)
+            .def_static("filter_name", &Flow::InputNode::filterName)
+            .def("set_parameter", &Flow::InputNode::setParameter)
+            .def("configure", &Flow::InputNode::configure)
+            .def("set_byte_stream_appender", &Flow::InputNode::setByteStreamAppender)
+            .def("get_eos", &Flow::InputNode::getEOS)
+            .def("set_eos", &Flow::InputNode::setEOS)
+            .def("get_eos_received", &Flow::InputNode::getEOSReceived)
+            .def("set_eos_received", &Flow::InputNode::setEOSReceived)
+            .def("get_reset_sample_count", &Flow::InputNode::getResetSampleCount)
+            .def("set_reset_sample_count", &Flow::InputNode::setResetSampleCount);
+
+    py::class_<Flow::Attributes, std::shared_ptr<Flow::Attributes>>(
+            m, "Attributes", "Flow attributes of a port, e.g. its \"datatype\" and \"sample-rate\". Pass to Network.put_attributes.")
+            .def(py::init<>())
+            .def("set", py::overload_cast<const std::string&, const std::string&>(&Flow::Attributes::set), py::arg("name"), py::arg("value"))
+            .def("get", &Flow::Attributes::get, py::arg("name"), "The value of `name`, or an empty string if it is not set.")
+            .def("remove", &Flow::Attributes::remove, py::arg("name"))
+            .def("merge", &Flow::Attributes::merge, py::arg("other"));
+
+    py::class_<Flow::Network, Flow::AbstractNode>(m, "Network", py::multiple_inheritance())
+            .def(py::init<const Core::Configuration&, bool>())
+            .def("build_from_string", &Flow::Network::buildFromString)
+            .def("build_from_file", &Flow::Network::buildFromFile)
+            .def("set_type_name", &Flow::Network::setTypeName)
+            .def("get_type_name", &Flow::Network::getTypeName, py::return_value_policy::reference_internal)
+            .def("add_input_node", [](Flow::Network& self, const Core::Configuration& config) -> Flow::InputNode* {
+                auto node = std::make_unique<Flow::InputNode>(config);
+                if (!self.addNode(node.get()))
+                    return nullptr;
+                return node.release(); }, py::arg("config"), py::return_value_policy::reference_internal, "Create an InputNode and transfer its ownership to this network. Returns None if the node could not be added.")
+            .def("get_node", &Flow::Network::getNode, py::return_value_policy::reference_internal)
+            .def("add_link", &Flow::Network::addLink)
+            .def("declare_parameter", &Flow::Network::declareParameter)
+            .def("add_parameter_use", &Flow::Network::addParameterUse, py::keep_alive<1, 2>())
+            .def("add_input", &Flow::Network::addInput)
+            .def("get_input", &Flow::Network::getInput)
+            .def("add_output", &Flow::Network::addOutput)
+            .def("get_output", &Flow::Network::getOutput)
+            .def("output_name", [](Flow::Network const& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        return self.outputName(port); }, py::arg("port"))
+            .def("outputs", [](const Flow::Network& self) {
+                std::vector<std::pair<Flow::PortId, std::string>> outputs;
+                self.outputs(outputs);
+                return outputs; })
+            .def("activate_output", [](Flow::Network& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        self.activateOutput(port); }, py::arg("port"))
+            .def("put_data", [](Flow::Network& self, Flow::PortId port, const Flow::DataPtr<Flow::Data>& data) {
+                        checkInputPort(self, port);
+                        if (!self.acceptsData(port, data.get()))
+                            throw py::type_error("input port " + std::to_string(port) + " does not take data of type " + data->datatype()->name() + " (see its \"datatype\" attribute)");
+                        return self.putData(port, data.get()); }, py::arg("port"), py::arg("data").none(false), "Put data, or the Data.eos()/Data.ood() sentinel, on input `port`. The network keeps a reference while the data is queued.")
+            .def("put_eos", [](Flow::Network& self, Flow::PortId port) {
+                        checkInputPort(self, port);
+                        return self.putEos(port); }, py::arg("port"), "Signal end of stream on input `port`.")
+            .def("put_ood", [](Flow::Network& self, Flow::PortId port) {
+                        checkInputPort(self, port);
+                        return self.putOod(port); }, py::arg("port"), "Signal on input `port` that no more input is available for now; more may follow.")
+            .def("get_port_link", [](Flow::Network& self, Flow::PortId port) {
+                        checkOutputPort(self, port);
+                        return self.getPortLink(port); }, py::arg("port"), py::return_value_policy::reference_internal)
+            .def("get_data", &getData<Flow::Network>, py::arg("port"), getDataDoc)
+            .def("put_attributes", [](Flow::Network& self, Flow::PortId port, const Flow::Attributes& attributes) {
+                        checkInputPort(self, port);
+                        return self.putAttributes(port, std::make_shared<const Flow::Attributes>(attributes)); }, py::arg("port"), py::arg("attributes"), "Declare the attributes (at least \"datatype\") of input `port`. Call before configure(). The network keeps a copy.")
+            .def("get_attribute", [](Flow::Network& self, Flow::PortId port, const std::string& name) {
+                        checkOutputPort(self, port);
+                        return self.getAttribute(port, name); }, py::arg("port"), py::arg("name"))
+            .def("set_parameter", &Flow::Network::setParameter)
+            .def("configure", &Flow::Network::configure)
+            .def("reset", &Flow::Network::reset)
+            .def("go", &Flow::Network::go)
+            .def("set_filename", &Flow::Network::setFilename)
+            .def("filename", &Flow::Network::filename, py::return_value_policy::reference_internal)
+            .def("configure_all", &Flow::Network::configureAll);
+
+    py::class_<Flow::DataSource, Flow::Network>(m, "FlowDataSource", py::multiple_inheritance())
+            .def(py::init<const Core::Configuration&, bool>())
+            .def("get_data", &getData<Flow::DataSource>, py::arg("port"), getDataDoc);
+
+    py::class_<Speech::DataSource, Flow::DataSource>(m, "DataSource")
+            .def(py::init<const Core::Configuration&, bool>())
+            .def("initialize", &Speech::DataSource::initialize)
+            .def("finalize", &Speech::DataSource::finalize)
+            .def("get_feature", &getFeature, py::arg("port"), "Pull the next data object from `port` and convert it to a Feature. At the end, returns the EOS or OOD sentinel, as get_data does.")
+            .def(
+                    "get_feature", [](Speech::DataSource& self) { return getFeature(self, self.mainPortId()); },
+                    "get_feature on the main port.")
+            .def("consume_data", static_cast<bool (Speech::DataSource::*)()>(&Speech::DataSource::getData))
+            .def("convert", [](Speech::DataSource& self, Flow::DataPtr<Flow::Timestamp> data) -> py::object {
+                Core::Ref<Speech::Feature> feature;
+                if (!self.convert(data, feature))
+                    return py::none();
+                return py::cast(feature); }, py::arg("data").none(false))
+            .def("main_port_id", &Speech::DataSource::mainPortId)
+            .def("num_frames", &Speech::DataSource::nFrames, py::return_value_policy::reference_internal)
+            .def("real_time", &Speech::DataSource::realTime)
+            .def("set_progress_indication", &Speech::DataSource::setProgressIndication)
+            .def("get_data", &getData<Speech::DataSource>, py::arg("port"), getDataDoc)
+            .def("get_data", [](Speech::DataSource& self) { return getData(self, self.mainPortId()); }, "get_data on the main port.");
+}

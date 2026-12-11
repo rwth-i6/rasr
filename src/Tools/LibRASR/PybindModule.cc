@@ -4,9 +4,13 @@
 #include <Python/AllophoneStateFsaBuilder.hh>
 #include <Python/Configuration.hh>
 
+#include "Corpus.hh"
+#include "FeatureExtractor.hh"
+#include "Flow.hh"
 #include "LabelScorer.hh"
 #include "Lexicon.hh"
 #include "LibRASR.hh"
+#include "Parameter.hh"
 #include "Search.hh"
 #include "Tokenizer.hh"
 
@@ -57,4 +61,8 @@ PYBIND11_MODULE(librasr, m) {
     bindLexicon(m);
     bindSearchAlgorithm(m);
     bindTokenizer(m);
+    bindParameters(m);
+    bindCorpus(m);
+    bindFlow(m);
+    bindFeatureExtractor(m);
 }

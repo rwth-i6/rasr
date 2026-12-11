@@ -16,6 +16,7 @@
 #ifndef _PYTHON_SEARCH_HH
 #define _PYTHON_SEARCH_HH
 
+#include <Core/Expected.hh>
 #include <Flf/LatticeHandler.hh>
 #include <Flf/Lexicon.hh>
 #include <Search/SearchV2.hh>
@@ -38,6 +39,10 @@ struct TracebackItem {
 
 typedef std::vector<TracebackItem> Traceback;
 
+/*
+ * Methods that run the search return an error if it fails. After an error, the current segment can't be continued:
+ * until the next `enterSegment`, all other calls return this error without running the search.
+ */
 class SearchAlgorithm : public Core::Component {
 public:
     SearchAlgorithm(const Core::Configuration& c);
@@ -51,33 +56,39 @@ public:
     // Call at the beginning of a new segment.
     // Opens a `segment` element in the log that groups everything logged until `finishSegment`.
     // `name` only identifies the segment in the log and may be empty.
-    void enterSegment(std::string const& name = "");
+    Core::Status enterSegment(std::string const& name = "");
 
     // Call after all features of the current segment have been passed
-    void finishSegment();
+    Core::Status finishSegment();
 
     // Pass a feature array of shape [F] or [1, F]
-    void putFeature(py::array_t<f32> const& feature);
+    Core::Status putFeature(py::array_t<f32> const& feature);
 
     // Pass an array of features of shape [T, F] or [1, T, F]
-    void putFeatures(py::array_t<f32> const& features);
+    Core::Status putFeatures(py::array_t<f32> const& features);
 
     // Return the current best result. May contain unstable results.
-    Traceback getCurrentBestTraceback();
+    // The getters below decode first.
+    Core::Expected<Traceback> getCurrentBestTraceback();
 
     // Return the current stable result, i.e. common prefix of all current search hypotheses.
-    Traceback getCommonPrefix();
+    Core::Expected<Traceback> getCommonPrefix();
+
+    // Drop the search history before the result of the last `getCommonPrefix` call, to keep it bounded in long segments.
+    // Afterwards, tracebacks of this segment only contain the words after that prefix. N-best lists of this segment only
+    // reach back to that prefix, and their times are shifted by its time.
+    Core::Status cutTracesBeforeCommonPrefix();
 
     // Return the current best n-best list. May contain unstable results.
-    std::vector<Traceback> getCurrentNBestList(size_t nBestSize);
+    Core::Expected<std::vector<Traceback>> getCurrentNBestList(size_t nBestSize);
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns the recognition result
-    Traceback recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
+    Core::Expected<Traceback> recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns a n-best list of recognition results
-    std::vector<Traceback> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
+    Core::Expected<std::vector<Traceback>> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
 
 private:
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;
@@ -85,8 +96,22 @@ private:
     Flf::LexiconRef                            lexicon_;
     Speech::ModelCombination                   modelCombination_;
 
+    Core::Status status_;  // Error of the current segment, if any
+
+    Core::Ref<Search::LatticeTrace const> lastCommonPrefix_;  // Result of the last `getCommonPrefix` call in this segment
+    Core::Ref<Search::LatticeTrace const> cutTrace_;          // Where the history of this segment was last cut, if it was
+
     bool   segmentOpen_  = false;  // Whether a `segment` log element is currently open
     size_t segmentIndex_ = 0ul;    // Running index of the current segment, used to identify it in the log
+
+    // Decode as many steps as possible, unless the current segment already failed
+    Core::Status decode();
+
+    // Runs `f`, a call into the search that may run python code (e.g. a python label scorer). Python exceptions that
+    // are not turned into an error, such as `KeyboardInterrupt`, leave the search in the middle of a step: the segment
+    // is then cancelled before the exception is passed on, so that it can't be continued until the next `enterSegment`.
+    template<typename F>
+    auto interruptible(F&& f) -> decltype(f());
 
     Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
 

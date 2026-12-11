@@ -20,8 +20,8 @@
 
 namespace Lattice {
 
-bool dumpWordBoundaries(Core::Ref<const WordBoundaries>, Core::XmlWriter&);
-bool dumpWordBoundaries(Core::Ref<const WordBoundaries>, const std::string&);
+bool dumpWordBoundaries(std::shared_ptr<const WordBoundaries>, Core::XmlWriter&);
+bool dumpWordBoundaries(std::shared_ptr<const WordBoundaries>, const std::string&);
 
 }  // namespace Lattice
 

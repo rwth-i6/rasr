@@ -15,6 +15,7 @@
 
 #include "Traceback.hh"
 
+#include <algorithm>
 #include <stack>
 
 namespace Search {
@@ -73,7 +74,7 @@ Lattice::WordLatticeRef Traceback::wordLattice(Core::Ref<const Bliss::Lexicon> l
     // NOTE: This function returns a word lattice with dummy word boundaries
     Lattice::WordLatticeRef result(new Lattice::WordLattice());
     result->setFsa(lemmaPronunciationAcceptor(lexicon), Lattice::WordLattice::acousticFsa);
-    result->setWordBoundaries(Core::ref(new Lattice::WordBoundaries));
+    result->setWordBoundaries(std::make_shared<Lattice::WordBoundaries>());
     return result;
 }
 
@@ -97,17 +98,24 @@ void LatticeTrace::appendSiblingToChain(Core::Ref<LatticeTrace> newSibling) {
     }
 }
 
+LatticeTrace::~LatticeTrace() {
+    // Free each predecessor that is only referenced by the chain after detaching its own predecessor, so its destructor
+    // doesn't recurse
+    Core::Ref<LatticeTrace> trace = predecessor;
+    predecessor.reset();
+    while (trace and trace->refCount() == 1) {
+        Core::Ref<LatticeTrace> next = trace->predecessor;
+        trace->predecessor.reset();
+        trace = next;
+    }
+}
+
 Core::Ref<Traceback> LatticeTrace::performTraceback() const {
-    Core::Ref<Traceback> traceback;
-
-    if (predecessor) {
-        traceback = predecessor->performTraceback();
+    Core::Ref<Traceback> traceback(new Traceback());
+    for (LatticeTrace const* trace = this; trace; trace = trace->predecessor.get()) {
+        traceback->push_back(*trace);
     }
-    else {
-        traceback = Core::ref(new Traceback());
-    }
-    traceback->push_back(*this);
-
+    std::reverse(traceback->begin(), traceback->end());
     return traceback;
 }
 
@@ -116,8 +124,8 @@ Core::Ref<const LatticeAdaptor> LatticeTrace::buildWordLattice(Core::Ref<const B
     require(predecessor);
 
     // use default LemmaAlphabet mode of StandardWordLattice
-    Core::Ref<Lattice::StandardWordLattice> result(new Lattice::StandardWordLattice(lexicon));
-    Core::Ref<Lattice::WordBoundaries>      wordBoundaries(new Lattice::WordBoundaries);
+    auto result         = std::make_shared<Lattice::StandardWordLattice>(lexicon);
+    auto wordBoundaries = std::make_shared<Lattice::WordBoundaries>();
 
     // Map traces to lattice states
     std::unordered_map<const LatticeTrace*, Fsa::State*> stateMap;
@@ -188,27 +196,6 @@ Core::Ref<const LatticeAdaptor> LatticeTrace::buildWordLattice(Core::Ref<const B
 
 void LatticeTrace::write(std::ostream& os, Core::Ref<const Bliss::PhonemeInventory> phi) const {
     performTraceback()->write(os, phi);
-}
-
-void LatticeTrace::getLemmaSequence(std::vector<Bliss::Lemma*>& lemmaSequence) const {
-    if (predecessor) {
-        predecessor->getLemmaSequence(lemmaSequence);
-    }
-    if (pronunciation) {
-        lemmaSequence.push_back(const_cast<Bliss::Lemma*>(pronunciation->lemma()));
-    }
-}
-
-u32 LatticeTrace::wordCount() const {
-    u32 count = 0;
-    if (pronunciation) {
-        ++count;
-    }
-    if (predecessor) {
-        count += predecessor->wordCount();
-    }
-
-    return count;
 }
 
 }  // namespace Search

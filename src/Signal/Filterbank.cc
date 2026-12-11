@@ -24,7 +24,7 @@ using namespace Signal;
 /**
  *  Filter in a filter-bank.
  */
-class FilterBank::Filter : public Core::ReferenceCounted {
+class FilterBank::Filter {
 private:
     /** first index of interval of non-zero weight [start_..end_)*/
     size_t start_;
@@ -124,7 +124,7 @@ public:
     FilterBuilder(const Core::Configuration&);
     virtual ~FilterBuilder();
 
-    Core::Ref<FilterBank::Filter> create(
+    std::shared_ptr<FilterBank::Filter> create(
             Frequency center, Frequency width, Frequency minimumFrequency, Frequency maximumFrequency,
             Math::UnaryAnalyticFunctionRef discreteToContinuousFunction,
             Math::UnaryAnalyticFunctionRef warpingFunction, bool warpDifferentialUnit);
@@ -141,14 +141,14 @@ FilterBank::FilterBuilder::FilterBuilder(const Core::Configuration& c)
 
 FilterBank::FilterBuilder::~FilterBuilder() {}
 
-Core::Ref<FilterBank::Filter> FilterBank::FilterBuilder::create(Frequency                      center,
-                                                                Frequency                      width,
-                                                                Frequency                      minimumFrequency,
-                                                                Frequency                      maximumFrequency,
-                                                                Math::UnaryAnalyticFunctionRef discreteToContinuousFunction,
-                                                                Math::UnaryAnalyticFunctionRef warpingFunction,
-                                                                bool                           shouldWarpDifferentialUnit) {
-    Core::Ref<FilterBank::Filter> result;
+std::shared_ptr<FilterBank::Filter> FilterBank::FilterBuilder::create(Frequency                      center,
+                                                                      Frequency                      width,
+                                                                      Frequency                      minimumFrequency,
+                                                                      Frequency                      maximumFrequency,
+                                                                      Math::UnaryAnalyticFunctionRef discreteToContinuousFunction,
+                                                                      Math::UnaryAnalyticFunctionRef warpingFunction,
+                                                                      bool                           shouldWarpDifferentialUnit) {
+    std::shared_ptr<FilterBank::Filter> result;
     center_           = center;
     width_            = width;
     minimumFrequency_ = minimumFrequency;
@@ -166,7 +166,7 @@ Core::Ref<FilterBank::Filter> FilterBank::FilterBuilder::create(Frequency       
         }
         if (derivedWarpingFunction_) {
             if (setStart() && setEnd() && setWeights())
-                result = Core::ref(new Filter(start_, end_, weights_));
+                result = std::make_shared<Filter>(start_, end_, weights_);
         }
         else {
             error("Warping function is not derivable.");

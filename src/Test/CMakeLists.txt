@@ -1,7 +1,11 @@
 add_executable(
     unit-test
     Bliss_Orthography.cc
+    Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
+    Bliss_VocabTextLexiconParser.cc
+    Core_Expected.cc
+    Core_Status.cc
     Core_StringUtilities.cc
     Core_Thread.cc
     Core_ThreadPool.cc
@@ -17,9 +21,12 @@ add_executable(
     Math_LinearConjugateGradient.cc
     Math_Utilities.cc
     Registry.cc
+    Search_Traceback.cc
     Speech_AllophoneStateGraphBuilder.cc
     Test_File.cc
     Test_Lexicon.cc
+    Tokenizer_BpeTokenizer.cc
+    Tokenizer_TokenizerFactory.cc
     UnitTester.cc
 )
 add_install_executable(unit-test)
@@ -38,8 +45,22 @@ if(${MODULE_NN})
                 Nn_NeuralNetworkLayer.cc
                 Nn_NeuralNetworkTrainer.cc
                 Nn_PreprocessingLayer.cc
+                Nn_ScoreAccessor.cc
                 Nn_Statistics.cc
     )
+endif()
+
+if(${MODULE_SENTENCEPIECE})
+    target_sources(unit-test PRIVATE Tokenizer_SentencePieceTokenizer.cc)
+endif()
+
+if(${MODULE_PYTHON})
+    target_sources(unit-test PRIVATE Tokenizer_HuggingFaceTokenizer.cc)
+endif()
+
+if(${MODULE_ONNX} AND ${MODULE_PYTHON})
+    target_sources(unit-test PRIVATE Onnx_ChunkedOnnxEncoder.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx RasrPython)
 endif()
 
 if(${MODULE_OPENMP})
@@ -60,7 +81,9 @@ target_link_libraries(
             RasrMath
             RasrMm
             RasrNn
+            RasrSearch
             RasrSpeech
+            RasrTokenizer
             cppunit
 )
 

@@ -222,6 +222,15 @@ class TypedValueTest(unittest.TestCase):
                 self.config.set("value", string)
                 with self.assertRaises(ValueError):
                     self.config.get_int_list("value", delimiter=",")
+        # Ranges expand to at most 2**24 elements
+        for string in ["1:infinite", f"0:{2**24}"]:
+            with self.subTest(string=string):
+                self.config.set("value", string)
+                with self.assertRaises(ValueError):
+                    self.config.get_int_list("value")
+        self.config.set("value", "0:1e12")
+        with self.assertRaises(ValueError):
+            self.config.get_float_list("value")
         with self.assertRaises(ValueError):
             self.config.get_int_list("value", delimiter="")
         with self.assertRaises(ValueError):

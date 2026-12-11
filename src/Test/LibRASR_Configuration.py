@@ -133,6 +133,8 @@ class TypedValueTest(unittest.TestCase):
         self.config.set("string", "value")
         self.config.set("numpy-int", np.int64(3))
         self.config.set("numpy-float", np.float32(0.5))
+        self.config.set("numpy-true", np.True_)
+        self.config.set("numpy-false", np.False_)
         self.assertEqual(self.config["bool"], "true")
         self.assertEqual(self.config["int"], "12")
         self.assertEqual(self.config["float"], "0.1")
@@ -140,6 +142,8 @@ class TypedValueTest(unittest.TestCase):
         self.assertEqual(self.config["string"], "value")
         self.assertEqual(self.config["numpy-int"], "3")
         self.assertEqual(self.config["numpy-float"], "0.5")
+        self.assertEqual(self.config["numpy-true"], "true")
+        self.assertEqual(self.config["numpy-false"], "false")
         with self.assertRaises(TypeError):
             self.config.set("value", None)
 

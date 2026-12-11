@@ -16,6 +16,7 @@
 #include "Configuration.hh"
 
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -85,9 +86,15 @@ void checkDelimiter(std::string const& delimiter) {
     }
 }
 
+// numpy bools are not a subclass of bool, so they are recognized by their type name as in pybind11's bool caster
+bool isBool(py::handle value) {
+    char const* typeName = Py_TYPE(value.ptr())->tp_name;
+    return py::isinstance<py::bool_>(value) or std::strcmp(typeName, "numpy.bool") == 0 or std::strcmp(typeName, "numpy.bool_") == 0;
+}
+
 // Converts a python value to RASR's string format, e.g. True to "true"
 std::string toString(py::handle value) {
-    if (py::isinstance<py::bool_>(value)) {
+    if (isBool(value)) {
         return value.cast<bool>() ? "true" : "false";
     }
     if (py::isinstance<py::str>(value)) {

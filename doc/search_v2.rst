@@ -1622,6 +1622,12 @@ Names passed to ``set``, the getters and ``config[name]`` are relative to the se
 value, ``*`` matches any number of names, e.g. ``*.log.channel`` sets the log channel of all components. When reading,
 the value of exactly one parameter is returned, so ``*`` is not allowed. Malformed names raise a ``ValueError``.
 
+Values set from python are stored under the selection, e.g. ``*.log.channel`` as ``lib-rasr.*.log.channel``. As for
+all RASR configs, the most specific name wins, regardless of the order of ``set`` and ``set_from_file``: a value set
+from python overrides ``*`` patterns from files but not names that are at least as specific, e.g.
+``*.search-algorithm.max-beam-size`` in a file and ``*.max-beam-size`` from python are equally specific. Set the full
+relative name, e.g. ``search-algorithm.max-beam-size``, to override a file.
+
 * ``config.set(name, value="true", delimiter=" ")`` : set a value, e.g.
   ``config.set("search-algorithm.max-beam-size", 12)``. ``value`` may be a ``str``, ``bool``, ``int``, ``float`` or
   path and is stored as string in RASR's format, e.g. ``True`` as ``"true"``. Lists and tuples of these are joined with

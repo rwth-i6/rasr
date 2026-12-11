@@ -143,6 +143,15 @@ class TypedValueTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.config.set("value", None)
 
+    # Strings are stored as they are, also with quotes
+    def test_set_quotes(self) -> None:
+        for value in ["don't", "rock 'n' roll", "'quoted'", 'say "hi"', '"double"', "it's \"mixed\"", ""]:
+            with self.subTest(value=value):
+                self.config.set("value", value)
+                self.assertEqual(self.config["value"], value)
+        self.config.set("values", ["don't", "stop"])
+        self.assertEqual(self.config.get_str_list("values"), ["don't", "stop"])
+
     # Floats are stored with enough digits to be read back exactly
     def test_float_round_trip(self) -> None:
         for value in [0.1, 1e-5, 1 / 3, -2.5e10]:

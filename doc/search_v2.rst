@@ -71,7 +71,7 @@ Five search algorithms are currently implemented on top of ``SearchV2``. Which o
 model and vocabulary you use:
 
 * ``lexiconfree-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required. Typical
-  use case: CTC / neural monotonic transducer models.
+  use case: CTC / neural monotonic transducer models, and greedy decoding of standard (non-monotonic) transducer models.
 * ``lexiconfree-labelsync-beam-search``: label-synchronous decoding, no pronunciation lexicon required. Typical
   use case: attention encoder-decoder (AED) models and Speech LLMs.
 * ``lexiconfree-rnnt-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required, for
@@ -205,6 +205,13 @@ lexiconfree-timesync-beam-search
 A simple time-synchronous beam search without a pronunciation lexicon, word-level language model or transition model.
 Intended for open-vocabulary decoding with CTC and neural transducer style or similar models. Supports
 an optional blank label (for CTC/transducer) and optional silence and sentence-end labels.
+
+Standard (non-monotonic) transducers, whose label scorer has ``vertical-label-transition = true``, can only be decoded
+greedily, i.e. with ``max-beam-size = 1``. Each search step extends every hypothesis by one label, but only a blank
+moves it to the next frame, so the hypotheses in the beam are at different frames. Pruning then compares hypotheses
+that have scored different numbers of frames, and a hypothesis that has reached the last available frame is dropped
+as long as any other one can still be extended. There is also no limit on the number of labels per frame. For beam
+search over standard transducers use :ref:`lexiconfree-rnnt-timesync-beam-search`.
 
 * ``max-beam-size`` (int list): maximum number of hypotheses kept in the beam. Pruning is applied after every
   label scorer in the pipeline (see :ref:`Multiple label scorers and per-stage parameters`). No default -- required,
@@ -1050,7 +1057,8 @@ input ([B, ``history-length``]).
   default to ``false`` (i.e. those labels do not update the history).
 * ``vertical-label-transition`` (bool): whether non-blank label transitions are "vertical", i.e. do not advance
   the time step (relevant for certain transducer topologies). Should be set to ``true`` when used with
-  :ref:`lexiconfree-rnnt-timesync-beam-search`. Default ``false``.
+  :ref:`lexiconfree-rnnt-timesync-beam-search`, or for greedy decoding of a standard transducer with
+  :ref:`lexiconfree-timesync-beam-search`. Default ``false``.
 * ``max-batch-size`` (int): maximum number of histories forwarded through the ONNX model in one call, hypotheses
   beyond this are split into further calls. Default unbounded.
 * Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.

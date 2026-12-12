@@ -30,8 +30,7 @@ using namespace Core;
 
 // ===========================================================================
 class Channel::Target : public Core::TextOutputStream,
-                        public Core::Configurable,
-                        public Core::Mutex {
+                        public Core::Configurable {
 public:
     static const Core::ParameterString paramFilename;
     static const Core::ParameterBool   paramBuffering;
@@ -51,6 +50,7 @@ private:
     XmlWriter       xml_;
     bool            isXmlDocument_;
     std::streambuf* defaultStreamBuf_;
+    std::mutex      mutex_;
 
 public:
     Target(const Core::Configuration&, bool isXmlDocument, std::ostream* os = 0);
@@ -59,8 +59,11 @@ public:
     bool isTty() const {
         return isTty_;
     }
-    void block(u32 bufferLimit);
-    void unblock();
+    void        block(u32 bufferLimit);
+    void        unblock();
+    std::mutex& mutex() {
+        return mutex_;
+    }
 };
 
 const Core::ParameterString Channel::Target::paramFilename(
@@ -257,12 +260,11 @@ int Channel::Dispatcher::overflow(int c) {
     int result = c;
     if (c != EOF) {
         for (std::vector<Target*>::iterator it = targets_.begin(); it != targets_.end(); it++) {
-            Target* t(*it);
-            t->lock();
-            int w = t->rdbuf()->sputc(c);
+            Target*                     t(*it);
+            std::lock_guard<std::mutex> lock(t->mutex());
+            int                         w = t->rdbuf()->sputc(c);
             if (w != c)
                 result = w;
-            t->release();
         }
     }
     return result;
@@ -271,12 +273,11 @@ int Channel::Dispatcher::overflow(int c) {
 std::streamsize Channel::Dispatcher::xsputn(const char* s, std::streamsize num) {
     std::streamsize min = num;
     for (std::vector<Target*>::iterator it = targets_.begin(); it != targets_.end(); it++) {
-        Target* t(*it);
-        t->lock();
-        std::streamsize n = t->rdbuf()->sputn(s, num);
+        Target*                     t(*it);
+        std::lock_guard<std::mutex> lock(t->mutex());
+        std::streamsize             n = t->rdbuf()->sputn(s, num);
         if (n < min)
             min = n;
-        t->release();
     }
     return min;
 }
@@ -292,7 +293,7 @@ Channel::Manager* Channel::Manager::singleton_ = 0;
 Channel::Manager::Manager(const Core::Configuration& c, bool outputXmlHeader)
         : Core::Configurable(c) {
     require(!singleton_);
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
     singleton_ = this;
 
     blockedTargetBufferLimit_ = paramBlockedTargetBufferLimit(config);
@@ -314,8 +315,6 @@ Channel::Manager::Manager(const Core::Configuration& c, bool outputXmlHeader)
     originalStreamBuffers[0] = std::cout.rdbuf(stdoutTarget->rdbuf());
     originalStreamBuffers[1] = std::cerr.rdbuf(stderrTarget->rdbuf());
     originalStreamBuffers[2] = std::clog.rdbuf(stderrTarget->rdbuf());
-
-    release();
 }
 
 Channel::Manager* Channel::Manager::us() {
@@ -323,55 +322,53 @@ Channel::Manager* Channel::Manager::us() {
 }
 
 Channel::Manager::~Manager() {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
 
     // restore cout and cerr
     std::cout.rdbuf(originalStreamBuffers[0]);
     std::cerr.rdbuf(originalStreamBuffers[1]);
     std::clog.rdbuf(originalStreamBuffers[2]);
 
-    flushAll();
+    flushAllLocked();
     for (TargetMap::iterator t = targets_.begin(); t != targets_.end(); ++t)
         delete t->second;
 
     singleton_ = 0;
-    release();
 }
 
 void Channel::Manager::flushAll() {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
+    flushAllLocked();
+}
+
+void Channel::Manager::flushAllLocked() {
     for (TargetMap::const_iterator t = targets_.begin(); t != targets_.end(); ++t)
         if (t->second)
             t->second->flush();
-    release();
 }
 
 void Channel::Manager::flushTty() {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
     for (TargetList::const_iterator t = ttyTargets_.begin(); t != ttyTargets_.end(); ++t)
         (*t)->flush();
-    release();
 }
 
 void Channel::Manager::blockTty() {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
     for (TargetList::const_iterator t = ttyTargets_.begin(); t != ttyTargets_.end(); ++t) {
         (*t)->flush();
         (*t)->block(blockedTargetBufferLimit_);
     }
-    release();
 }
 
 void Channel::Manager::unblockTty() {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
     for (TargetList::const_iterator t = ttyTargets_.begin(); t != ttyTargets_.end(); ++t)
         (*t)->unblock();
-    release();
 }
 
 Channel::Target* Channel::Manager::createTarget(TargetType type, const Core::Configuration& c, const std::string& fn) {
     Target* result = 0;
-    lock();
     switch (type) {
         case plainTarget:
             result = new Target(c, false, fn, originalStreamBuffers[1]);
@@ -383,14 +380,13 @@ Channel::Target* Channel::Manager::createTarget(TargetType type, const Core::Con
     }
     if (result->isTty())
         ttyTargets_.push_back(result);
-    release();
     return result;
 }
 
 Channel::Target* Channel::Manager::get(TargetType type, const std::string& name) {
-    Target* result = 0;
-    lock();
-    TargetMap::iterator found = targets_.find(name);
+    std::lock_guard<std::mutex> lock(mutex_);
+    Target*                     result = 0;
+    TargetMap::iterator         found  = targets_.find(name);
     if (found == targets_.end()) {
         std::string::size_type i = name.find_last_of(".");
         std::string            configName;
@@ -403,7 +399,6 @@ Channel::Target* Channel::Manager::get(TargetType type, const std::string& name)
     else {
         result = found->second;
     }
-    release();
     return result;
 }
 

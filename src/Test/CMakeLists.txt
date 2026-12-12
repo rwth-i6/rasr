@@ -8,7 +8,6 @@ add_executable(
     Core_Expected.cc
     Core_Status.cc
     Core_StringUtilities.cc
-    Core_Thread.cc
     Core_ThreadPool.cc
     File.cc
     Fsa_Sssp4SpecialSymbols.cc

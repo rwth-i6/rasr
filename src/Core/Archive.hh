@@ -16,13 +16,13 @@
 #define _CORE_ARCHIVE_HH
 
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "Component.hh"
 #include "ReferenceCounting.hh"
-#include "Thread.hh"
 #include "Types.hh"
 
 namespace Core {
@@ -122,9 +122,9 @@ public:
     };
 
 private:
-    std::string   path_;
-    AccessMode    access_;
-    mutable Mutex mutex_;
+    std::string        path_;
+    AccessMode         access_;
+    mutable std::mutex mutex_;
 
 protected:
     // manipulate configuration context
@@ -133,12 +133,6 @@ protected:
             return false;
         access_ = access;
         return true;
-    }
-    void lock() const {
-        mutex_.lock();
-    }
-    void release() const {
-        mutex_.release();
     }
 
     virtual bool discover(const std::string& name, Sizes& sizes) const {

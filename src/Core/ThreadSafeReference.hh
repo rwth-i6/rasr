@@ -18,7 +18,6 @@
 #include <atomic>
 
 #include "Assertions.hh"
-#include "Thread.hh"
 #include "Types.hh"
 
 namespace Core {

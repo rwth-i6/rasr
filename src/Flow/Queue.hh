@@ -15,27 +15,22 @@
 #ifndef _FLOW_QUEUE_HH
 #define _FLOW_QUEUE_HH
 
+#include <condition_variable>
+#include <mutex>
 #include <queue>
 
-#include <Core/Thread.hh>
 #include "Data.hh"
 
 namespace Flow {
 
+/**
+ * Queue of data packets between two nodes.
+ *
+ * The plain methods (put, get, isEmpty, ...) are not synchronized and are used by fast links,
+ * whose nodes run in the same thread. The *Atomar and *Blocking methods are synchronized.
+ */
 class Queue {
-private:
-    mutable Core::Mutex       m_;
-    std::queue<DataPtr<Data>> l_;
-    mutable Core::Condition   c_;
-
 public:
-    inline void lock() const {
-        m_.lock();
-    }
-    inline void release() const {
-        m_.release();
-    }
-
     inline void clear() {
         while (l_.size())
             l_.pop();
@@ -47,20 +42,19 @@ public:
         return (l_.size() == 0);
     }
     inline bool isEmptyAtomar() const {
-        lock();
-        bool is_empty = isEmpty();
-        release();
-        return is_empty;
+        std::lock_guard<std::mutex> lock(m_);
+        return isEmpty();
     }
 
     inline void put(Data* d) {
         l_.push(DataPtr<Data>(d));
     }
     inline void putAtomar(Data* d) {
-        lock();
-        l_.push(DataPtr<Data>(d));
-        release();
-        c_.signal(true);
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            l_.push(DataPtr<Data>(d));
+        }
+        c_.notify_all();
     }
     template<class T>
     inline void get(DataPtr<T>& d) {
@@ -69,18 +63,15 @@ public:
     }
     template<class T>
     inline void getBlocking(DataPtr<T>& d) {
-        if (isEmptyAtomar())
-            c_.wait();
-        d = l_.front();
-        l_.pop();
-#if 0
-        lock();
-        while (isEmpty()) { release(); usleep(10000); lock(); }
+        std::unique_lock<std::mutex> lock(m_);
+        c_.wait(lock, [this] { return !isEmpty(); });
         get(d);
-        release();
-        return true;
-#endif
     }
+
+private:
+    mutable std::mutex        m_;
+    std::queue<DataPtr<Data>> l_;
+    std::condition_variable   c_;
 };
 
 }  // namespace Flow

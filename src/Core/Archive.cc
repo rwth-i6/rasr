@@ -33,28 +33,23 @@ Archive::Archive(const Core::Configuration& config, const std::string& path, Acc
 }
 
 bool Archive::hasFile(const std::string& name) const {
-    Sizes sizes;
-    lock();
-    bool result = discover(name, sizes);
-    release();
-    return result;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Sizes                       sizes;
+    return discover(name, sizes);
 }
 
 bool Archive::removeFile(const std::string& name) {
     if (!hasFile(name))
         return false;
-    lock();
-    bool result = remove(name);
-    release();
-    return result;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return remove(name);
 }
 
 bool Archive::readFile(const std::string& name, std::string& b) {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
 
     Sizes sizes;
     if (!discover(name, sizes)) {
-        release();
         return false;
     }
 
@@ -135,12 +130,11 @@ bool Archive::readFile(const std::string& name, std::string& b) {
         status = read(name, b);
     }
 
-    release();
     return status;
 }
 
 bool Archive::writeFile(const std::string& name, const std::string& b, bool compress) {
-    lock();
+    std::lock_guard<std::mutex> lock(mutex_);
 
     /* from zlib.h:
      *
@@ -221,30 +215,24 @@ bool Archive::writeFile(const std::string& name, const std::string& b, bool comp
     else
         status = write(name, b, Sizes(b.size(), 0));
 
-    release();
     return status;
 }
 
 bool Archive::copyFile(const Archive& srcArchive, const std::string& name, const std::string& prefix) {
-    Sizes sizes;
-    srcArchive.lock();
-    if (!srcArchive.discover(name, sizes)) {
-        srcArchive.release();
-        return false;
-    }
-    std::string tmp;
-    u32         bufferSize = (sizes.compressed() ? sizes.compressed() : sizes.uncompressed());
+    Sizes       sizes;
     std::string buffer;
-    buffer.resize(bufferSize);
-    bool r = srcArchive.read(name, buffer);
-    srcArchive.release();
-    if (!r) {
-        return false;
+    {
+        std::lock_guard<std::mutex> srcLock(srcArchive.mutex_);
+        if (!srcArchive.discover(name, sizes)) {
+            return false;
+        }
+        buffer.resize(sizes.compressed() ? sizes.compressed() : sizes.uncompressed());
+        if (!srcArchive.read(name, buffer)) {
+            return false;
+        }
     }
-    lock();
-    r = write(prefix + name, buffer, sizes);
-    release();
-    return r;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return write(prefix + name, buffer, sizes);
 }
 
 std::ostream& Core::operator<<(std::ostream& s, const Archive& a) {

@@ -2,6 +2,8 @@ add_library(
     RasrOnnx STATIC
     BLstmStateManager.cc
     ConformerStateManager.cc
+    Device.cc
+    DeviceCachedValue.cc
     DummyStateManager.cc
     IOSpecification.cc
     Model.cc

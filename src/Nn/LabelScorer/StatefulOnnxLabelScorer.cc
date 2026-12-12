@@ -213,10 +213,9 @@ Core::Status StatefulOnnxLabelScorer::addInput(DataView const& input) {
 
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
 
-    if (not encoderStatesValue_.empty()) {  // Any previously computed hidden state values are outdated now so reset them
-        encoderStatesValue_     = Onnx::Value();
-        encoderStatesSizeValue_ = Onnx::Value();
-    }
+    // Any previously computed encoder values are outdated now (either may be set without the other)
+    encoderStatesValue_.clear();
+    encoderStatesSizeValue_ = Onnx::Value();
     return status;
 }
 
@@ -232,6 +231,8 @@ void StatefulOnnxLabelScorer::resetInternal() {
     stateCache_.clear();
     scoreCache_.clear();
     initialHiddenState_ = Onnx::OnnxNamedValuesRef();
+    encoderStatesValue_.clear();
+    encoderStatesSizeValue_ = Onnx::Value();
 }
 
 Core::Expected<std::optional<ScoreAccessorRef>> StatefulOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
@@ -363,11 +364,12 @@ Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> StatefulOnnxLabelScorer::u
 
         if (updaterEncoderStatesName_ != "") {
             setupEncoderStatesValue();
-            sessionInputs.emplace_back(updaterEncoderStatesName_, encoderStatesValue_);
+            auto const& updaterSession = initUpdateScoreBundle_.stateUpdaterSession();
+            sessionInputs.emplace_back(updaterEncoderStatesName_, encoderStatesValue_.view(updaterSession.deviceType(), updaterSession.deviceIndex()));
         }
         if (updaterEncoderStatesSizeName_ != "") {
             setupEncoderStatesSizeValue();
-            sessionInputs.emplace_back(updaterEncoderStatesSizeName_, encoderStatesSizeValue_);
+            sessionInputs.emplace_back(updaterEncoderStatesSizeName_, encoderStatesSizeValue_.view());
         }
         if (updaterTokenName_ != "") {
             sessionInputs.emplace_back(updaterTokenName_, Onnx::Value::create(nextTokensBatch));
@@ -420,11 +422,12 @@ Core::Expected<Onnx::OnnxNamedValuesRef> StatefulOnnxLabelScorer::computeInitial
 
             if (initializerEncoderStatesName_ != "") {
                 setupEncoderStatesValue();
-                sessionInputs.emplace_back(initializerEncoderStatesName_, encoderStatesValue_);
+                auto const& initializerSession = initUpdateScoreBundle_.stateInitializerSession();
+                sessionInputs.emplace_back(initializerEncoderStatesName_, encoderStatesValue_.view(initializerSession.deviceType(), initializerSession.deviceIndex()));
             }
             if (initializerEncoderStatesSizeName_ != "") {
                 setupEncoderStatesSizeValue();
-                sessionInputs.emplace_back(initializerEncoderStatesSizeName_, encoderStatesSizeValue_);
+                sessionInputs.emplace_back(initializerEncoderStatesSizeName_, encoderStatesSizeValue_.view());
             }
         }
 
@@ -442,12 +445,13 @@ void StatefulOnnxLabelScorer::setupEncoderStatesValue() {
     u32  T                    = bufferSize();
     auto inputFeatureDataView = getInput(0);
 
-    encoderStatesValue_ = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
+    auto encoderStates = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
 
     for (size_t t = 0ul; t < T; ++t) {
         inputFeatureDataView = getInput(t);
-        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStatesValue_.data<f32>(0, t));
+        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStates.data<f32>(0, t));
     }
+    encoderStatesValue_.set(std::move(encoderStates));
 }
 
 void StatefulOnnxLabelScorer::setupEncoderStatesSizeValue() {

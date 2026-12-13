@@ -193,13 +193,15 @@ const Core::ParameterInt LlmLabelsyncBeamSearch::paramCacheCleanupInterval(
 
 const Core::ParameterInt LlmLabelsyncBeamSearch::paramPreLlmMaxBeamSize(
         "pre-llm-max-beam-size",
-        "Maximum number of extensions whose finished words are scored by the LLM in each step. 0 means the max-beam-size of the last label scorer.",
+        "Maximum number of extensions whose finished words are scored by the LLM in each step. 0 means the max-beam-size of the last label scorer."
+        " In separate pruning mode, active and sentence-end extensions each get this limit.",
         0,
         0);
 
 const Core::ParameterFloat LlmLabelsyncBeamSearch::paramPreLlmScoreThreshold(
         "pre-llm-score-threshold",
-        "Prune extensions worse than the best one by more than this before their finished words are scored by the LLM.",
+        "Prune extensions worse than the best one by more than this before their finished words are scored by the LLM."
+        " In separate pruning mode, sentence-end extensions are compared with the best sentence-end extension.",
         Core::Type<Score>::max,
         0);
 
@@ -793,11 +795,7 @@ void LlmLabelsyncBeamSearch::updateExtensionScores(size_t scorerIdx, std::vector
     }
 }
 
-void LlmLabelsyncBeamSearch::pruneExtensions(size_t scorerIdx, size_t maxBeamSize) {
-    PruningParams params{
-            .relativeThreshold = scoreThresholds_[scorerIdx],
-            .maxBeamSize       = maxBeamSize};
-
+void LlmLabelsyncBeamSearch::pruneExtensions(PruningParams const& params) {
     if (pruningStrategyType_ == PruningStrategyJoint) {
         scorePruning(extensions_, params);
         return;
@@ -806,9 +804,9 @@ void LlmLabelsyncBeamSearch::pruneExtensions(size_t scorerIdx, size_t maxBeamSiz
     auto const* bestExtension = getBestHypothesis(extensions_, HypothesisFilter::Any);
     verify(bestExtension != nullptr);
 
-    auto terminatedParams           = params;
-    terminatedParams.referenceScore = bestExtension->pruningScore();
-    separateScorePruning(extensions_, terminatedParams, params);
+    auto activeParams           = params;
+    activeParams.referenceScore = bestExtension->pruningScore();
+    separateScorePruning(extensions_, activeParams, params);
 }
 
 void LlmLabelsyncBeamSearch::prepareNextScoringContexts(size_t scorerIdx) {
@@ -892,7 +890,8 @@ bool LlmLabelsyncBeamSearch::scoreAndPruneExtensions() {
          * prepare the scoring contexts for the next scorer.
          */
         Core::StopWatch::Scope pruningTimer(intermediatePruningTimes_[scorerIdx]);
-        pruneExtensions(scorerIdx, isLastScorer ? extensions_.size() : maxBeamSizes_[scorerIdx]);
+        pruneExtensions({.relativeThreshold = scoreThresholds_[scorerIdx],
+                         .maxBeamSize       = isLastScorer ? extensions_.size() : maxBeamSizes_[scorerIdx]});
         numHypsAfterIntermediatePruning_[scorerIdx] += extensions_.size();
         if (stepwiseStatisticsChannel_.isOpen()) {
             stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-after-intermediate-pruning", extensions_.size()) + Core::XmlAttribute("scorer", scorerIdx + 1);
@@ -1298,7 +1297,7 @@ void LlmLabelsyncBeamSearch::separateScorePruning(
 
 bool LlmLabelsyncBeamSearch::pruneBeforeLlm() {
     Core::StopWatch::Scope timer(preLlmPruningTime_);
-    scorePruning(extensions_, {.relativeThreshold = preLlmScoreThreshold_, .maxBeamSize = preLlmMaxBeamSize_});
+    pruneExtensions({.relativeThreshold = preLlmScoreThreshold_, .maxBeamSize = preLlmMaxBeamSize_});
     numHypsBeforeLlm_ += extensions_.size();
     if (stepwiseStatisticsChannel_.isOpen()) {
         stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-before-llm", extensions_.size());

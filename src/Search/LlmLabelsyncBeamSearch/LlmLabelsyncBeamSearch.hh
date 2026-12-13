@@ -286,7 +286,7 @@ private:
     /*
      * Prune `extensions_` according to the configured pruning strategy.
      */
-    void pruneExtensions(size_t scorerIdx, size_t maxBeamSize);
+    void pruneExtensions(PruningParams const& params);
 
     /*
      * Collect the scoring contexts for the next label scorer into `scoringContexts_`, dropping the
@@ -302,7 +302,8 @@ private:
     void buildNewBeamFromExtensions();
 
     /*
-     * Prune `extensions_` with `pre-llm-score-threshold` and `pre-llm-max-beam-size` before the LLM is applied.
+     * Prune `extensions_` with `pre-llm-score-threshold` and `pre-llm-max-beam-size` according to the configured
+     * pruning strategy before the LLM is applied.
      * Returns false if no extension survives.
      */
     bool pruneBeforeLlm();

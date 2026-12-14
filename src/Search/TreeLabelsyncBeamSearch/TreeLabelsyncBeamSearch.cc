@@ -455,6 +455,22 @@ bool TreeLabelsyncBeamSearch::setModelCombination(Speech::ModelCombination const
         error() << "No sentence end lemma or pronunciation defined";
     }
 
+    nonWordLabelIndices_.clear();
+    for (auto const* lemma : nonWordLemmas_) {
+        if (lemma->nPronunciations() == 0 or lemma->pronunciations().first->pronunciation()->length() == 0) {
+            warning() << "Nonword lemma \"" << lemma->symbol() << "\" has no pronunciation and is ignored for the nonword transition types";
+            continue;
+        }
+        auto const*             pron = lemma->pronunciations().first->pronunciation();
+        Am::Allophone           allo(acousticModel_->phonology()->allophone(*pron, 0),
+                                     Am::Allophone::isInitialPhone | Am::Allophone::isFinalPhone);
+        Am::AllophoneStateIndex alloStateIdx = acousticModel_->allophoneStateAlphabet()->index(&allo, 0);
+        nonWordLabelIndices_.push_back(acousticModel_->emissionIndex(alloStateIdx));
+    }
+    // Several nonword lemmas can share a label
+    std::sort(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end());
+    nonWordLabelIndices_.erase(std::unique(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end()), nonWordLabelIndices_.end());
+
     if (silenceLemma_ and (silenceLemma_->syntacticTokenSequence()).size() != 0) {
         warning("Special lemma silence will be scored by the language model. To prevent the LM from scoring it, set an empty syntactic token sequence for it in the lexicon.");
     }
@@ -1008,9 +1024,14 @@ void TreeLabelsyncBeamSearch::createWithinWordExtensions(std::vector<std::option
             const StateId  successorState = stateSuccessors_[i];
             Nn::LabelIndex tokenIdx       = network_->structure.state(successorState).stateDesc.acousticModel;
 
-            auto transitionType = Nn::TransitionType::LABEL_TO_LABEL;
+            bool prevIsNonWord  = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), hyp.currentToken);
+            bool nextIsNonWord  = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), tokenIdx);
+            auto transitionType = nextIsNonWord ? Nn::TransitionType::LABEL_TO_NONWORD : Nn::TransitionType::LABEL_TO_LABEL;
             if (hyp.currentToken == Nn::invalidLabelIndex) {
-                transitionType = Nn::TransitionType::INITIAL_LABEL;
+                transitionType = nextIsNonWord ? Nn::TransitionType::INITIAL_NONWORD : Nn::TransitionType::INITIAL_LABEL;
+            }
+            else if (prevIsNonWord) {
+                transitionType = nextIsNonWord ? Nn::TransitionType::NONWORD_TO_NONWORD : Nn::TransitionType::NONWORD_TO_LABEL;
             }
             if (tokenIdx == sentenceEndLabelIndex_) {
                 transitionType = Nn::TransitionType::SENTENCE_END;

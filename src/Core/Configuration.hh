@@ -144,6 +144,13 @@ private:
                        std::string& parameter, std::string& value,
                        std::string& warningDescription);
 
+    /**
+     * Remove the quotes around a value from a config file or the command line, i.e. its
+     * first and last character if both are the same quote character (" or ').
+     * Other values are returned as they are.
+     */
+    static std::string unquote(const std::string& value);
+
     static bool              isWellFormedName(const std::string&, bool allowWildcards);
     bool                     setFromFile(const std::string& filename,
                                          const std::string& currentSelection);
@@ -205,7 +212,8 @@ public:
     /**
      * Add a resource.
      * If a resource with the same name already exists, its value is
-     * replaced.
+     * replaced. The value is stored as it is, quotes are only removed
+     * from values in config files and on the command line.
      * @param name of the resource to be added
      * @param value of the resource
      */

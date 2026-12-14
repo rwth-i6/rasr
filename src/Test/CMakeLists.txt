@@ -4,6 +4,7 @@ add_executable(
     Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
     Bliss_VocabTextLexiconParser.cc
+    Core_Configuration.cc
     Core_Expected.cc
     Core_Status.cc
     Core_StringUtilities.cc

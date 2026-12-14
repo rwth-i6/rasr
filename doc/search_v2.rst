@@ -71,7 +71,7 @@ Five search algorithms are currently implemented on top of ``SearchV2``. Which o
 model and vocabulary you use:
 
 * ``lexiconfree-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required. Typical
-  use case: CTC / neural monotonic transducer models.
+  use case: CTC / neural monotonic transducer models, and greedy decoding of standard (non-monotonic) transducer models.
 * ``lexiconfree-labelsync-beam-search``: label-synchronous decoding, no pronunciation lexicon required. Typical
   use case: attention encoder-decoder (AED) models and Speech LLMs.
 * ``lexiconfree-rnnt-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required, for
@@ -173,6 +173,8 @@ There are two ways to provide such a lexicon:
   ``special-lemma-blank``, ``special-lemma-silence``, ``special-lemma-unknown``, ``special-lemma-sentence-begin``,
   ``special-lemma-sentence-end`` and ``special-lemma-sentence-boundary`` each name the label of that special lemma, so
   ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` can be inferred from the lexicon.
+  ``special-lemma-nonword`` lists the labels that are special lemma ``nonword`` (e.g. noise), see
+  :ref:`Transition types and presets`.
   ``empty-eval-tokens`` and ``empty-synt-tokens`` list labels that get an empty evaluation or syntactic token
   sequence, like ``<eval/>`` and ``<synt/>`` in an XML lexicon. A special lemma is still a word, so list the blank and
   the sentence end in ``empty-eval-tokens`` too; otherwise they count as words, e.g. in n-best lists and CTM output. A
@@ -205,6 +207,13 @@ lexiconfree-timesync-beam-search
 A simple time-synchronous beam search without a pronunciation lexicon, word-level language model or transition model.
 Intended for open-vocabulary decoding with CTC and neural transducer style or similar models. Supports
 an optional blank label (for CTC/transducer) and optional silence and sentence-end labels.
+
+Standard (non-monotonic) transducers, whose label scorer has ``vertical-label-transition = true``, can only be decoded
+greedily, i.e. with ``max-beam-size = 1``. Each search step extends every hypothesis by one label, but only a blank
+moves it to the next frame, so the hypotheses in the beam are at different frames. Pruning then compares hypotheses
+that have scored different numbers of frames, and a hypothesis that has reached the last available frame is dropped
+as long as any other one can still be extended. There is also no limit on the number of labels per frame. For beam
+search over standard transducers use :ref:`lexiconfree-rnnt-timesync-beam-search`.
 
 * ``max-beam-size`` (int list): maximum number of hypotheses kept in the beam. Pruning is applied after every
   label scorer in the pipeline (see :ref:`Multiple label scorers and per-stage parameters`). No default -- required,
@@ -252,6 +261,10 @@ an optional blank label (for CTC/transducer) and optional silence and sentence-e
   change any more, see :ref:`Maximum-stable-delay pruning`. Useful for low-latency streaming output.
   Default: disabled (unbounded).
 * ``maximum-stable-delay-pruning-interval`` (int): how often (in search steps) the above pruning is applied. Default ``10``.
+
+In the traceback, a label item ends one frame after the frame its label scorers report for it. If the previous item
+was scored at the same frame (e.g. vertical label transitions of a transducer), both end at the same time, i.e. the
+later one has zero length.
 
 Order of operations for one time-synchronous decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
@@ -855,8 +868,8 @@ built-in way to do this.
 **Sparse scores:** a label scorer can state that only a few labels can follow in a step (e.g. a label scorer that only
 allows the next label of a given label sequence): its score view then covers only these labels instead of the whole
 vocabulary. Transitions that emit a new label are only possible to a covered label; the transitions without a new label
-(blank, label loop and silence) and the sentence end are always possible and are scored by the label scorer as usual if
-they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
+(blank, label loop and silence), the transitions to nonwords and the sentence end are always possible and are scored by
+the label scorer as usual if they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
 view must cover every label the search scores. If the first label scorer (``label-scorer`` / ``label-scorer-1``) is
 sparse, ``lexiconfree-labelsync-beam-search`` and ``lexiconfree-timesync-beam-search`` only create the extensions with
 the covered labels (limited by ``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
@@ -900,23 +913,38 @@ Recognized transition types, grouped by the state the transition originates from
 
 * from a regular label:
 
-  * ``label-to-label``, ``label-loop``, ``label-to-blank``, ``label-to-silence``
+  * ``label-to-label``, ``label-loop``, ``label-to-blank``, ``label-to-silence``, ``label-to-nonword``
 
 * from blank:
 
-  * ``blank-to-label``, ``blank-loop``
+  * ``blank-to-label``, ``blank-loop``, ``blank-to-nonword``
 
 * from silence:
 
-  * ``silence-to-label``, ``silence-loop``
+  * ``silence-to-label``, ``silence-loop``, ``silence-to-nonword``
+
+* from a nonword:
+
+  * ``nonword-to-label``, ``nonword-loop``, ``nonword-to-blank``, ``nonword-to-silence``, ``nonword-to-nonword``
 
 * at the start of a segment, when there is no previous label yet:
 
-  * ``initial-label``, ``initial-blank``, ``initial-silence``
+  * ``initial-label``, ``initial-blank``, ``initial-silence``, ``initial-nonword``
 
 * at a word/segment boundary:
 
   * ``word-exit``, ``nonword-exit``, ``silence-exit``, ``blank-exit``, ``sentence-end``
+
+Nonwords are the labels of the lemmas marked as special lemma ``nonword``, e.g. noise or hesitations. Several lemmas
+can be nonwords (``<lemma special="nonword">`` in an XML lexicon, ``special-lemma-nonword`` for a ``vocab-text``
+lexicon). In the lexicon-free searches, the label of a nonword lemma is its lemma index. In the tree searches, like for
+silence, it is the first state of the first phoneme of its first pronunciation. The nonword transition types behave
+like the corresponding label transitions: the label scorers treat them like a label (history, time), a repeated nonword
+is a ``nonword-loop`` only where a repeated label would be a ``label-loop``, a nonword counts towards the hypothesis
+length, and every preset below that enables a label transition also enables the corresponding nonword transition. So
+without separate settings for them, the results are the same as if the nonwords were regular labels (the
+:ref:`transition` label scorer also scores them like the corresponding label transitions by default). They only allow
+scoring them separately, e.g. with a ``transition`` label scorer.
 
 Which of these are enabled for a given label scorer is controlled by two parameters available on every label
 scorer:
@@ -932,12 +960,16 @@ There is no way to *remove* individual types from a preset -- to enable an arbit
 Available presets and the transition types each of them enables:
 
 * ``ctc``: ``label-to-label``, ``label-loop``, ``label-to-blank``, ``blank-to-label``, ``blank-loop``,
-  ``initial-label``, ``initial-blank``.
+  ``initial-label``, ``initial-blank``, ``label-to-nonword``, ``blank-to-nonword``, ``nonword-to-label``,
+  ``nonword-to-blank``, ``nonword-to-nonword``, ``nonword-loop``, ``initial-nonword``.
 * ``transducer``: ``label-to-label``, ``label-to-blank``, ``blank-to-label``, ``blank-loop``, ``initial-label``,
-  ``initial-blank``.
-* ``lm`` / ``aed``: ``label-to-label``, ``blank-to-label``, ``initial-label``, ``sentence-end``.
+  ``initial-blank``, ``label-to-nonword``, ``blank-to-nonword``, ``nonword-to-label``, ``nonword-to-blank``,
+  ``nonword-to-nonword``, ``initial-nonword``.
+* ``lm`` / ``aed``: ``label-to-label``, ``blank-to-label``, ``initial-label``, ``sentence-end``, ``label-to-nonword``,
+  ``blank-to-nonword``, ``nonword-to-label``, ``nonword-to-nonword``, ``initial-nonword``.
 * ``hmm``: ``label-to-label``, ``label-loop``, ``label-to-silence``, ``silence-to-label``, ``silence-loop``,
-  ``initial-label``, ``initial-silence``.
+  ``initial-label``, ``initial-silence``, ``label-to-nonword``, ``silence-to-nonword``, ``nonword-to-label``,
+  ``nonword-to-silence``, ``nonword-to-nonword``, ``nonword-loop``, ``initial-nonword``.
 * ``all``: every transition type.
 * ``none``: no transition types enabled.
 
@@ -1047,7 +1079,8 @@ input ([B, ``history-length``]).
   default to ``false`` (i.e. those labels do not update the history).
 * ``vertical-label-transition`` (bool): whether non-blank label transitions are "vertical", i.e. do not advance
   the time step (relevant for certain transducer topologies). Should be set to ``true`` when used with
-  :ref:`lexiconfree-rnnt-timesync-beam-search`. Default ``false``.
+  :ref:`lexiconfree-rnnt-timesync-beam-search`, or for greedy decoding of a standard transducer with
+  :ref:`lexiconfree-timesync-beam-search`. Default ``false``.
 * ``max-batch-size`` (int): maximum number of histories forwarded through the ONNX model in one call, hypotheses
   beyond this are split into further calls. Default unbounded.
 * Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.
@@ -1403,7 +1436,11 @@ transition penalties, without needing a model to produce them. See :ref:`Transit
 the full list of recognized types.
 
 * ``<transition-type>-score`` (float): fixed score for the given transition type, e.g. ``label-loop-score``.
-  Any transition type not explicitly set defaults to a score of ``0.0``.
+  Any transition type not explicitly set defaults to a score of ``0.0``, except the nonword transition types, which
+  default to the score of the corresponding label transition (``label-to-nonword``, ``nonword-to-label`` and
+  ``nonword-to-nonword`` to ``label-to-label``, ``blank-to-nonword`` to ``blank-to-label``, ``silence-to-nonword`` to
+  ``silence-to-label``, ``nonword-to-blank`` to ``label-to-blank``, ``nonword-to-silence`` to ``label-to-silence``,
+  ``nonword-loop`` to ``label-loop`` and ``initial-nonword`` to ``initial-label``).
 * Default :ref:`transition-preset <Transition types and presets>`: ``all``.
 
 .. code-block:: ini
@@ -1667,21 +1704,51 @@ this document -- you can build it programmatically, load it from a file, or both
     # load a standard RASR config file (same format as used by all other tools/examples in this document)
     config.set_from_file("recognition.config")
     # and/or set individual parameters directly, overriding anything loaded from file
-    config.set("*.search-algorithm.type", "lexiconfree-timesync-beam-search")
-    config.set("*.search-algorithm.max-beam-size", "12")
-    config.set("*.lexicon.file", "/path/to/lexicon.xml.gz")
+    config.set("search-algorithm.type", "lexiconfree-timesync-beam-search")
+    config.set("search-algorithm.max-beam-size", 12)
+    config.set("lexicon.file", "/path/to/lexicon.xml.gz")
 
-* ``Configuration()`` : create an empty configuration (default selection root is ``lib-rasr``, so both
-  ``*.foo`` and ``lib-rasr.foo`` style keys apply to it).
-* ``config.set(name, value="true")`` : set a single configuration key, e.g. ``config.set("*.search-algorithm.type", "tree-timesync-beam-search")``.
+* ``Configuration()`` : create an empty configuration with the selection ``lib-rasr``.
+* ``Configuration(other_config)`` / ``Configuration(other_config, selection)`` : create a configuration that shares
+  its values with ``other_config``, optionally with a selection relative to the one of ``other_config``, e.g.
+  ``Configuration(config, "search-algorithm")`` to build a sub-config for a nested component. Values set on it are
+  visible in ``other_config`` as well.
+* Python components created by RASR, e.g. label scorers, receive their config as a ``librasr.Configuration`` with
+  their own selection, e.g. ``lib-rasr.label-scorer``.
+
+Names passed to ``set``, the getters and ``config[name]`` are relative to the selection of the configuration, e.g.
+``search-algorithm.type`` refers to ``lib-rasr.search-algorithm.type`` for the selection ``lib-rasr``. When setting a
+value, ``*`` matches any number of names, e.g. ``*.log.channel`` sets the log channel of all components. When reading,
+the value of exactly one parameter is returned, so ``*`` is not allowed. Malformed names raise a ``ValueError``.
+
+Values set from python are stored under the selection, e.g. ``*.log.channel`` as ``lib-rasr.*.log.channel``. As for
+all RASR configs, the most specific name wins, regardless of the order of ``set`` and ``set_from_file``: a value set
+from python overrides ``*`` patterns from files but not names that are at least as specific, e.g.
+``*.search-algorithm.max-beam-size`` in a file and ``*.max-beam-size`` from python are equally specific. Set the full
+relative name, e.g. ``search-algorithm.max-beam-size``, to override a file.
+
+* ``config.set(name, value="true", delimiter=" ")`` : set a value, e.g.
+  ``config.set("search-algorithm.max-beam-size", 12)``. ``value`` may be a ``str``, ``bool``, ``int``, ``float`` or
+  path and is stored as string in RASR's format, e.g. ``True`` as ``"true"``. Lists and tuples of these are joined with
+  ``delimiter``, e.g. ``config.set("max-beam-sizes", [4, 8], delimiter=",")``. Their elements must not contain the
+  delimiter.
+* ``config.get_str(name, default=None)``, ``get_bool``, ``get_int``, ``get_float`` : read a typed value, or
+  ``default`` if it is unset, e.g. ``config.get_int("search-algorithm.max-beam-size", 12)``. Values are parsed like
+  the parameters of RASR components (``ParameterBool``, ``ParameterInt``, ...), e.g. ``yes``/``on``/``1`` are ``True``,
+  ints have 32 bits and ``infinite``/``-infinite`` are the maximum/minimum value. Invalid values raise a
+  ``ValueError``.
+* ``config.get_str_list(name, default=None, delimiter=" ")``, ``get_int_list``, ``get_float_list`` : read a list of
+  values separated by ``delimiter`` like RASR's vector parameters, e.g.
+  ``config.get_int_list("max-beam-sizes", delimiter=",")``. Int and float lists also allow ranges such as ``1:4``.
+* ``config[name]`` : alias for ``config.get_str(name)``.
 * ``config.set_from_file(path)`` : load a ``.ini``-style RASR config file, same as ``--config=path`` for the
-  command-line tools. Returns ``True`` on success.
-* ``config[name]`` : read back a resolved value (``__getitem__``), returns ``None`` if unset. Always returns a
-  plain ``str`` (or ``None``) regardless of the parameter's actual type, so int/float/bool values need to be
-  parsed by the caller, e.g. ``int(config["*.search-algorithm.max-beam-size"])``.
-* ``config.get_selection()`` / ``config.set_selection(name)`` : get/set the selection root used when resolving relative keys.
+  command-line tools. Names in the file are absolute as in all RASR config files. Returns ``True`` on success.
+* ``config.get_selection()`` / ``config.set_selection(selection)`` : get/set the absolute selection of the
+  configuration, e.g. ``lib-rasr.search-algorithm``. ``config.get_name()`` returns its last name, e.g.
+  ``search-algorithm``.
 * ``config.resolve(value)`` : resolve ``$(VAR)`` substitutions in a string the same way the config parser does.
-* ``config.enable_logging()`` : turn on RASR's normal log output (XML log to stderr) for this process.
+* ``config.enable_logging()`` : print every parameter lookup and the configuration entry it is matched by to stderr,
+  e.g. to check which values the components read. This is the ``log-configuration`` option of the command-line tools.
 * ``librasr.init_logging(config)`` : initialize process-wide RASR logging from ``config``; call this after preparing
   the logging configuration and before constructing other RASR objects. This passes the configuration to
   ``Channel::Manager`` setup, so Python code can use the same channel options as the command-line tools, e.g.
@@ -1689,8 +1756,6 @@ this document -- you can build it programmatically, load it from a file, or both
   set broad target defaults such as ``*.encoding = utf-8`` or ``*.unbuffered = yes``, or configure a named target via
   ``*.channels.<target>.file`` / ``append`` / ``encoding``. If ``init_logging`` is not called explicitly,
   ``librasr`` falls back to its default logging settings when logging is first opened.
-* ``Configuration(other_config)`` / ``Configuration(other_config, selection)`` : copy a configuration, optionally
-  rooted at a different selection, e.g. to build a sub-config for a nested component.
 
 Running recognition: ``SearchAlgorithm``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -63,9 +63,6 @@ public:
     // Compute score of extended prefix with labelIndex on-demand
     Score getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
 
-    // Label-sequence length of extended prefix
-    TimeframeIndex getTime() const override;
-
 private:
     CtcPrefixScoringContextRef               scoringContext_;
     std::shared_ptr<Math::FastMatrix<Score>> ctcScores_;

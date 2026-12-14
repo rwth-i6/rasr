@@ -121,9 +121,9 @@ Usage from python
     import librasr
 
     config = librasr.Configuration()
-    config.set("lib-rasr.tokenizer.type", "bpe")
-    config.set("lib-rasr.tokenizer.codes-file", "bpe.codes")
-    config.set("lib-rasr.tokenizer.vocab-file", "bpe.vocab.py")
+    config.set("tokenizer.type", "bpe")
+    config.set("tokenizer.codes-file", "bpe.codes")
+    config.set("tokenizer.vocab-file", "bpe.vocab.py")
 
     tokenizer: librasr.Tokenizer = librasr.create_tokenizer(config)
     tokens = tokenizer.tokenize("the lower tower")  # e.g. ["the", "lo@@", "wer", "tower"]
@@ -142,7 +142,7 @@ configured like the built-in types, also for components that create their tokeni
     import librasr
 
     class CharTokenizer(librasr.Tokenizer):
-        def __init__(self, config: librasr._BaseConfig) -> None:
+        def __init__(self, config: librasr.Configuration) -> None:
             super().__init__(config)
             self.vocab = list("abcdefghijklmnopqrstuvwxyz ")
 
@@ -168,7 +168,7 @@ configured like the built-in types, also for components that create their tokeni
     librasr.register_tokenizer_type("chars", CharTokenizer)
 
     config = librasr.Configuration()
-    config.set("lib-rasr.tokenizer.type", "chars")
+    config.set("tokenizer.type", "chars")
 
     tokenizer = librasr.create_tokenizer(config)  # an instance of CharTokenizer
 

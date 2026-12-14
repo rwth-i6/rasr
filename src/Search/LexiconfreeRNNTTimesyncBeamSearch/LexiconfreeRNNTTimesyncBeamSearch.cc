@@ -77,6 +77,11 @@ LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
         case Nn::INITIAL_LABEL:
         case Nn::LABEL_TO_LABEL:
         case Nn::BLANK_TO_LABEL:
+        case Nn::INITIAL_NONWORD:
+        case Nn::LABEL_TO_NONWORD:
+        case Nn::BLANK_TO_NONWORD:
+        case Nn::NONWORD_TO_LABEL:
+        case Nn::NONWORD_TO_NONWORD:
             length += 1;
             outputTokens.push_back(currentToken);
             outputTokensHash = Core::combineHashes(outputTokensHash, std::hash<Nn::LabelIndex>()(currentToken));
@@ -94,6 +99,7 @@ LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
     switch (extension.transitionType) {
         case Nn::TransitionType::INITIAL_BLANK:
         case Nn::TransitionType::LABEL_TO_BLANK:
+        case Nn::TransitionType::NONWORD_TO_BLANK:
         case Nn::TransitionType::BLANK_LOOP:
             timeframe += 1;
             break;
@@ -334,6 +340,15 @@ bool LexiconfreeRNNTTimesyncBeamSearch::setModelCombination(Speech::ModelCombina
         else if (sentenceEndLabelIndex_ != static_cast<Nn::LabelIndex>(sentenceEndLemma_->id())) {
             warning() << "SentenceEnd lemma exists in lexicon with id " << sentenceEndLemma_->id() << " but is overwritten by config parameter with value " << sentenceEndLabelIndex_;
         }
+    }
+
+    nonWordLabelIndices_.clear();
+    for (auto const* lemma : lexicon_->specialLemmas("nonword")) {
+        nonWordLabelIndices_.push_back(lemma->id());
+    }
+    std::sort(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end());
+    if (not nonWordLabelIndices_.empty()) {
+        log() << "Use " << nonWordLabelIndices_.size() << " nonword labels inferred from lexicon";
     }
 
     return true;
@@ -798,6 +813,8 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
     bool prevIsBlank       = prevLabel == blankLabelIndex_;
     bool nextIsBlank       = nextLabel == blankLabelIndex_;
     bool nextIsSentenceEnd = (useSentenceEnd_ and nextLabel == sentenceEndLabelIndex_);
+    bool prevIsNonWord     = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), prevLabel);
+    bool nextIsNonWord     = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), nextLabel);
 
     if (prevLabel == Nn::invalidLabelIndex) {
         if (nextIsBlank) {
@@ -805,6 +822,9 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
         }
         else if (nextIsSentenceEnd) {
             return Nn::TransitionType::SENTENCE_END;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::INITIAL_NONWORD;
         }
         else {
             return Nn::TransitionType::INITIAL_LABEL;
@@ -818,8 +838,25 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
         else if (nextIsSentenceEnd) {
             return Nn::TransitionType::SENTENCE_END;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::BLANK_TO_NONWORD;
+        }
         else {
             return Nn::TransitionType::BLANK_TO_LABEL;
+        }
+    }
+    else if (prevIsNonWord) {
+        if (nextIsBlank) {
+            return Nn::TransitionType::NONWORD_TO_BLANK;
+        }
+        else if (nextIsSentenceEnd) {
+            return Nn::TransitionType::SENTENCE_END;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::NONWORD_TO_NONWORD;
+        }
+        else {
+            return Nn::TransitionType::NONWORD_TO_LABEL;
         }
     }
     else {
@@ -828,6 +865,9 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
         }
         else if (nextIsSentenceEnd) {
             return Nn::TransitionType::SENTENCE_END;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::LABEL_TO_NONWORD;
         }
         else {
             return Nn::TransitionType::LABEL_TO_LABEL;

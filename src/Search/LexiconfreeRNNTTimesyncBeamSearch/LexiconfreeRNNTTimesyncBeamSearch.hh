@@ -126,23 +126,24 @@ protected:
     };
 
 private:
-    std::vector<size_t> maxBeamSizes_;
-    std::vector<bool>   useScorePruning_;
-    std::vector<Score>  scoreThresholds_;
-    Histogram           scoreHistogram_;
-    bool                histogramPruningEnabled_;
-    float               lengthNormScale_;
-    size_t              maxLabelsPerFrame_;
-    Nn::LabelIndex      blankLabelIndex_;
-    Bliss::Lemma const* blankLemma_;
-    bool                useSentenceEnd_;
-    Bliss::Lemma const* sentenceEndLemma_;
-    Nn::LabelIndex      sentenceEndLabelIndex_;
-    bool                sentenceEndFallback_;
-    size_t              cacheCleanupInterval_;
-    size_t              maximumStableDelay_;
-    size_t              maximumStableDelayPruningInterval_;
-    Core::Choice::Value recombinationMode_;
+    std::vector<size_t>         maxBeamSizes_;
+    std::vector<bool>           useScorePruning_;
+    std::vector<Score>          scoreThresholds_;
+    Histogram                   scoreHistogram_;
+    bool                        histogramPruningEnabled_;
+    float                       lengthNormScale_;
+    size_t                      maxLabelsPerFrame_;
+    Nn::LabelIndex              blankLabelIndex_;
+    Bliss::Lemma const*         blankLemma_;
+    bool                        useSentenceEnd_;
+    Bliss::Lemma const*         sentenceEndLemma_;
+    Nn::LabelIndex              sentenceEndLabelIndex_;
+    std::vector<Nn::LabelIndex> nonWordLabelIndices_;
+    bool                        sentenceEndFallback_;
+    size_t                      cacheCleanupInterval_;
+    size_t                      maximumStableDelay_;
+    size_t                      maximumStableDelayPruningInterval_;
+    Core::Choice::Value         recombinationMode_;
     // Timing and beam statistics, per segment and per search step. Both are disabled unless a
     // target is configured.
     mutable Core::XmlChannel statisticsChannel_;

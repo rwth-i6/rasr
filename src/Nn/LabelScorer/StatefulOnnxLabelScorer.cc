@@ -161,19 +161,28 @@ Core::Expected<ScoringContextRef> StatefulOnnxLabelScorer::extendedScoringContex
             updateState = silenceUpdatesHistory_ and loopUpdatesHistory_;
             break;
         case TransitionType::LABEL_TO_BLANK:
+        case TransitionType::NONWORD_TO_BLANK:
         case TransitionType::INITIAL_BLANK:
             updateState = blankUpdatesHistory_;
             break;
         case TransitionType::LABEL_TO_SILENCE:
+        case TransitionType::NONWORD_TO_SILENCE:
         case TransitionType::INITIAL_SILENCE:
             updateState = silenceUpdatesHistory_;
             break;
         case TransitionType::LABEL_LOOP:
+        case TransitionType::NONWORD_LOOP:
             updateState = loopUpdatesHistory_;
             break;
         case TransitionType::BLANK_TO_LABEL:
         case TransitionType::SILENCE_TO_LABEL:
         case TransitionType::LABEL_TO_LABEL:
+        case TransitionType::LABEL_TO_NONWORD:
+        case TransitionType::BLANK_TO_NONWORD:
+        case TransitionType::SILENCE_TO_NONWORD:
+        case TransitionType::NONWORD_TO_LABEL:
+        case TransitionType::NONWORD_TO_NONWORD:
+        case TransitionType::INITIAL_NONWORD:
         case TransitionType::INITIAL_LABEL:
         case TransitionType::SENTENCE_END:
             updateState = true;
@@ -304,8 +313,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulOnnxLabelSc
 
         verify(scoreCache_.contains(onnxHiddenStateScoringContext));
         auto const& scoreVec         = scoreCache_.get(onnxHiddenStateScoringContext)->get();
-        auto const  timeframe        = onnxHiddenStateScoringContext->labelSeq.size();
-        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, timeframe));
+        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, 0ul));
     }
     contextPreparationTime_.stop();
 

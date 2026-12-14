@@ -37,8 +37,8 @@ struct ScoreTerm {
 /*
  * Label-keyed view of the scores of an accessor. A view either covers every label the searches score (dense, e.g. a
  * score vector over the whole vocabulary) or only a few, sorted labels (sparse). Only the labels it covers can follow
- * via a transition that emits a new label. Transitions without a new label (blank, silence, label loop) and the sentence
- * end are also possible to uncovered labels; they are scored via `ScoreAccessor::getScore`, which must return an
+ * via a transition that emits a new label. Transitions without a new label (blank, silence, label loop), transitions to
+ * nonwords and the sentence end are also possible to uncovered labels; they are scored via `ScoreAccessor::getScore`, which must return an
  * infinite score for an uncovered label emitted by a transition. Like dense scores, the scores of a view don't depend on
  * the type of the transition.
  *
@@ -160,6 +160,8 @@ public:
     // call per label and, for a sparse view, limits the labels that can follow.
     virtual std::optional<ScoreSpan> getScores() const;
 
+    // Input frame at which the scores were computed. Scorers that don't run over the input frames, e.g. language
+    // models, return 0: the searches take the maximum over all scorers' times as the frame of a label.
     virtual TimeframeIndex getTime() const;
 
     virtual ~ScoreAccessor() = default;

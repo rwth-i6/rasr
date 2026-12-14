@@ -81,6 +81,13 @@ void TransitionSet::enablePreset(TransitionPresetType preset) {
             enable(BLANK_LOOP);
             enable(INITIAL_LABEL);
             enable(INITIAL_BLANK);
+            enable(LABEL_TO_NONWORD);
+            enable(BLANK_TO_NONWORD);
+            enable(NONWORD_TO_LABEL);
+            enable(NONWORD_TO_BLANK);
+            enable(NONWORD_TO_NONWORD);
+            enable(NONWORD_LOOP);
+            enable(INITIAL_NONWORD);
             break;
         case TransitionPresetType::TRANSDUCER:
             enable(LABEL_TO_LABEL);
@@ -89,6 +96,12 @@ void TransitionSet::enablePreset(TransitionPresetType preset) {
             enable(BLANK_LOOP);
             enable(INITIAL_LABEL);
             enable(INITIAL_BLANK);
+            enable(LABEL_TO_NONWORD);
+            enable(BLANK_TO_NONWORD);
+            enable(NONWORD_TO_LABEL);
+            enable(NONWORD_TO_BLANK);
+            enable(NONWORD_TO_NONWORD);
+            enable(INITIAL_NONWORD);
             break;
         case TransitionPresetType::AED:
         case TransitionPresetType::LM:
@@ -96,6 +109,11 @@ void TransitionSet::enablePreset(TransitionPresetType preset) {
             enable(BLANK_TO_LABEL);
             enable(INITIAL_LABEL);
             enable(SENTENCE_END);
+            enable(LABEL_TO_NONWORD);
+            enable(BLANK_TO_NONWORD);
+            enable(NONWORD_TO_LABEL);
+            enable(NONWORD_TO_NONWORD);
+            enable(INITIAL_NONWORD);
             break;
         case TransitionPresetType::HMM:
             enable(LABEL_TO_LABEL);
@@ -105,6 +123,13 @@ void TransitionSet::enablePreset(TransitionPresetType preset) {
             enable(SILENCE_LOOP);
             enable(INITIAL_LABEL);
             enable(INITIAL_SILENCE);
+            enable(LABEL_TO_NONWORD);
+            enable(SILENCE_TO_NONWORD);
+            enable(NONWORD_TO_LABEL);
+            enable(NONWORD_TO_SILENCE);
+            enable(NONWORD_TO_NONWORD);
+            enable(NONWORD_LOOP);
+            enable(INITIAL_NONWORD);
             break;
     }
 }

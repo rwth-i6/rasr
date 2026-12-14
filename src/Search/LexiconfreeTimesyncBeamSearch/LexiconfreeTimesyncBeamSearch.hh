@@ -87,7 +87,7 @@ protected:
         Nn::LabelIndex                   nextToken;       // Proposed token to extend the hypothesis with
         const Bliss::LemmaPronunciation* pron;            // Pronunciation of lemma corresponding to `nextToken` for traceback
         Score                            score;           // Would-be score of full hypothesis after extension
-        Search::TimeframeIndex           timeframe;       // Timestamp of `nextToken` for traceback
+        Search::TimeframeIndex           timeframe;       // Latest frame at which a label scorer scored `nextToken`, 0 if none did
         Nn::TransitionType               transitionType;  // Type of transition toward `nextToken`
         size_t                           baseHypIndex;    // Index of base hypothesis in global beam
 
@@ -119,24 +119,25 @@ protected:
     };
 
 private:
-    std::vector<size_t> maxBeamSizes_;
-    std::vector<bool>   useScorePruning_;
-    std::vector<Score>  scoreThresholds_;
-    Histogram           scoreHistogram_;
-    bool                histogramPruningEnabled_;
-    bool                useBlank_;
-    Nn::LabelIndex      blankLabelIndex_;
-    bool                useSilence_;
-    Nn::LabelIndex      silenceLabelIndex_;
-    bool                useSentenceEnd_;
-    Bliss::Lemma const* sentenceEndLemma_;
-    Nn::LabelIndex      sentenceEndLabelIndex_;
-    bool                collapseRepeatedLabels_;
-    size_t              cacheCleanupInterval_;
-    size_t              maximumStableDelay_;
-    size_t              maximumStableDelayPruningInterval_;
-    bool                recombinationEnabled_;
-    size_t              maxExtensionsPerHyp_;
+    std::vector<size_t>         maxBeamSizes_;
+    std::vector<bool>           useScorePruning_;
+    std::vector<Score>          scoreThresholds_;
+    Histogram                   scoreHistogram_;
+    bool                        histogramPruningEnabled_;
+    bool                        useBlank_;
+    Nn::LabelIndex              blankLabelIndex_;
+    bool                        useSilence_;
+    Nn::LabelIndex              silenceLabelIndex_;
+    std::vector<Nn::LabelIndex> nonWordLabelIndices_;
+    bool                        useSentenceEnd_;
+    Bliss::Lemma const*         sentenceEndLemma_;
+    Nn::LabelIndex              sentenceEndLabelIndex_;
+    bool                        collapseRepeatedLabels_;
+    size_t                      cacheCleanupInterval_;
+    size_t                      maximumStableDelay_;
+    size_t                      maximumStableDelayPruningInterval_;
+    bool                        recombinationEnabled_;
+    size_t                      maxExtensionsPerHyp_;
     // Timing and beam statistics, per segment and per search step. Both are disabled unless a
     // target is configured.
     mutable Core::XmlChannel statisticsChannel_;
@@ -202,7 +203,7 @@ private:
     void logOwnStatistics() const;
 
     /*
-     * Infer type of transition between two tokens based on whether each of them is blank or silence
+     * Infer type of transition between two tokens based on whether each of them is blank, silence or a nonword
      * and/or whether they are the same
      */
     Nn::TransitionType inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel) const;

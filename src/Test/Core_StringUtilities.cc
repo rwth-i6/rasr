@@ -19,6 +19,9 @@
  * the functionality of the tested methods.
  */
 
+#include <string>
+#include <vector>
+
 #include <Core/StringUtilities.hh>
 #include <Test/UnitTest.hh>
 
@@ -106,5 +109,28 @@ TEST(Core, StringUtilities, ReplaceAll) {
     haystack = "aa";
     replaceAll(haystack, "aa", "bbb");
     EXPECT_EQ(haystack, string("bbb"));
+}
+
+// Ranges expand to at most str2vectorMaxSize elements, larger ones fail instead of exhausting the memory
+TEST(Core, StringUtilities, Str2VectorMaxSize) {
+    std::vector<s32> ints;
+    EXPECT_TRUE(str2vector(string("1:4,10"), ints, ",", ":", Type<s32>::min, Type<s32>::max, 0u, Type<u32>::max, s32(1)));
+    EXPECT_TRUE(ints == std::vector<s32>({1, 2, 3, 4, 10}));
+
+    ints.clear();
+    EXPECT_TRUE(str2vector("1:" + std::to_string(str2vectorMaxSize), ints, ",", ":", Type<s32>::min, Type<s32>::max, 0u, Type<u32>::max, s32(1)));
+    EXPECT_EQ(ints.size(), str2vectorMaxSize);
+    for (string value : {"0:" + std::to_string(str2vectorMaxSize), string("1:infinite"), string("1,2:infinite")}) {
+        ints.clear();
+        EXPECT_FALSE(str2vector(value, ints, ",", ":", Type<s32>::min, Type<s32>::max, 0u, Type<u32>::max, s32(1)));
+    }
+
+    std::vector<f64> floats;
+    EXPECT_FALSE(str2vector(string("0:1e12"), floats, ",", ":", Type<f64>::min, Type<f64>::max, 0u, Type<u32>::max, f64(1)));
+    floats.clear();
+    EXPECT_FALSE(str2vector(string("0:infinite"), floats, ",", ":", Type<f64>::min, Type<f64>::max, 0u, Type<u32>::max, f64(1)));
+    floats.clear();
+    // Weight vectors expand ranges of indices
+    EXPECT_FALSE(str2vector(string("0:infinite-1"), floats, ",", ":", "-", Type<f64>::min, Type<f64>::max, 0u, Type<u32>::max, f64(1)));
 }
 }  // namespace Core

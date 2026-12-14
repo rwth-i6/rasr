@@ -67,6 +67,7 @@ LexiconfreeTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
         case Nn::TransitionType::LABEL_LOOP:
         case Nn::TransitionType::BLANK_LOOP:
         case Nn::TransitionType::SILENCE_LOOP:
+        case Nn::TransitionType::NONWORD_LOOP:
             predecessor = base.trace->predecessor;
             break;
         default:
@@ -74,8 +75,10 @@ LexiconfreeTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
             break;
     }
 
-    // Only increment timeframe when not SENTENCE_END
-    auto timeframe = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    // A label ends after the frame it was scored at, sentence-end at that frame. Labels scored at the same frame
+    // as the previous item (vertical transitions) end at the same time as it.
+    auto frameEnd  = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    auto timeframe = std::max(base.trace->time, frameEnd);
     trace          = Core::ref(new LatticeTrace(
             predecessor,
             extension.pron,
@@ -311,6 +314,15 @@ bool LexiconfreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination
         else if (silenceLabelIndex_ != static_cast<Nn::LabelIndex>(silenceLemma->id())) {
             warning() << "Silence lemma exists in lexicon with id " << silenceLemma->id() << " but is overwritten by config parameter with value " << silenceLabelIndex_;
         }
+    }
+
+    nonWordLabelIndices_.clear();
+    for (auto const* lemma : lexicon_->specialLemmas("nonword")) {
+        nonWordLabelIndices_.push_back(lemma->id());
+    }
+    std::sort(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end());
+    if (not nonWordLabelIndices_.empty()) {
+        log() << "Use " << nonWordLabelIndices_.size() << " nonword labels inferred from lexicon";
     }
 
     sentenceEndLemma_ = lexicon_->specialLemma("sentence-end");
@@ -635,12 +647,18 @@ Nn::TransitionType LexiconfreeTimesyncBeamSearch::inferTransitionType(Nn::LabelI
     bool prevIsSilence = (useSilence_ and prevLabel == silenceLabelIndex_);
     bool nextIsSilence = (useSilence_ and nextLabel == silenceLabelIndex_);
 
+    bool prevIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), prevLabel);
+    bool nextIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), nextLabel);
+
     if (prevLabel == Nn::invalidLabelIndex) {
         if (nextIsBlank) {
             return Nn::TransitionType::INITIAL_BLANK;
         }
         else if (nextIsSilence) {
             return Nn::TransitionType::INITIAL_SILENCE;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::INITIAL_NONWORD;
         }
         else {
             return Nn::TransitionType::INITIAL_LABEL;
@@ -651,6 +669,9 @@ Nn::TransitionType LexiconfreeTimesyncBeamSearch::inferTransitionType(Nn::LabelI
         if (nextIsBlank) {
             return Nn::TransitionType::BLANK_LOOP;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::BLANK_TO_NONWORD;
+        }
         else {
             return Nn::TransitionType::BLANK_TO_LABEL;
         }
@@ -659,8 +680,25 @@ Nn::TransitionType LexiconfreeTimesyncBeamSearch::inferTransitionType(Nn::LabelI
         if (nextIsSilence) {
             return Nn::TransitionType::SILENCE_LOOP;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::SILENCE_TO_NONWORD;
+        }
         else {
             return Nn::TransitionType::SILENCE_TO_LABEL;
+        }
+    }
+    else if (prevIsNonWord) {
+        if (nextIsBlank) {
+            return Nn::TransitionType::NONWORD_TO_BLANK;
+        }
+        else if (nextIsSilence) {
+            return Nn::TransitionType::NONWORD_TO_SILENCE;
+        }
+        else if (nextIsNonWord) {
+            return (collapseRepeatedLabels_ and prevLabel == nextLabel) ? Nn::TransitionType::NONWORD_LOOP : Nn::TransitionType::NONWORD_TO_NONWORD;
+        }
+        else {
+            return Nn::TransitionType::NONWORD_TO_LABEL;
         }
     }
     else {
@@ -669,6 +707,9 @@ Nn::TransitionType LexiconfreeTimesyncBeamSearch::inferTransitionType(Nn::LabelI
         }
         else if (nextIsSilence) {
             return Nn::TransitionType::LABEL_TO_SILENCE;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::LABEL_TO_NONWORD;
         }
         else if (collapseRepeatedLabels_ and prevLabel == nextLabel) {
             return Nn::TransitionType::LABEL_LOOP;
@@ -982,14 +1023,20 @@ void LexiconfreeTimesyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpan
         }
     }
 
-    // Transitions without a new label (blank, silence, label loop) are candidates even if the view doesn't cover
-    // their label
+    // Transitions without a new label (blank, silence, nonwords, label loop) are candidates even if the view doesn't
+    // cover their label
     std::array<Nn::LabelIndex, 3> extraTokens = {useBlank_ ? blankLabelIndex_ : Nn::invalidLabelIndex,
                                                  useSilence_ ? silenceLabelIndex_ : Nn::invalidLabelIndex,
                                                  collapseRepeatedLabels_ ? currentToken : Nn::invalidLabelIndex};
     for (size_t i = 0ul; i < extraTokens.size(); ++i) {
         auto tokenIdx    = extraTokens[i];
         bool isDuplicate = std::find(extraTokens.begin(), extraTokens.begin() + i, tokenIdx) != extraTokens.begin() + i;
+        if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_ and not isDuplicate and not scoreSpan->score(tokenIdx)) {
+            visit(tokenIdx, std::nullopt);
+        }
+    }
+    for (auto tokenIdx : nonWordLabelIndices_) {
+        bool isDuplicate = std::find(extraTokens.begin(), extraTokens.end(), tokenIdx) != extraTokens.end();
         if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_ and not isDuplicate and not scoreSpan->score(tokenIdx)) {
             visit(tokenIdx, std::nullopt);
         }
@@ -1019,10 +1066,10 @@ void LexiconfreeTimesyncBeamSearch::createExtensions(std::vector<std::optional<N
             auto const* lemma          = lemmas.first[tokenIdx];
             auto        transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             auto        extScore       = hyp.score;
-            auto        extTime        = hyp.trace->time;
+            auto        extTime        = Nn::TimeframeIndex(0);
             if (labelScorer->scoresTransition(transitionType)) {
                 extScore += score ? *score : Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
-                extTime = std::max(extTime, scoreTime);
+                extTime = scoreTime;
             }
 
             // Impossible extension, e.g. a label emitted by a transition that a sparse view doesn't cover
@@ -1173,7 +1220,7 @@ Core::Status LexiconfreeTimesyncBeamSearch::finalizeHypotheses() {
                 {.nextToken      = sentenceEndLabelIndex_,
                  .pron           = sentenceEndLemma_->pronunciations().first,
                  .score          = hyp.score,
-                 .timeframe      = hyp.trace->time,
+                 .timeframe      = 0,
                  .transitionType = Nn::TransitionType::SENTENCE_END,
                  .baseHypIndex   = hypIndex});
     }
@@ -1239,11 +1286,16 @@ Core::Status LexiconfreeTimesyncBeamSearch::finalizeHypotheses() {
 }
 
 void LexiconfreeTimesyncBeamSearch::maximumStableDelayPruning() {
-    if (currentSearchStep_ + 1 <= maximumStableDelay_) {
+    // Count decoded frames rather than search steps, which also include vertical transitions
+    size_t numFrames = 0ul;
+    for (auto const& hyp : beam_) {
+        numFrames = std::max<size_t>(numFrames, hyp.trace->time);
+    }
+    if (numFrames + 1 <= maximumStableDelay_) {
         return;
     }
 
-    auto cutoff  = currentSearchStep_ + 1 - maximumStableDelay_;
+    auto cutoff  = numFrames + 1 - maximumStableDelay_;
     auto isPause = [this](Bliss::Lemma const* lemma) {
         if (not lemma) {
             return false;

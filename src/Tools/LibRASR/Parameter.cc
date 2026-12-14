@@ -120,8 +120,8 @@ void bindParameters(py::module_& m) {
                 self.getValues(values);
                 return values;
             })
-            .def("value", py::overload_cast<const std::string&>(&Core::Choice::operator[], py::const_))
-            .def("identifier", py::overload_cast<const Core::Choice::Value&>(&Core::Choice::operator[], py::const_), py::return_value_policy::reference_internal);
+            .def("value", py::overload_cast<const std::string&>(&Core::Choice::operator[], py::const_), py::arg("identifier"))
+            .def("identifier", py::overload_cast<const Core::Choice::Value&>(&Core::Choice::operator[], py::const_), py::return_value_policy::reference_internal, py::arg("value"));
 
     bindScalarParameter<Core::ParameterBool>(m, "ParameterBool", identity<Core::ParameterBool>);
     bindScalarParameter<Core::ParameterInt>(m, "ParameterInt", identity<Core::ParameterInt>);

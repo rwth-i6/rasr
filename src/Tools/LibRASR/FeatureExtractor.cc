@@ -78,7 +78,7 @@ public:
 
 void bindFeatureExtractor(py::module_& m) {
     py::class_<Mm::FeatureDescription>(m, "FeatureDescription")
-            .def(py::init<const std::string&>())
+            .def(py::init<const std::string&>(), py::arg("name"))
             .def("num_streams", &Mm::FeatureDescription::nStreams)
             .def("verify_number_of_streams", &Mm::FeatureDescription::verifyNumberOfStreams, py::arg("expected_number"), py::arg("critical") = false)
             .def_readonly_static("default_name", &Mm::FeatureDescription::defaultName)
@@ -99,19 +99,19 @@ void bindFeatureExtractor(py::module_& m) {
             "and is only valid during the call; the Feature objects passed to process_feature are reference counted and "
             "may be kept.")
             .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
-            .def("sign_on", &Speech::FeatureExtractor::signOn, py::keep_alive<2, 1>())
-            .def("enter_corpus", &Speech::FeatureExtractor::enterCorpus)
-            .def("leave_corpus", &Speech::FeatureExtractor::leaveCorpus)
-            .def("enter_recording", &Speech::FeatureExtractor::enterRecording)
-            .def("leave_recording", &Speech::FeatureExtractor::leaveRecording)
-            .def("enter_segment", &Speech::FeatureExtractor::enterSegment)
-            .def("process_segment", &Speech::FeatureExtractor::processSegment)
-            .def("leave_segment", &Speech::FeatureExtractor::leaveSegment)
-            .def("enter_speech_segment", &Speech::FeatureExtractor::enterSpeechSegment)
-            .def("process_speech_segment", &Speech::FeatureExtractor::processSpeechSegment)
-            .def("leave_speech_segment", &Speech::FeatureExtractor::leaveSpeechSegment)
-            .def("process_feature", &PublicFeatureExtractor::processFeature)
-            .def("set_feature_description", &PublicFeatureExtractor::setFeatureDescription)
+            .def("sign_on", &Speech::FeatureExtractor::signOn, py::keep_alive<2, 1>(), py::arg("visitor"))
+            .def("enter_corpus", &Speech::FeatureExtractor::enterCorpus, py::arg("corpus"))
+            .def("leave_corpus", &Speech::FeatureExtractor::leaveCorpus, py::arg("corpus"))
+            .def("enter_recording", &Speech::FeatureExtractor::enterRecording, py::arg("recording"))
+            .def("leave_recording", &Speech::FeatureExtractor::leaveRecording, py::arg("recording"))
+            .def("enter_segment", &Speech::FeatureExtractor::enterSegment, py::arg("segment"))
+            .def("process_segment", &Speech::FeatureExtractor::processSegment, py::arg("segment"))
+            .def("leave_segment", &Speech::FeatureExtractor::leaveSegment, py::arg("segment"))
+            .def("enter_speech_segment", &Speech::FeatureExtractor::enterSpeechSegment, py::arg("segment"))
+            .def("process_speech_segment", &Speech::FeatureExtractor::processSpeechSegment, py::arg("segment"))
+            .def("leave_speech_segment", &Speech::FeatureExtractor::leaveSpeechSegment, py::arg("segment"))
+            .def("process_feature", &PublicFeatureExtractor::processFeature, py::arg("feature"))
+            .def("set_feature_description", &PublicFeatureExtractor::setFeatureDescription, py::arg("description"))
             .def(
                     "data_source", [](Speech::FeatureExtractor& self) { return (self.*(&PublicDataExtractor::dataSource))().get(); },
                     py::return_value_policy::reference_internal,

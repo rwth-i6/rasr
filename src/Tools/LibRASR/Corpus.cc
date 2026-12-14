@@ -145,90 +145,90 @@ void bindCorpus(py::module_& m) {
 
     namedCorpusEntity
             .def("parent", &Bliss::NamedCorpusEntity::parent, py::return_value_policy::reference_internal)
-            .def("set_parent", &Bliss::NamedCorpusEntity::setParent, py::keep_alive<1, 2>())
+            .def("set_parent", &Bliss::NamedCorpusEntity::setParent, py::keep_alive<1, 2>(), py::arg("parent"))
             .def("name", &Bliss::NamedCorpusEntity::name, py::return_value_policy::reference_internal)
             .def("full_name", &Bliss::NamedCorpusEntity::fullName)
-            .def("set_name", &Bliss::NamedCorpusEntity::setName)
-            .def("set_remove_prefix", &Bliss::NamedCorpusEntity::setRemovePrefix)
+            .def("set_name", &Bliss::NamedCorpusEntity::setName, py::arg("name"))
+            .def("set_remove_prefix", &Bliss::NamedCorpusEntity::setRemovePrefix, py::arg("prefix"))
             .def("is_anonymous", &Bliss::NamedCorpusEntity::isAnonymous);
 
     speaker
-            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>())
+            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>(), py::arg("parent"))
             .def("gender", &Bliss::Speaker::gender)
-            .def("set_parent", &Bliss::Speaker::setParent, py::keep_alive<1, 2>());
+            .def("set_parent", &Bliss::Speaker::setParent, py::keep_alive<1, 2>(), py::arg("parent"));
 
     acousticCondition
-            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>())
-            .def("set_parent", &Bliss::AcousticCondition::setParent, py::keep_alive<1, 2>());
+            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>(), py::arg("parent"))
+            .def("set_parent", &Bliss::AcousticCondition::setParent, py::keep_alive<1, 2>(), py::arg("parent"));
 
     parentEntity
-            .def("is_name_reserved", &Bliss::ParentEntity::isNameReserved)
-            .def("reserve_name", &Bliss::ParentEntity::reserveName);
+            .def("is_name_reserved", &Bliss::ParentEntity::isNameReserved, py::arg("name"))
+            .def("reserve_name", &Bliss::ParentEntity::reserveName, py::arg("name"));
 
     corpusSection
-            .def(py::init<Bliss::CorpusSection*>(), py::keep_alive<1, 2>())
+            .def(py::init<Bliss::CorpusSection*>(), py::keep_alive<1, 2>(), py::arg("parent"))
             .def("parent", &Bliss::CorpusSection::parent, py::return_value_policy::reference_internal)
             .def("level", &Bliss::CorpusSection::level)
-            .def("speaker", &Bliss::CorpusSection::speaker, py::return_value_policy::reference_internal)
+            .def("speaker", &Bliss::CorpusSection::speaker, py::return_value_policy::reference_internal, py::arg("name"))
             .def("default_speaker", &Bliss::CorpusSection::defaultSpeaker, py::return_value_policy::reference_internal)
-            .def("condition", &Bliss::CorpusSection::condition, py::return_value_policy::reference_internal)
+            .def("condition", &Bliss::CorpusSection::condition, py::return_value_policy::reference_internal, py::arg("name"))
             .def("default_condition", &Bliss::CorpusSection::defaultCondition, py::return_value_policy::reference_internal);
 
     corpus
-            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>());
+            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>(), py::arg("parent"));
 
     recording
-            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>())
+            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>(), py::arg("corpus"))
             .def("audio", &Bliss::Recording::audio, py::return_value_policy::reference_internal)
-            .def("set_audio", &Bliss::Recording::setAudio)
+            .def("set_audio", &Bliss::Recording::setAudio, py::arg("audio"))
             .def("video", &Bliss::Recording::video, py::return_value_policy::reference_internal)
-            .def("set_video", &Bliss::Recording::setVideo)
+            .def("set_video", &Bliss::Recording::setVideo, py::arg("video"))
             .def("duration", &Bliss::Recording::duration)
-            .def("set_duration", &Bliss::Recording::setDuration);
+            .def("set_duration", &Bliss::Recording::setDuration, py::arg("duration"));
 
     segment
-            .def(py::init<Bliss::Segment::Type, Bliss::Recording*>(), py::keep_alive<1, 3>())
+            .def(py::init<Bliss::Segment::Type, Bliss::Recording*>(), py::keep_alive<1, 3>(), py::arg("type"), py::arg("recording"))
             .def("recording", &Bliss::Segment::recording, py::return_value_policy::reference_internal)
-            .def("set_recording", &Bliss::Segment::setRecording, py::keep_alive<1, 2>())
+            .def("set_recording", &Bliss::Segment::setRecording, py::keep_alive<1, 2>(), py::arg("recording"))
             .def("parent", &Bliss::Segment::parent, py::return_value_policy::reference_internal)
             .def("type", &Bliss::Segment::type)
-            .def("set_type", &Bliss::Segment::setType)
+            .def("set_type", &Bliss::Segment::setType, py::arg("type"))
             .def("start", &Bliss::Segment::start)
-            .def("set_start", &Bliss::Segment::setStart)
+            .def("set_start", &Bliss::Segment::setStart, py::arg("start"))
             .def("end", &Bliss::Segment::end)
-            .def("set_end", &Bliss::Segment::setEnd)
+            .def("set_end", &Bliss::Segment::setEnd, py::arg("end"))
             .def("track", &Bliss::Segment::track)
-            .def("set_track", &Bliss::Segment::setTrack)
+            .def("set_track", &Bliss::Segment::setTrack, py::arg("track"))
             .def("condition", &Bliss::Segment::condition, py::return_value_policy::reference_internal)
-            .def("set_condition", &Bliss::Segment::setCondition, py::keep_alive<1, 2>())
-            .def("accept", &Bliss::Segment::accept);
+            .def("set_condition", &Bliss::Segment::setCondition, py::keep_alive<1, 2>(), py::arg("condition"))
+            .def("accept", &Bliss::Segment::accept, py::arg("visitor"));
 
     speechSegment
-            .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>())
+            .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>(), py::arg("recording"))
             .def("orth", &Bliss::SpeechSegment::orth, py::return_value_policy::reference_internal)
-            .def("set_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setOrth(Bliss::Orthography::fromRaw(o).str()); })
+            .def("set_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setOrth(Bliss::Orthography::fromRaw(o).str()); }, py::arg("orth"))
             .def("left_context_orth", &Bliss::SpeechSegment::leftContextOrth, py::return_value_policy::reference_internal)
-            .def("set_left_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setLeftContextOrth(Bliss::Orthography::fromRaw(o).str()); })
+            .def("set_left_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setLeftContextOrth(Bliss::Orthography::fromRaw(o).str()); }, py::arg("orth"))
             .def("right_context_orth", &Bliss::SpeechSegment::rightContextOrth, py::return_value_policy::reference_internal)
-            .def("set_right_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setRightContextOrth(Bliss::Orthography::fromRaw(o).str()); })
+            .def("set_right_context_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setRightContextOrth(Bliss::Orthography::fromRaw(o).str()); }, py::arg("orth"))
             .def("speaker", &Bliss::SpeechSegment::speaker, py::return_value_policy::reference_internal)
-            .def("set_speaker", &Bliss::SpeechSegment::setSpeaker, py::keep_alive<1, 2>())
-            .def("accept", &Bliss::SpeechSegment::accept);
+            .def("set_speaker", &Bliss::SpeechSegment::setSpeaker, py::keep_alive<1, 2>(), py::arg("speaker"))
+            .def("accept", &Bliss::SpeechSegment::accept, py::arg("visitor"));
 
     segmentVisitor
-            .def("visit_segment", &Bliss::SegmentVisitor::visitSegment)
-            .def("visit_speech_segment", &Bliss::SegmentVisitor::visitSpeechSegment);
+            .def("visit_segment", &Bliss::SegmentVisitor::visitSegment, py::arg("segment"))
+            .def("visit_speech_segment", &Bliss::SegmentVisitor::visitSpeechSegment, py::arg("segment"));
 
     blissCorpusVisitor
-            .def("enter_recording", &Bliss::CorpusVisitor::enterRecording)
-            .def("leave_recording", &Bliss::CorpusVisitor::leaveRecording)
-            .def("enter_corpus", &Bliss::CorpusVisitor::enterCorpus)
-            .def("leave_corpus", &Bliss::CorpusVisitor::leaveCorpus);
+            .def("enter_recording", &Bliss::CorpusVisitor::enterRecording, py::arg("recording"))
+            .def("leave_recording", &Bliss::CorpusVisitor::leaveRecording, py::arg("recording"))
+            .def("enter_corpus", &Bliss::CorpusVisitor::enterCorpus, py::arg("corpus"))
+            .def("leave_corpus", &Bliss::CorpusVisitor::leaveCorpus, py::arg("corpus"));
 
     corpusDescription
-            .def(py::init<const Core::Configuration&>())
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
             .def("file", &Bliss::CorpusDescription::file, py::return_value_policy::reference_internal)
-            .def("accept", &Bliss::CorpusDescription::accept, py::keep_alive<1, 2>())
+            .def("accept", &Bliss::CorpusDescription::accept, py::keep_alive<1, 2>(), py::arg("visitor"))
             .def("total_segment_count", &Bliss::CorpusDescription::totalSegmentCount)
             .def_readonly_static("param_filename", &Bliss::CorpusDescription::paramFilename)
             .def_readonly_static("param_allow_empty_whitelist", &Bliss::CorpusDescription::paramAllowEmptyWhitelist)
@@ -252,11 +252,11 @@ void bindCorpus(py::module_& m) {
     stringExpression
             .def(py::init<>())
             .def("is_constant", &Core::StringExpression::isConstant)
-            .def("has_variable", &Core::StringExpression::hasVariable)
-            .def("value", &Core::StringExpression::value)
-            .def("set_variable", &Core::StringExpression::setVariable)
-            .def("set_variables", &Core::StringExpression::setVariables)
-            .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear)
+            .def("has_variable", &Core::StringExpression::hasVariable, py::arg("name"))
+            .def("value", &Core::StringExpression::value, py::arg("value"), py::arg("ignore_unknown_parameters"))
+            .def("set_variable", &Core::StringExpression::setVariable, py::arg("name"), py::arg("value"))
+            .def("set_variables", &Core::StringExpression::setVariables, py::arg("config"))
+            .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear, py::arg("name"))
             .def("clear", (void(Core::StringExpression::*)()) & Core::StringExpression::clear);
 
     corpusKey
@@ -283,8 +283,8 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_template", &Bliss::CorpusKey::paramTemplate);
 
     corpusDescriptionParser
-            .def(py::init<const Core::Configuration&>())
-            .def("accept", &Bliss::CorpusDescriptionParser::accept, py::keep_alive<1, 3>())
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
+            .def("accept", &Bliss::CorpusDescriptionParser::accept, py::keep_alive<1, 3>(), py::arg("filename"), py::arg("visitor"))
             .def_readonly_static("param_audio_dir", &Bliss::CorpusDescriptionParser::paramAudioDir)
             .def_readonly_static("param_video_dir", &Bliss::CorpusDescriptionParser::paramVideoDir)
             .def_readonly_static("param_remove_corpus_name_prefix", &Bliss::CorpusDescriptionParser::paramRemoveCorpusNamePrefix)
@@ -293,33 +293,33 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_progress", &Bliss::CorpusDescriptionParser::paramProgress);
 
     speechCorpusVisitor
-            .def(py::init<const Core::Configuration&>())
-            .def("enter_corpus", &PublicCorpusVisitor::enterCorpus)
-            .def("leave_corpus", &PublicCorpusVisitor::leaveCorpus)
-            .def("enter_recording", &PublicCorpusVisitor::enterRecording)
-            .def("leave_recording", &PublicCorpusVisitor::leaveRecording)
-            .def("visit_segment", &PublicCorpusVisitor::visitSegment)
-            .def("visit_speech_segment", &PublicCorpusVisitor::visitSpeechSegment)
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
+            .def("enter_corpus", &PublicCorpusVisitor::enterCorpus, py::arg("corpus"))
+            .def("leave_corpus", &PublicCorpusVisitor::leaveCorpus, py::arg("corpus"))
+            .def("enter_recording", &PublicCorpusVisitor::enterRecording, py::arg("recording"))
+            .def("leave_recording", &PublicCorpusVisitor::leaveRecording, py::arg("recording"))
+            .def("visit_segment", &PublicCorpusVisitor::visitSegment, py::arg("segment"))
+            .def("visit_speech_segment", &PublicCorpusVisitor::visitSpeechSegment, py::arg("segment"))
             .def(
                     "sign_on",
                     static_cast<void (Speech::CorpusVisitor::*)(Speech::CorpusProcessor*)>(&Speech::CorpusVisitor::signOn),
-                    py::keep_alive<1, 2>())
+                    py::arg("processor"), py::keep_alive<1, 2>())
             .def(
                     "sign_on",
                     static_cast<void (Speech::CorpusVisitor::*)(Core::Ref<Bliss::CorpusKey>)>(&Speech::CorpusVisitor::signOn),
-                    py::keep_alive<1, 2>());
+                    py::arg("corpus_key"), py::keep_alive<1, 2>());
 
     corpusProcessor
-            .def(py::init<const Core::Configuration&>())
-            .def("sign_on", &Speech::CorpusProcessor::signOn, py::keep_alive<2, 1>())
-            .def("enter_corpus", &Speech::CorpusProcessor::enterCorpus)
-            .def("leave_corpus", &Speech::CorpusProcessor::leaveCorpus)
-            .def("enter_recording", &Speech::CorpusProcessor::enterRecording)
-            .def("leave_recording", &Speech::CorpusProcessor::leaveRecording)
-            .def("enter_segment", &Speech::CorpusProcessor::enterSegment)
-            .def("process_segment", &Speech::CorpusProcessor::processSegment)
-            .def("leave_segment", &Speech::CorpusProcessor::leaveSegment)
-            .def("enter_speech_segment", &Speech::CorpusProcessor::enterSpeechSegment)
-            .def("process_speech_segment", &Speech::CorpusProcessor::processSpeechSegment)
-            .def("leave_speech_segment", &Speech::CorpusProcessor::leaveSpeechSegment);
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
+            .def("sign_on", &Speech::CorpusProcessor::signOn, py::keep_alive<2, 1>(), py::arg("visitor"))
+            .def("enter_corpus", &Speech::CorpusProcessor::enterCorpus, py::arg("corpus"))
+            .def("leave_corpus", &Speech::CorpusProcessor::leaveCorpus, py::arg("corpus"))
+            .def("enter_recording", &Speech::CorpusProcessor::enterRecording, py::arg("recording"))
+            .def("leave_recording", &Speech::CorpusProcessor::leaveRecording, py::arg("recording"))
+            .def("enter_segment", &Speech::CorpusProcessor::enterSegment, py::arg("segment"))
+            .def("process_segment", &Speech::CorpusProcessor::processSegment, py::arg("segment"))
+            .def("leave_segment", &Speech::CorpusProcessor::leaveSegment, py::arg("segment"))
+            .def("enter_speech_segment", &Speech::CorpusProcessor::enterSpeechSegment, py::arg("segment"))
+            .def("process_speech_segment", &Speech::CorpusProcessor::processSpeechSegment, py::arg("segment"))
+            .def("leave_speech_segment", &Speech::CorpusProcessor::leaveSpeechSegment, py::arg("segment"));
 }

@@ -32,6 +32,7 @@
 #include <Flow/InputNode.hh>
 #include <Flow/Link.hh>
 #include <Flow/Module.hh>
+#include <Flow/Registry.hh>
 #include <Flow/TypedAggregate.hh>
 #include <Flow/Vector.hh>
 #include <Speech/Module.hh>
@@ -399,6 +400,9 @@ void bindFlow(py::module_& m) {
             .def("get_data", &getData<Flow::Network>, py::arg("port"), getDataDoc)
             .def("put_attributes", [](Flow::Network& self, Flow::PortId port, const Flow::Attributes& attributes) {
                         checkInputPort(self, port);
+                        std::string datatype = attributes.get("datatype");
+                        if (!datatype.empty() && !Flow::Registry::instance().getDatatype(datatype))
+                            throw py::value_error("unknown Flow datatype \"" + datatype + "\"");
                         return self.putAttributes(port, std::make_shared<const Flow::Attributes>(attributes)); }, py::arg("port"), py::arg("attributes"), "Declare the attributes (at least \"datatype\") of input `port`. Call before configure(). The network keeps a copy.")
             .def("get_attribute", [](Flow::Network& self, Flow::PortId port, const std::string& name) {
                         checkOutputPort(self, port);

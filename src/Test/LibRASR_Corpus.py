@@ -201,6 +201,34 @@ class CorpusTest(unittest.TestCase):
         self.assertEqual(seen["segment_type"], librasr.Segment.Type.type_speech)
         self.assertEqual(corpus.total_segment_count(), 1)
 
+    def test_corpus_key(self):
+        config = make_config()
+        config.set("lib-rasr.corpus-key.template", "<corpus-0>_<speaker>")
+        key = librasr.CorpusKey(librasr.Configuration(config, "corpus-key"))
+        keys = []
+
+        # the visitor sets the key's variables for the processors' segment callbacks and clears them afterwards
+        class Processor(librasr.CorpusProcessor):
+            def process_speech_segment(self, segment):
+                keys.append(key.resolve())
+
+        visitor = librasr.SpeechCorpusVisitor(make_config())
+        visitor.sign_on(key)
+        Processor(make_config()).sign_on(visitor)
+        run_corpus(visitor)
+        self.assertEqual(keys, ["dev-other_8288"])
+        with self.assertRaises(ValueError):
+            key.resolve()  # cleared after the segment
+
+    def test_corpus_key_errors_raise(self):
+        with self.assertRaises(ValueError):
+            librasr.CorpusKey(make_config())  # no template
+        config = make_config()
+        config.set("lib-rasr.corpus-key.template", "<speaker>")
+        key = librasr.CorpusKey(librasr.Configuration(config, "corpus-key"))
+        with self.assertRaises(ValueError):
+            key.resolve()  # outside a traversal
+
     def test_callback_order(self):
         visitor = OrderTrackingVisitor(make_config())
         run_corpus(visitor)

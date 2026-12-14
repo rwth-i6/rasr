@@ -227,11 +227,31 @@ void bindCorpus(py::module_& m) {
             .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear)
             .def("clear", (void(Core::StringExpression::*)()) & Core::StringExpression::clear);
 
-    py::class_<Bliss::CorpusKey, Core::Ref<Bliss::CorpusKey>>(m, "CorpusKey")
-            .def(py::init<const Core::Configuration&>())
+    py::class_<Bliss::CorpusKey, Core::Ref<Bliss::CorpusKey>>(
+            m, "CorpusKey",
+            "A key built from corpus names by the expression in its \"template\" parameter, e.g. \"<corpus-0>_<speaker>\". "
+            "Sign it on to a SpeechCorpusVisitor, which sets the variables (corpus-0, recording-index, segment, speaker, "
+            "...) during the traversal; resolve() then gives the key for the current segment.")
+            .def(py::init([](const Core::Configuration& config) {
+                     // CorpusKey's constructor ends the process with criticalError on an empty template
+                     if (Bliss::CorpusKey::paramTemplate(config).empty()) {
+                         throw py::value_error("CorpusKey: parameter \"template\" is empty or not set, e.g. \"<corpus-0>_<speaker>\"");
+                     }
+                     return Core::Ref<Bliss::CorpusKey>(new Bliss::CorpusKey(config));
+                 }),
+                 py::arg("config"))
             .def_readonly_static("open_tag", &Bliss::CorpusKey::openTag)
             .def_readonly_static("close_tag", &Bliss::CorpusKey::closeTag)
-            .def("resolve", &Bliss::CorpusKey::resolve)
+            .def(
+                    "resolve", [](Bliss::CorpusKey const& self) {
+                        // CorpusKey::resolve ends the process with criticalError when a variable is not set
+                        std::string result;
+                        if (!self.value(result)) {
+                            throw py::value_error("CorpusKey: the template has variables without a value; resolve() works during a corpus traversal");
+                        }
+                        return result;
+                    },
+                    "The key for the current corpus position. Raises ValueError outside a traversal, when the template's variables are not set.")
             .def_readonly_static("param_template", &Bliss::CorpusKey::paramTemplate);
 
     py::class_<Bliss::CorpusDescriptionParser>(m, "CorpusDescriptionParser")

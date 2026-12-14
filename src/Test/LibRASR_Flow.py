@@ -425,6 +425,11 @@ class FlowTest(unittest.TestCase):
         self.assertFalse(hasattr(unlinked, "work"))
         self.assertFalse(hasattr(unlinked, "get_remaining_data_len"))
 
+        unknown = librasr.Attributes()
+        unknown.set("datatype", "vector-f23")
+        with self.assertRaises(ValueError):
+            network.put_attributes(port_in, unknown)
+
     def test_flow_data_timestamps_are_read_only(self):
         # data returned by get_data is shared with every other link downstream of its node
         for data in (librasr.VectorF32([1.0], 0.5, 1.5), librasr.AggregateVectorF32([librasr.VectorF32([1.0])], 0.5, 1.5)):

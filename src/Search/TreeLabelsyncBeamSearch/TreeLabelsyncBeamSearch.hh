@@ -212,6 +212,7 @@ private:
     std::vector<Core::Ref<Nn::LabelScorer>>        labelScorers_;
     Bliss::LexiconRef                              lexicon_;
     robin_hood::unordered_set<const Bliss::Lemma*> nonWordLemmas_;
+    std::vector<Nn::LabelIndex>                    nonWordLabelIndices_;
     Core::Ref<PersistentStateTree>                 network_;
     Core::Ref<const Am::AcousticModel>             acousticModel_;
     Core::Ref<Lm::ScaledLanguageModel>             languageModel_;

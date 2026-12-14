@@ -72,6 +72,11 @@ LexiconfreeLabelsyncBeamSearch::LabelHypothesis::LabelHypothesis(
         case Nn::TransitionType::BLANK_TO_LABEL:
         case Nn::TransitionType::INITIAL_LABEL:
         case Nn::TransitionType::SENTENCE_END:
+        case Nn::TransitionType::LABEL_TO_NONWORD:
+        case Nn::TransitionType::BLANK_TO_NONWORD:
+        case Nn::TransitionType::NONWORD_TO_LABEL:
+        case Nn::TransitionType::NONWORD_TO_NONWORD:
+        case Nn::TransitionType::INITIAL_NONWORD:
             length = base.length + 1;
             break;
         default:
@@ -342,6 +347,15 @@ bool LexiconfreeLabelsyncBeamSearch::setModelCombination(Speech::ModelCombinatio
         else if (sentenceEndLabelIndex_ != static_cast<Nn::LabelIndex>(sentenceEndLemma->id())) {
             warning() << "SentenceEnd lemma exists in lexicon with id " << sentenceEndLemma->id() << " but is overwritten by config parameter with value " << sentenceEndLabelIndex_;
         }
+    }
+
+    nonWordLabelIndices_.clear();
+    for (auto const* lemma : lexicon_->specialLemmas("nonword")) {
+        nonWordLabelIndices_.push_back(lemma->id());
+    }
+    std::sort(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end());
+    if (not nonWordLabelIndices_.empty()) {
+        log() << "Use " << nonWordLabelIndices_.size() << " nonword labels inferred from lexicon";
     }
 
     return true;
@@ -830,9 +844,12 @@ void LexiconfreeLabelsyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpa
     }
 
     // The score is only part of the extension score if the transition is scored. Otherwise, the tokens can't be
-    // ranked, so we don't limit them. All tokens except sentence-end have the same transition type.
-    auto const& labelScorer    = labelScorers_.front();
-    auto        transitionType = currentToken == Nn::invalidLabelIndex ? Nn::TransitionType::INITIAL_LABEL : Nn::TransitionType::LABEL_TO_LABEL;
+    // ranked, so we don't limit them. Apart from sentence-end and nonwords, all tokens have the same transition type.
+    auto const& labelScorer      = labelScorers_.front();
+    bool        currentIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), currentToken);
+    auto        transitionType   = currentToken == Nn::invalidLabelIndex
+                                           ? Nn::TransitionType::INITIAL_LABEL
+                                           : (currentIsNonWord ? Nn::TransitionType::NONWORD_TO_LABEL : Nn::TransitionType::LABEL_TO_LABEL);
     if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not labelScorer->scoresTransition(transitionType)) {
         // All labels the view covers
         scoreSpan->forEach([&](Nn::LabelIndex tokenIdx, Score score) {
@@ -853,6 +870,11 @@ void LexiconfreeLabelsyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpa
             // Sentence-end is always kept if it has its own pruning pool (separate pruning) or if its transition is not
             // scored, so it can't be ranked
             if (tokenIdx == sentenceEndLabelIndex_ and (pruningStrategyType_ == PruningStrategySeparate or not labelScorer->scoresTransition(Nn::TransitionType::SENTENCE_END))) {
+                selectedTokens_.push_back(tokenIdx);
+                return;
+            }
+            // Nonwords whose transition is not scored can't be ranked either
+            if (std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), tokenIdx) and not labelScorer->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
                 selectedTokens_.push_back(tokenIdx);
                 return;
             }
@@ -877,10 +899,32 @@ void LexiconfreeLabelsyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpa
         }
     }
 
-    // The sentence end is a candidate even if the view doesn't cover it
+    // The sentence end and nonwords are candidates even if the view doesn't cover them
     if (sentenceEndLabelIndex_ < numTokens and not scoreSpan->score(sentenceEndLabelIndex_)) {
         visit(sentenceEndLabelIndex_, std::nullopt);
     }
+    for (auto tokenIdx : nonWordLabelIndices_) {
+        if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_ and not scoreSpan->score(tokenIdx)) {
+            visit(tokenIdx, std::nullopt);
+        }
+    }
+}
+
+Nn::TransitionType LexiconfreeLabelsyncBeamSearch::inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel) const {
+    if (nextLabel == sentenceEndLabelIndex_) {
+        return Nn::TransitionType::SENTENCE_END;
+    }
+
+    bool prevIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), prevLabel);
+    bool nextIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), nextLabel);
+
+    if (prevLabel == Nn::invalidLabelIndex) {
+        return nextIsNonWord ? Nn::TransitionType::INITIAL_NONWORD : Nn::TransitionType::INITIAL_LABEL;
+    }
+    if (prevIsNonWord) {
+        return nextIsNonWord ? Nn::TransitionType::NONWORD_TO_NONWORD : Nn::TransitionType::NONWORD_TO_LABEL;
+    }
+    return nextIsNonWord ? Nn::TransitionType::LABEL_TO_NONWORD : Nn::TransitionType::LABEL_TO_LABEL;
 }
 
 void LexiconfreeLabelsyncBeamSearch::createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes) {
@@ -911,13 +955,9 @@ void LexiconfreeLabelsyncBeamSearch::createExtensions(std::vector<std::optional<
             auto const* lemma      = lemmas.first[tokenIdx];
             bool        terminated = false;
 
-            auto transitionType = Nn::TransitionType::LABEL_TO_LABEL;
-            if (hyp.currentToken == Nn::invalidLabelIndex) {
-                transitionType = Nn::TransitionType::INITIAL_LABEL;
-            }
+            auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             if (tokenIdx == sentenceEndLabelIndex_) {
-                transitionType = Nn::TransitionType::SENTENCE_END;
-                terminated     = true;
+                terminated = true;
             }
 
             auto extScore = hyp.score;

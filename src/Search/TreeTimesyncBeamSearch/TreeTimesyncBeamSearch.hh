@@ -160,21 +160,22 @@ protected:
     };
 
 private:
-    std::vector<size_t> maxBeamSizes_;
-    size_t              maxWordEndBeamSize_;
-    std::vector<Score>  scoreThresholds_;
-    Score               wordEndScoreThreshold_;
-    Histogram           scoreHistogram_;
-    bool                histogramPruningEnabled_;
-    Nn::LabelIndex      blankLabelIndex_;
-    Nn::LabelIndex      silenceLabelIndex_;
-    Bliss::Lemma const* blankLemma_;
-    Bliss::Lemma const* silenceLemma_;
-    Bliss::Lemma const* sentenceEndLemma_;
-    Nn::LabelIndex      sentenceEndLabelIndex_;
-    size_t              cacheCleanupInterval_;
-    size_t              maximumStableDelay_;
-    size_t              maximumStableDelayPruningInterval_;
+    std::vector<size_t>         maxBeamSizes_;
+    size_t                      maxWordEndBeamSize_;
+    std::vector<Score>          scoreThresholds_;
+    Score                       wordEndScoreThreshold_;
+    Histogram                   scoreHistogram_;
+    bool                        histogramPruningEnabled_;
+    Nn::LabelIndex              blankLabelIndex_;
+    Nn::LabelIndex              silenceLabelIndex_;
+    std::vector<Nn::LabelIndex> nonWordLabelIndices_;
+    Bliss::Lemma const*         blankLemma_;
+    Bliss::Lemma const*         silenceLemma_;
+    Bliss::Lemma const*         sentenceEndLemma_;
+    Nn::LabelIndex              sentenceEndLabelIndex_;
+    size_t                      cacheCleanupInterval_;
+    size_t                      maximumStableDelay_;
+    size_t                      maximumStableDelayPruningInterval_;
 
     bool useBlank_;
     bool useSilence_;
@@ -295,7 +296,7 @@ private:
     void logOwnStatistics() const;
 
     /*
-     * Infer type of transition between two tokens based on whether each of them is blank or silence,
+     * Infer type of transition between two tokens based on whether each of them is blank, silence or a nonword,
      * and/or whether the state in the search tree changed
      */
     Nn::TransitionType inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel, bool isSameState) const;

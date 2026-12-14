@@ -244,7 +244,8 @@ void LexiconElement::addOrth(const std::string& _orth) {
         }
         verify(lemma_);
         if (!specialLemmaName_.empty()) {
-            if (product_->specialLemma(specialLemmaName_))
+            // Several lemmas can be non-words (e.g. different kinds of noise)
+            if (specialLemmaName_ != "nonword" && product_->specialLemma(specialLemmaName_))
                 parser()->error("Special lemma \"%s\" already defined", specialLemmaName_.c_str());
             else
                 product_->defineSpecialLemma(specialLemmaName_, lemma_);
@@ -432,6 +433,11 @@ const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaSentenceBou
         "token which is defined as special lemma 'sentence-boundary'",
         "");
 
+const Core::ParameterStringVector VocabTextLexiconParser::paramSpecialLemmaNonword(
+        "special-lemma-nonword",
+        "space-separated list of tokens which are defined as special lemma 'nonword' (e.g. noise)",
+        " ");
+
 const Core::ParameterStringVector VocabTextLexiconParser::paramEmptyEvalTokens(
         "empty-eval-tokens",
         "space-separated list of tokens which get an empty eval token sequence",
@@ -453,6 +459,9 @@ VocabTextLexiconParser::VocabTextLexiconParser(Lexicon* _lexicon)
             {"sentence-begin", paramSpecialLemmaSentenceBegin(config)},
             {"sentence-end", paramSpecialLemmaSentenceEnd(config)},
             {"sentence-boundary", paramSpecialLemmaSentenceBoundary(config)}};
+    for (const auto& token : paramSpecialLemmaNonword(config)) {
+        specialLemmas_.emplace_back("nonword", token);
+    }
     std::vector<std::string> emptyEvalList = paramEmptyEvalTokens(config);
     std::vector<std::string> emptySyntList = paramEmptySyntTokens(config);
     emptyEval_.insert(emptyEvalList.begin(), emptyEvalList.end());

@@ -154,22 +154,31 @@ Core::Expected<ScoringContextRef> StatefulTransducerOnnxLabelScorer::extendedSco
             timeIncrement = 1ul;
             break;
         case TransitionType::LABEL_TO_BLANK:
+        case TransitionType::NONWORD_TO_BLANK:
         case TransitionType::INITIAL_BLANK:
             pushToken     = blankUpdatesHistory_;
             timeIncrement = 1ul;
             break;
         case TransitionType::LABEL_TO_SILENCE:
+        case TransitionType::NONWORD_TO_SILENCE:
         case TransitionType::INITIAL_SILENCE:
             pushToken     = silenceUpdatesHistory_;
             timeIncrement = 1ul;
             break;
         case TransitionType::LABEL_LOOP:
+        case TransitionType::NONWORD_LOOP:
             pushToken     = loopUpdatesHistory_;
             timeIncrement = not verticalLabelTransition_;
             break;
         case TransitionType::BLANK_TO_LABEL:
         case TransitionType::SILENCE_TO_LABEL:
         case TransitionType::LABEL_TO_LABEL:
+        case TransitionType::LABEL_TO_NONWORD:
+        case TransitionType::BLANK_TO_NONWORD:
+        case TransitionType::SILENCE_TO_NONWORD:
+        case TransitionType::NONWORD_TO_LABEL:
+        case TransitionType::NONWORD_TO_NONWORD:
+        case TransitionType::INITIAL_NONWORD:
         case TransitionType::INITIAL_LABEL:
         case TransitionType::SENTENCE_END:
             pushToken     = true;

@@ -150,19 +150,20 @@ private:
         std::optional<Score> referenceScore = std::nullopt;
     };
 
-    std::vector<size_t> maxBeamSizes_;
-    std::vector<bool>   useScorePruning_;
-    std::vector<Score>  scoreThresholds_;
-    Histogram           scoreHistogram_;
-    Histogram           activeScoreHistogram_;
-    Histogram           terminatedScoreHistogram_;
-    bool                histogramPruningEnabled_;
-    float               lengthNormScale_;
-    float               maxLabelsPerTimestep_;
-    Nn::LabelIndex      sentenceEndLabelIndex_;
-    Core::Choice::Value pruningStrategyType_;
-    bool                recombinationEnabled_;
-    size_t              maxExtensionsPerHyp_;
+    std::vector<size_t>         maxBeamSizes_;
+    std::vector<bool>           useScorePruning_;
+    std::vector<Score>          scoreThresholds_;
+    Histogram                   scoreHistogram_;
+    Histogram                   activeScoreHistogram_;
+    Histogram                   terminatedScoreHistogram_;
+    bool                        histogramPruningEnabled_;
+    float                       lengthNormScale_;
+    float                       maxLabelsPerTimestep_;
+    Nn::LabelIndex              sentenceEndLabelIndex_;
+    std::vector<Nn::LabelIndex> nonWordLabelIndices_;
+    Core::Choice::Value         pruningStrategyType_;
+    bool                        recombinationEnabled_;
+    size_t                      maxExtensionsPerHyp_;
     // Timing and beam statistics, per segment and per search step. Both are disabled unless a
     // target is configured.
     mutable Core::XmlChannel statisticsChannel_;
@@ -258,10 +259,16 @@ private:
     void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
+     * Infer type of transition between two tokens: initial, label, nonword or sentence-end transition, based on whether
+     * there is a previous token and whether each of them is a nonword or the sentence end
+     */
+    Nn::TransitionType inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel) const;
+
+    /*
      * Call `visit(tokenIdx, score)` for each token to extend a hypothesis with: the labels the view of the first label
-     * scorer covers, limited to the `maxExtensionsPerHyp_` best (plus the sentence end if it can't be ranked), and the
-     * sentence end if the view doesn't cover it. `score` is the view's score if it is passed along, otherwise none.
-     * Without a view, all tokens are candidates.
+     * scorer covers, limited to the `maxExtensionsPerHyp_` best (plus the tokens that can't be ranked because their
+     * transition is not scored), and the sentence end and nonwords if the view doesn't cover them. `score` is the
+     * view's score if it is passed along, otherwise none. Without a view, all tokens are candidates.
      */
     template<typename Visitor>
     void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, Visitor&& visit);

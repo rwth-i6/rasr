@@ -1483,17 +1483,19 @@ forced-sequence
 ^^^^^^^^^^^^^^^
 
 Only allows one given label sequence, the label scorer counterpart of the ``cheating-segment`` word LM: transitions
-that emit a label (``label-to-label``, ``blank-to-label``, ``silence-to-label``, ``initial-label``) get score 0 if
-the label is the next label of the target sequence and ``infinity-score`` otherwise. The ``sentence-end``
-transition gets score 0 only after the whole target sequence. All other transitions (blank, loops, silence, word
-exits) don't emit a label of the target sequence and get score 0. Except for the target sequence, no inputs are needed.
+that emit a label (``label-to-label``, ``blank-to-label``, ``silence-to-label``, ``nonword-to-label``,
+``initial-label``) get score 0 if the label is the next label of the target sequence and ``infinity-score`` otherwise.
+The ``sentence-end`` transition gets score 0 only after the whole target sequence. All other transitions (blank, loops,
+silence, :ref:`nonwords <Transition types and presets>`, word exits) don't emit a label of the target sequence and get
+score 0, so e.g. noise is allowed anywhere between the target labels. Except for the target sequence, no inputs are
+needed.
 
 Together with other label scorers, the search can then only follow the target sequence, and the score of the
 resulting hypothesis is the score that the other label scorers assign to this sequence. This allows scoring given
 label sequences with exactly the models and computations of the search, e.g. for rescoring or for comparing
 candidate outputs. Hypotheses with an infinite score cannot become the result.
 
-The target sequence (label indices, without sentence end) is set per segment from Python via
+The target sequence (label indices, without sentence end and nonwords) is set per segment from Python via
 ``ForcedSequenceLabelScorer.set_target_sequence`` before the features of the segment are passed (e.g. before
 ``recognize_segment``). It is kept until it is replaced.
 

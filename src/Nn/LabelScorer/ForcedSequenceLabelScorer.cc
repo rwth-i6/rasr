@@ -26,6 +26,7 @@ bool emitsLabel(TransitionType transitionType) {
         case TransitionType::LABEL_TO_LABEL:
         case TransitionType::BLANK_TO_LABEL:
         case TransitionType::SILENCE_TO_LABEL:
+        case TransitionType::NONWORD_TO_LABEL:
         case TransitionType::INITIAL_LABEL:
             return true;
         default:

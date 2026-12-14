@@ -47,11 +47,12 @@ private:
 /*
  * Label scorer that only allows one given label sequence, the label scorer counterpart of the "cheating" word LM
  * `Lm::CheatingSegmentLm`:
- *  - Transitions that emit a label (label-to-label, blank-to-label, silence-to-label, initial-label) get score 0 if
- *    the label is the next label of the target sequence and `infinity-score` otherwise.
+ *  - Transitions that emit a label (label-to-label, blank-to-label, silence-to-label, nonword-to-label,
+ *    initial-label) get score 0 if the label is the next label of the target sequence and `infinity-score` otherwise.
  *  - The sentence end gets score 0 after the whole target sequence and `infinity-score` before.
- *  - All other transitions (blank, loops, silence, word exits) don't emit a label of the target sequence and get
- *    score 0.
+ *  - All other transitions (blank, loops, silence, nonwords, word exits) don't emit a label of the target sequence
+ *    and get score 0, so e.g. noise is allowed anywhere between the target labels. The target sequence must therefore
+ *    not contain nonwords.
  *
  * Together with other label scorers, the search then can only follow the target sequence, and the score of the
  * resulting hypothesis is the score that the other label scorers assign to this sequence ("forced scoring"), e.g.
@@ -75,7 +76,7 @@ public:
     ForcedSequenceLabelScorer(Core::Configuration const& config);
     virtual ~ForcedSequenceLabelScorer() = default;
 
-    // Set the label sequence that the following segments are forced to (without sentence end)
+    // Set the label sequence that the following segments are forced to (without sentence end and nonwords)
     void setTargetSequence(std::vector<LabelIndex> const& targetSequence);
 
     // No inputs needed, the scores only depend on the target sequence

@@ -246,6 +246,6 @@ void bindLabelScorer(py::module_& module) {
             "set_target_sequence",
             &Nn::ForcedSequenceLabelScorer::setTargetSequence,
             py::arg("target_sequence"),
-            "Set the label indices (without sentence end) that the following segments are forced to.\n"
+            "Set the label indices (without sentence end and nonwords) that the following segments are forced to.\n"
             "Call before passing the features of the segment, e.g. before `recognize_segment`; the sequence is kept until it is replaced.");
 }

@@ -242,7 +242,6 @@ void bindLexicon(py::module_& m) {
             .def("insert", &Bliss::TokenInventory::insert, py::arg("token"))
             .def("link", &Bliss::TokenInventory::link, py::arg("symbol"), py::arg("token"))
             .def("add", &Bliss::TokenInventory::add, py::arg("token"))
-            .def("insert", &Bliss::TokenInventory::insert, py::arg("token"))
             .def("__len__", &Bliss::TokenInventory::size)
             .def("__iter__", [](Bliss::TokenInventory const& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
             .def("__getitem__", (Bliss::Token * (Bliss::TokenInventory::*)(Bliss::Token::Id) const) & Bliss::TokenInventory::operator[], py::return_value_policy::reference_internal, py::is_operator(), py::arg("id"))

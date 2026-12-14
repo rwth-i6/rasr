@@ -201,6 +201,21 @@ class CorpusTest(unittest.TestCase):
         self.assertEqual(seen["segment_type"], librasr.Segment.Type.type_speech)
         self.assertEqual(corpus.total_segment_count(), 1)
 
+    def test_string_expression(self):
+        expression = librasr.StringExpression("$(corpus)/$(segment)")
+        self.assertFalse(expression.is_constant())
+        self.assertTrue(expression.has_variable("segment"))
+        self.assertIsNone(expression.value())  # variables without a value
+        self.assertEqual(expression.value(ignore_unknown_parameters=True), "$(corpus)/$(segment)")
+        expression.set_variable("corpus", "dev-other")
+        expression.set_variable("segment", "1")
+        self.assertEqual(expression.value(), "dev-other/1")
+        self.assertEqual(librasr.StringExpression().value(), "")
+        tagged = librasr.StringExpression("<corpus-0>_<speaker>", "<", ">")
+        self.assertTrue(tagged.has_variable("speaker"))
+        with self.assertRaises(ValueError):
+            librasr.StringExpression("$(unclosed")
+
     def test_corpus_key(self):
         config = make_config()
         config.set("corpus-key.template", "<corpus-0>_<speaker>")

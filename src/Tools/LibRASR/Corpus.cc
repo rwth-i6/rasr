@@ -15,6 +15,9 @@
 
 #include "Corpus.hh"
 
+#include <optional>
+#include <string>
+
 #include <Bliss/CorpusDescription.hh>
 #include <Bliss/CorpusKey.hh>
 #include <Bliss/CorpusParser.hh>
@@ -251,9 +254,32 @@ void bindCorpus(py::module_& m) {
 
     stringExpression
             .def(py::init<>())
+            .def(py::init([](std::string const& expression, std::string const& openTag, std::string const& closeTag) {
+                     if (openTag.empty() or closeTag.empty()) {
+                         throw py::value_error("StringExpression: open_tag and close_tag must not be empty");
+                     }
+                     Core::StringExpression       result;
+                     Core::StringExpressionParser parser(result, openTag, closeTag);
+                     if (not parser.accept(expression)) {
+                         throw py::value_error("StringExpression: \"" + expression + "\" has an unclosed or empty variable");
+                     }
+                     return result;
+                 }),
+                 py::arg("expression"), py::arg("open_tag") = "$(", py::arg("close_tag") = ")",
+                 "Parse `expression`, in which variables are written open_tag + name + close_tag, e.g. \"$(corpus)/$(segment)\".")
             .def("is_constant", &Core::StringExpression::isConstant)
             .def("has_variable", &Core::StringExpression::hasVariable, py::arg("name"))
-            .def("value", &Core::StringExpression::value, py::arg("value"), py::arg("ignore_unknown_parameters"))
+            .def(
+                    "value", [](Core::StringExpression const& self, bool ignoreUnknownParameters) -> std::optional<std::string> {
+                        // Core::StringExpression::value returns the string through an output parameter
+                        std::string result;
+                        if (not self.value(result, ignoreUnknownParameters)) {
+                            return std::nullopt;
+                        }
+                        return result;
+                    },
+                    py::arg("ignore_unknown_parameters") = false, "The expression with its variables replaced, or None if a variable has no value. With "
+                                                                  "ignore_unknown_parameters, such variables are kept as $(name) instead.")
             .def("set_variable", &Core::StringExpression::setVariable, py::arg("name"), py::arg("value"))
             .def("set_variables", &Core::StringExpression::setVariables, py::arg("config"))
             .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear, py::arg("name"))

@@ -173,6 +173,8 @@ There are two ways to provide such a lexicon:
   ``special-lemma-blank``, ``special-lemma-silence``, ``special-lemma-unknown``, ``special-lemma-sentence-begin``,
   ``special-lemma-sentence-end`` and ``special-lemma-sentence-boundary`` each name the label of that special lemma, so
   ``blank-label-index``, ``silence-label-index`` and ``sentence-end-label-index`` can be inferred from the lexicon.
+  ``special-lemma-nonword`` lists the labels that are special lemma ``nonword`` (e.g. noise), see
+  :ref:`Transition types and presets`.
   ``empty-eval-tokens`` and ``empty-synt-tokens`` list labels that get an empty evaluation or syntactic token
   sequence, like ``<eval/>`` and ``<synt/>`` in an XML lexicon. A special lemma is still a word, so list the blank and
   the sentence end in ``empty-eval-tokens`` too; otherwise they count as words, e.g. in n-best lists and CTM output. A
@@ -866,8 +868,8 @@ built-in way to do this.
 **Sparse scores:** a label scorer can state that only a few labels can follow in a step (e.g. a label scorer that only
 allows the next label of a given label sequence): its score view then covers only these labels instead of the whole
 vocabulary. Transitions that emit a new label are only possible to a covered label; the transitions without a new label
-(blank, label loop and silence) and the sentence end are always possible and are scored by the label scorer as usual if
-they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
+(blank, label loop and silence), the transitions to nonwords and the sentence end are always possible and are scored by
+the label scorer as usual if they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
 view must cover every label the search scores. If the first label scorer (``label-scorer`` / ``label-scorer-1``) is
 sparse, ``lexiconfree-labelsync-beam-search`` and ``lexiconfree-timesync-beam-search`` only create the extensions with
 the covered labels (limited by ``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
@@ -910,23 +912,38 @@ Recognized transition types, grouped by the state the transition originates from
 
 * from a regular label:
 
-  * ``label-to-label``, ``label-loop``, ``label-to-blank``, ``label-to-silence``
+  * ``label-to-label``, ``label-loop``, ``label-to-blank``, ``label-to-silence``, ``label-to-nonword``
 
 * from blank:
 
-  * ``blank-to-label``, ``blank-loop``
+  * ``blank-to-label``, ``blank-loop``, ``blank-to-nonword``
 
 * from silence:
 
-  * ``silence-to-label``, ``silence-loop``
+  * ``silence-to-label``, ``silence-loop``, ``silence-to-nonword``
+
+* from a nonword:
+
+  * ``nonword-to-label``, ``nonword-loop``, ``nonword-to-blank``, ``nonword-to-silence``, ``nonword-to-nonword``
 
 * at the start of a segment, when there is no previous label yet:
 
-  * ``initial-label``, ``initial-blank``, ``initial-silence``
+  * ``initial-label``, ``initial-blank``, ``initial-silence``, ``initial-nonword``
 
 * at a word/segment boundary:
 
   * ``word-exit``, ``nonword-exit``, ``silence-exit``, ``blank-exit``, ``sentence-end``
+
+Nonwords are the labels of the lemmas marked as special lemma ``nonword``, e.g. noise or hesitations. Several lemmas
+can be nonwords (``<lemma special="nonword">`` in an XML lexicon, ``special-lemma-nonword`` for a ``vocab-text``
+lexicon). In the lexicon-free searches, the label of a nonword lemma is its lemma index. In the tree searches, like for
+silence, it is the first state of the first phoneme of its first pronunciation. The nonword transition types behave
+like the corresponding label transitions: the label scorers treat them like a label (history, time), a repeated nonword
+is a ``nonword-loop`` only where a repeated label would be a ``label-loop``, a nonword counts towards the hypothesis
+length, and every preset below that enables a label transition also enables the corresponding nonword transition. So
+without separate settings for them, the results are the same as if the nonwords were regular labels (the
+:ref:`transition` label scorer also scores them like the corresponding label transitions by default). They only allow
+scoring them separately, e.g. with a ``transition`` label scorer.
 
 Which of these are enabled for a given label scorer is controlled by two parameters available on every label
 scorer:
@@ -942,12 +959,16 @@ There is no way to *remove* individual types from a preset -- to enable an arbit
 Available presets and the transition types each of them enables:
 
 * ``ctc``: ``label-to-label``, ``label-loop``, ``label-to-blank``, ``blank-to-label``, ``blank-loop``,
-  ``initial-label``, ``initial-blank``.
+  ``initial-label``, ``initial-blank``, ``label-to-nonword``, ``blank-to-nonword``, ``nonword-to-label``,
+  ``nonword-to-blank``, ``nonword-to-nonword``, ``nonword-loop``, ``initial-nonword``.
 * ``transducer``: ``label-to-label``, ``label-to-blank``, ``blank-to-label``, ``blank-loop``, ``initial-label``,
-  ``initial-blank``.
-* ``lm`` / ``aed``: ``label-to-label``, ``blank-to-label``, ``initial-label``, ``sentence-end``.
+  ``initial-blank``, ``label-to-nonword``, ``blank-to-nonword``, ``nonword-to-label``, ``nonword-to-blank``,
+  ``nonword-to-nonword``, ``initial-nonword``.
+* ``lm`` / ``aed``: ``label-to-label``, ``blank-to-label``, ``initial-label``, ``sentence-end``, ``label-to-nonword``,
+  ``blank-to-nonword``, ``nonword-to-label``, ``nonword-to-nonword``, ``initial-nonword``.
 * ``hmm``: ``label-to-label``, ``label-loop``, ``label-to-silence``, ``silence-to-label``, ``silence-loop``,
-  ``initial-label``, ``initial-silence``.
+  ``initial-label``, ``initial-silence``, ``label-to-nonword``, ``silence-to-nonword``, ``nonword-to-label``,
+  ``nonword-to-silence``, ``nonword-to-nonword``, ``nonword-loop``, ``initial-nonword``.
 * ``all``: every transition type.
 * ``none``: no transition types enabled.
 
@@ -1414,7 +1435,11 @@ transition penalties, without needing a model to produce them. See :ref:`Transit
 the full list of recognized types.
 
 * ``<transition-type>-score`` (float): fixed score for the given transition type, e.g. ``label-loop-score``.
-  Any transition type not explicitly set defaults to a score of ``0.0``.
+  Any transition type not explicitly set defaults to a score of ``0.0``, except the nonword transition types, which
+  default to the score of the corresponding label transition (``label-to-nonword``, ``nonword-to-label`` and
+  ``nonword-to-nonword`` to ``label-to-label``, ``blank-to-nonword`` to ``blank-to-label``, ``silence-to-nonword`` to
+  ``silence-to-label``, ``nonword-to-blank`` to ``label-to-blank``, ``nonword-to-silence`` to ``label-to-silence``,
+  ``nonword-loop`` to ``label-loop`` and ``initial-nonword`` to ``initial-label``).
 * Default :ref:`transition-preset <Transition types and presets>`: ``all``.
 
 .. code-block:: ini

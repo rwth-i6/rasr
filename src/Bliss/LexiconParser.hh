@@ -163,6 +163,7 @@ private:
     static const Core::ParameterString       paramSpecialLemmaSentenceBegin;
     static const Core::ParameterString       paramSpecialLemmaSentenceEnd;
     static const Core::ParameterString       paramSpecialLemmaSentenceBoundary;
+    static const Core::ParameterStringVector paramSpecialLemmaNonword;
     static const Core::ParameterStringVector paramEmptyEvalTokens;
     static const Core::ParameterStringVector paramEmptySyntTokens;
 

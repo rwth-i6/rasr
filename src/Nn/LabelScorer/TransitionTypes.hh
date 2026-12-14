@@ -39,6 +39,15 @@ enum TransitionType {
     SILENCE_EXIT,
     BLANK_EXIT,
     SENTENCE_END,
+    LABEL_TO_NONWORD,
+    BLANK_TO_NONWORD,
+    SILENCE_TO_NONWORD,
+    NONWORD_TO_LABEL,
+    NONWORD_TO_BLANK,
+    NONWORD_TO_SILENCE,
+    NONWORD_TO_NONWORD,
+    NONWORD_LOOP,
+    INITIAL_NONWORD,
     numTypes,  // must remain at the end
 };
 
@@ -59,6 +68,15 @@ inline constexpr auto TransitionTypeArray = std::to_array<std::pair<std::string_
         {"silence-exit", SILENCE_EXIT},
         {"blank-exit", BLANK_EXIT},
         {"sentence-end", SENTENCE_END},
+        {"label-to-nonword", LABEL_TO_NONWORD},
+        {"blank-to-nonword", BLANK_TO_NONWORD},
+        {"silence-to-nonword", SILENCE_TO_NONWORD},
+        {"nonword-to-label", NONWORD_TO_LABEL},
+        {"nonword-to-blank", NONWORD_TO_BLANK},
+        {"nonword-to-silence", NONWORD_TO_SILENCE},
+        {"nonword-to-nonword", NONWORD_TO_NONWORD},
+        {"nonword-loop", NONWORD_LOOP},
+        {"initial-nonword", INITIAL_NONWORD},
 });
 static_assert(TransitionTypeArray.size() == TransitionType::numTypes, "TransitionTypeArray size must match number of TransitionType values");
 

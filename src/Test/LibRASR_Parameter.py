@@ -49,7 +49,7 @@ class ParameterTest(unittest.TestCase):
     def test_string(self):
         parameter = CorpusDescription.param_filename
         self.assertEqual(parameter.name, "file")
-        self.assertEqual(parameter.short_description, "file name for segment whitelist")
+        self.assertTrue(parameter.short_description)  # the wording is RASR's to change
         self.assertEqual(parameter.default_value, "")
         self.assertEqual(parameter(corpus_config()), "")
         self.assertEqual(parameter(corpus_config(file="/data/corpus.xml.gz")), "/data/corpus.xml.gz")

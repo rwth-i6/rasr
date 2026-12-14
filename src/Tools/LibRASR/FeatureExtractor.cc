@@ -14,6 +14,7 @@
  */
 
 #include "FeatureExtractor.hh"
+
 #include <Speech/Module.hh>
 
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);

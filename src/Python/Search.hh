@@ -74,6 +74,11 @@ public:
     // Return the current stable result, i.e. common prefix of all current search hypotheses.
     Core::Expected<Traceback> getCommonPrefix();
 
+    // Drop the search history before the result of the last `getCommonPrefix` call, to keep it bounded in long segments.
+    // Afterwards, tracebacks of this segment only contain the words after that prefix. N-best lists of this segment only
+    // reach back to that prefix, and their times are shifted by its time.
+    Core::Status cutTracesBeforeCommonPrefix();
+
     // Return the current best n-best list. May contain unstable results.
     Core::Expected<std::vector<Traceback>> getCurrentNBestList(size_t nBestSize);
 
@@ -92,6 +97,9 @@ private:
     Speech::ModelCombination                   modelCombination_;
 
     Core::Status status_;  // Error of the current segment, if any
+
+    Core::Ref<Search::LatticeTrace const> lastCommonPrefix_;  // Result of the last `getCommonPrefix` call in this segment
+    Core::Ref<Search::LatticeTrace const> cutTrace_;          // Where the history of this segment was last cut, if it was
 
     bool   segmentOpen_  = false;  // Whether a `segment` log element is currently open
     size_t segmentIndex_ = 0ul;    // Running index of the current segment, used to identify it in the log

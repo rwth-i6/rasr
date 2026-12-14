@@ -22,10 +22,10 @@ SEGMENT_NAME = "8288-274162-0066"
 def make_config() -> librasr.Configuration:
     config = librasr.Configuration()
     config.set("*.log.channel", "nil")
-    config.set("lib-rasr.corpus.file", str(CORPUS_FILE))
-    config.set("lib-rasr.corpus.audio-dir", str(DATA_DIR))
-    config.set("lib-rasr.corpus.allow-empty-whitelist", "true")
-    config.set("lib-rasr.feature-extractor.feature-extraction.file", str(FLOW_FILE))
+    config.set("corpus.file", str(CORPUS_FILE))
+    config.set("corpus.audio-dir", str(DATA_DIR))
+    config.set("corpus.allow-empty-whitelist", "true")
+    config.set("feature-extractor.feature-extraction.file", str(FLOW_FILE))
     return config
 
 
@@ -203,7 +203,7 @@ class CorpusTest(unittest.TestCase):
 
     def test_corpus_key(self):
         config = make_config()
-        config.set("lib-rasr.corpus-key.template", "<corpus-0>_<speaker>")
+        config.set("corpus-key.template", "<corpus-0>_<speaker>")
         key = librasr.CorpusKey(librasr.Configuration(config, "corpus-key"))
         keys = []
 
@@ -224,7 +224,7 @@ class CorpusTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             librasr.CorpusKey(make_config())  # no template
         config = make_config()
-        config.set("lib-rasr.corpus-key.template", "<speaker>")
+        config.set("corpus-key.template", "<speaker>")
         key = librasr.CorpusKey(librasr.Configuration(config, "corpus-key"))
         with self.assertRaises(ValueError):
             key.resolve()  # outside a traversal

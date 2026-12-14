@@ -18,7 +18,7 @@ def corpus_config(**params: str) -> librasr.Configuration:
     config = librasr.Configuration()
     config.set("*.log.channel", "nil")
     for key, value in params.items():
-        config.set(f"lib-rasr.corpus.{key}", value)
+        config.set(f"corpus.{key}", value)
     config.set_selection("lib-rasr.corpus")
     return config
 
@@ -98,17 +98,17 @@ class ParameterTest(unittest.TestCase):
         config.set("*.log.channel", "nil")
         config.set_selection("lib-rasr.input")
         self.assertEqual(parameter(config), "u16")
-        config.set("lib-rasr.input.sample-type", "f32")
+        config.set("sample-type", "f32")
         self.assertEqual(parameter(config), "f32")
-        config.set("lib-rasr.input.sample-type", "f64")
+        config.set("sample-type", "f64")
         with self.assertRaisesRegex(ValueError, 'invalid value "f64" for parameter "sample-type"'):
             parameter(config)
 
     def test_value_is_read_relative_to_the_selection(self):
         config = librasr.Configuration()
         config.set("*.log.channel", "nil")
-        config.set("lib-rasr.corpus.file", "/data/corpus.xml.gz")
-        config.set("lib-rasr.other.file", "/data/other.xml.gz")
+        config.set("corpus.file", "/data/corpus.xml.gz")
+        config.set("other.file", "/data/other.xml.gz")
         config.set_selection("lib-rasr.other")
         self.assertEqual(CorpusDescription.param_filename(config), "/data/other.xml.gz")
         config.set_selection("lib-rasr.corpus")

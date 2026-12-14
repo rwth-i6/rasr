@@ -24,10 +24,10 @@ SAMPLE_SCALE = 3.0517578125e-05  # "scale" node in feature.flow, 1 / 2**15
 def make_config(flow_file: Path = FLOW_FILE) -> librasr.Configuration:
     config = librasr.Configuration()
     config.set("*.log.channel", "nil")
-    config.set("lib-rasr.corpus.file", str(CORPUS_FILE))
-    config.set("lib-rasr.corpus.audio-dir", str(DATA_DIR))
-    config.set("lib-rasr.corpus.allow-empty-whitelist", "true")
-    config.set("lib-rasr.feature-extractor.feature-extraction.file", str(flow_file))
+    config.set("corpus.file", str(CORPUS_FILE))
+    config.set("corpus.audio-dir", str(DATA_DIR))
+    config.set("corpus.allow-empty-whitelist", "true")
+    config.set("feature-extractor.feature-extraction.file", str(flow_file))
     return config
 
 

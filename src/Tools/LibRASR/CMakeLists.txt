@@ -5,8 +5,8 @@ add_install_library(librasr)
 
 if(${MODULE_PYTHON})
     target_sources(
-        librasr PRIVATE Corpus.cc FeatureExtractor.cc Flow.cc LabelScorer.cc Lexicon.cc Parameter.cc PybindModule.cc Search.cc
-                Tokenizer.cc
+        librasr PRIVATE Configuration.cc Corpus.cc FeatureExtractor.cc Flow.cc LabelScorer.cc Lexicon.cc
+                        Parameter.cc PybindModule.cc Search.cc Tokenizer.cc
     )
 endif()
 

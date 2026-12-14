@@ -371,6 +371,8 @@ Core::Status LexiconfreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegmen
         labelScorer->reset();
     }
 
+    commonPrefixCache_.reset();
+
     // Reset beam to a single empty hypothesis
     beam_.clear();
     beam_.push_back(LabelHypothesis());
@@ -469,12 +471,24 @@ Core::Ref<const LatticeTrace> LexiconfreeRNNTTimesyncBeamSearch::getCommonPrefix
         traces[hypIndex] = beam_[hypIndex].trace;
     }
 
-    RootTraceSearcher searcher(traces);
-    if (not searcher.rootTrace()) {
+    auto prefix = commonPrefixCache_.commonPrefix(traces);
+    if (not prefix) {
         warning("Common prefix of all traces is a sentinel value");
     }
 
-    return Core::Ref<const LatticeTrace>(searcher.rootTrace());
+    return prefix;
+}
+
+void LexiconfreeRNNTTimesyncBeamSearch::cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+    if (not trace) {
+        return;
+    }
+    std::vector<Core::Ref<LatticeTrace>> traces(beam_.size());
+    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+        traces[hypIndex] = beam_[hypIndex].trace;
+    }
+    // The traces belong to the search, which only hands them out as const
+    cutHistoryBefore(const_cast<LatticeTrace&>(*trace), traces);
 }
 
 Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::decodeStep() {
@@ -861,8 +875,8 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
             continue;
         }
 
-        auto denseScores = (*scoreAccessor)->getDenseScores();
-        auto scoreTime   = (*scoreAccessor)->getTime();
+        auto scoreSpan = (*scoreAccessor)->getScores();
+        auto scoreTime = (*scoreAccessor)->getTime();
 
         // Iterate over possible successors (all lemmas)
         for (auto lemmaIt = lemmas.first; lemmaIt != lemmas.second; ++lemmaIt) {
@@ -878,9 +892,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
             auto  transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             Score extScore       = hyp.score;
             if (labelScorers_.front()->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
             }
 
             // Pre-prune based on score before creating extension instance and appending to list
@@ -932,12 +944,12 @@ Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemaini
         {
             Core::StopWatch::Scope readoutTimer(scoreReadoutTimes_[scorerIdx]);
 
-            std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-            std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+            std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+            std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
                 if (scoreAccessors[accessorIdx]) {
-                    denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                    scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                    scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                    scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
                 }
             }
 
@@ -954,10 +966,8 @@ Core::Expected<bool> LexiconfreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemaini
                     continue;
                 }
 
-                auto const& denseScores = denseScoreSpans[contextIdx];
-                ext.score += (denseScores and ext.nextToken < denseScores->size())
-                                     ? (*denseScores)[ext.nextToken]
-                                     : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+                auto const& scoreSpan = scoreSpans[contextIdx];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIdx]);
             }
         }

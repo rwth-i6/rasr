@@ -304,8 +304,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulOnnxLabelSc
 
         verify(scoreCache_.contains(onnxHiddenStateScoringContext));
         auto const& scoreVec         = scoreCache_.get(onnxHiddenStateScoringContext)->get();
-        auto const  timeframe        = onnxHiddenStateScoringContext->labelSeq.size();
-        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, timeframe));
+        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, 0ul));
     }
     contextPreparationTime_.stop();
 

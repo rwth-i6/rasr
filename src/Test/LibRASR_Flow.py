@@ -24,7 +24,7 @@ SAMPLE_SCALE = 3.0517578125e-05  # "scale" node in feature.flow, 1 / 2**15
 def make_data_source(end_time: str) -> librasr.FlowDataSource:
     config = librasr.Configuration()
     config.set("*.log.channel", "nil")
-    config.set("lib-rasr.file", str(FLOW_FILE))
+    config.set("file", str(FLOW_FILE))
     source = librasr.FlowDataSource(config, True)
     source.set_parameter("input-file", str(AUDIO_FILE))
     source.set_parameter("start-time", "0.0")

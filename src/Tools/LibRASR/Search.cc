@@ -172,6 +172,14 @@ void bindSearchAlgorithm(py::module_& module) {
             "Get the stable traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
+            "cut_traces_before_common_prefix",
+            [](SearchAlgorithm& self) { throwOnError(self.cutTracesBeforeCommonPrefix()); },
+            "Drop the search history before the result of the last `get_common_prefix()`, so that it stays bounded in\n"
+            "long segments. Afterwards, tracebacks of this segment only contain the words after that prefix.\n"
+            "For the rest of the segment, the entries of `get_current_n_best_list()` only reach back to that prefix,\n"
+            "and their times are shifted by its time.");
+
+    pySearchAlgorithm.def(
             "get_current_n_best_list",
             [](SearchAlgorithm& self, size_t n) { return valueOrThrow(self.getCurrentNBestList(n)); },
             py::arg("n"),

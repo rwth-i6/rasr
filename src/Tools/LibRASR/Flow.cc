@@ -302,9 +302,11 @@ void bindFlow(py::module_& m) {
                 const Flow::Timestamp& timestamp = self.timestamp();
                 return Flow::DataPtr<Flow::Timestamp>(new Flow::Timestamp(timestamp.startTime(), timestamp.endTime()));
             })
+            // Only the typed overloads: take(DataPtr<Timestamp>&) dispatches between them in C++ and returns false for other
+            // data, which Python would see as a silent no-op. From Python, data always has its concrete class (get_data
+            // returns it), so pybind11 picks the overload and raises TypeError for data of any other type.
             .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowVector>&)) & Speech::Feature::take, py::arg("data").none(false))
-            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowFeature>&)) & Speech::Feature::take, py::arg("data").none(false))
-            .def("take", (bool(Speech::Feature::*)(Flow::DataPtr<Flow::Timestamp>&)) & Speech::Feature::take, py::arg("data").none(false));
+            .def("take", (void(Speech::Feature::*)(Flow::DataPtr<Speech::Feature::FlowFeature>&)) & Speech::Feature::take, py::arg("data").none(false));
 
     py::class_<Flow::AbstractNode>(m, "AbstractNode")
             .def_readonly_static("param_threaded", &Flow::AbstractNode::paramThreaded)

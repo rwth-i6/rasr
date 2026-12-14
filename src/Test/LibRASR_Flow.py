@@ -447,6 +447,13 @@ class FlowTest(unittest.TestCase):
         timestamp.set_start_time(0.25)  # plain timestamps stay writable
         self.assertEqual(timestamp.start_time(), 0.25)
 
+    def test_feature_take_rejects_other_data(self):
+        feature = librasr.Feature(librasr.VectorF32([1.0], 0.0, 0.1))
+        for data in (librasr.VectorF64([2.0]), librasr.Timestamp(0.0, 1.0)):
+            with self.assertRaises(TypeError):
+                feature.take(data)
+        self.assertEqual([list(stream) for stream in feature], [[1.0]])  # unchanged
+
     def test_feature_from_aggregate_has_one_stream_per_vector(self):
         aggregate = librasr.AggregateVectorF32([librasr.VectorF32([1.0, 2.0]), librasr.VectorF32([3.0])], 0.5, 0.6)
         taken = librasr.Feature()

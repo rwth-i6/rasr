@@ -16,6 +16,9 @@
 
 #include "ScoringContext.hh"
 
+#include <Tokenizer/AbstractTokenizer.hh>
+#include <Tokenizer/Module.hh>
+
 namespace Nn {
 
 namespace {
@@ -68,10 +71,33 @@ ForcedSequenceLabelScorer::ForcedSequenceLabelScorer(Core::Configuration const& 
         : Core::Component(config),
           Precursor(config, TransitionPresetType::ALL),
           infinityScore_(paramInfinityScore(config)),
-          targetSequence_() {}
+          targetSequence_(),
+          tokenizer_() {
+    // The tokenizer is optional: without it, the target sequence can only be set as label indices
+    auto const& tokenizerFactory = Tokenizer::Module::instance().tokenizerFactory();
+    auto        tokenizerConfig  = select("tokenizer");
+    if (not tokenizerFactory.paramTokenizerType(tokenizerConfig).empty()) {
+        auto created = tokenizerFactory.createTokenizer(tokenizerConfig);
+        if (not created) {
+            criticalError("Failed to create the tokenizer: %s", created.error().message().c_str());
+        }
+        else {
+            tokenizer_ = std::move(*created);
+        }
+    }
+}
 
 void ForcedSequenceLabelScorer::setTargetSequence(std::vector<LabelIndex> const& targetSequence) {
     targetSequence_ = std::make_shared<std::vector<LabelIndex> const>(targetSequence);
+}
+
+Core::Status ForcedSequenceLabelScorer::setTargetText(std::string const& text) {
+    if (not tokenizer_) {
+        return Core::Status(Core::StatusCode::FailedPrecondition, "No tokenizer configured, set `tokenizer.type` to set the target sequence from a text");
+    }
+    auto ids = TRY(tokenizer_->encode(text));
+    setTargetSequence(std::vector<LabelIndex>(ids.begin(), ids.end()));
+    return Core::Status();
 }
 
 Core::Expected<ScoringContextRef> ForcedSequenceLabelScorer::getInitialScoringContext() {

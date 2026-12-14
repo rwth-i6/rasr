@@ -17,10 +17,15 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "LabelScorer.hh"
 #include "ScoreAccessor.hh"
+
+namespace Tokenizer {
+class AbstractTokenizer;
+}  // namespace Tokenizer
 
 namespace Nn {
 
@@ -79,6 +84,10 @@ public:
     // Set the label sequence that the following segments are forced to (without sentence end and nonwords)
     void setTargetSequence(std::vector<LabelIndex> const& targetSequence);
 
+    // Set the target sequence from a text, tokenized with the tokenizer of the `tokenizer` sub-component, whose token
+    // ids must be the label indices. Fails if no tokenizer is configured or the text can't be tokenized.
+    Core::Status setTargetText(std::string const& text);
+
     // No inputs needed, the scores only depend on the target sequence
     Core::Status signalNoMoreFeatures() override {
         return Core::Status();
@@ -104,6 +113,7 @@ protected:
 private:
     Score                                          infinityScore_;
     std::shared_ptr<std::vector<LabelIndex> const> targetSequence_;
+    std::shared_ptr<Tokenizer::AbstractTokenizer>  tokenizer_;  // Only set if configured
 };
 
 }  // namespace Nn

@@ -1497,7 +1497,9 @@ candidate outputs. Hypotheses with an infinite score cannot become the result.
 
 The target sequence (label indices, without sentence end and nonwords) is set per segment from Python via
 ``ForcedSequenceLabelScorer.set_target_sequence`` before the features of the segment are passed (e.g. before
-``recognize_segment``). It is kept until it is replaced.
+``recognize_segment``). It is kept until it is replaced. Alternatively, ``ForcedSequenceLabelScorer.set_target_text``
+sets it from a text, tokenized with the :doc:`tokenizer <tokenizer>` configured in the ``tokenizer`` sub-component of
+the label scorer, whose token ids must be the label indices.
 
 The output length limits of the search must allow the whole target sequence. In the time-synchronous searches:
 
@@ -1512,6 +1514,8 @@ Parameters:
 
 * ``infinity-score`` (float): score of labels that deviate from the target sequence. Default: the maximal score value,
   which counts as infinite.
+* ``tokenizer`` (sub-component, optional): tokenizer for ``set_target_text``, see :doc:`tokenizer`. Only created if
+  ``tokenizer.type`` is set.
 * Default :ref:`transition-preset <Transition types and presets>`: ``all``.
 
 It provides :ref:`sparse scores <Label scorers>` (only the next label of the target sequence), so the lexicon-free

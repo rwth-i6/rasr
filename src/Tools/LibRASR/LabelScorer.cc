@@ -248,4 +248,11 @@ void bindLabelScorer(py::module_& module) {
             py::arg("target_sequence"),
             "Set the label indices (without sentence end and nonwords) that the following segments are forced to.\n"
             "Call before passing the features of the segment, e.g. before `recognize_segment`; the sequence is kept until it is replaced.");
+
+    pyForcedSequenceLabelScorer.def(
+            "set_target_text",
+            [](Nn::ForcedSequenceLabelScorer& self, std::string const& text) { throwOnError(self.setTargetText(text)); },
+            py::arg("text"),
+            "Like `set_target_sequence`, but tokenizes the text with the tokenizer of the label scorer's `tokenizer` sub-component.\n"
+            "Raises a `RuntimeError` if no tokenizer is configured or the text can't be tokenized."),
 }

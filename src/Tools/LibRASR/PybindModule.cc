@@ -20,6 +20,9 @@ PYBIND11_MODULE(librasr, m) {
     static DummyApplication app;
 
     m.doc() = "RASR python module";
+    bindConfiguration(m);
+
+    // Defined after Configuration is registered, so that its signature names the Python class.
     m.def(
             "init_logging",
             [](Core::Configuration const& config) {
@@ -27,8 +30,6 @@ PYBIND11_MODULE(librasr, m) {
             },
             py::arg("config"),
             "Initialize RASR logging from config. Call directly after importing librasr, before creating other RASR objects.");
-
-    bindConfiguration(m);
 
     py::class_<AllophoneStateFsaBuilder> pyFsaBuilder(m, "AllophoneStateFsaBuilder");
     pyFsaBuilder.def(py::init<const Core::Configuration&>());

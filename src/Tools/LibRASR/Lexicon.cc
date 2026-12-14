@@ -41,6 +41,18 @@ void bindLexicon(py::module_& m) {
     py::class_<Bliss::Symbol::Equality>(symbol, "Equality")
             .def("__call__", &Bliss::Symbol::Equality::operator(), py::is_operator());
 
+    // Registered before the classes whose methods take or return them: pybind11 names a type in a signature by its
+    // Python class only if that class is registered when .def() runs (otherwise by its C++ name, which type checkers
+    // and pybind11-stubgen cannot resolve).
+    py::class_<Bliss::Token>                                                                    token(m, "Token");
+    py::class_<Bliss::SyntacticToken, Bliss::Token>                                             syntacticToken(m, "SyntacticToken");
+    py::class_<Bliss::Pronunciation, std::unique_ptr<Bliss::Pronunciation, py::nodelete>>       pronunciation(m, "Pronunciation");
+    py::class_<Bliss::LemmaPronunciation>                                                       lemmaPronunciation(m, "LemmaPronunciation");
+    py::class_<Bliss::PhonemeInventory, Core::Ref<Bliss::PhonemeInventory>>                     phonemeInventory(m, "PhonemeInventory");
+    py::class_<Fsa::Alphabet, Core::Ref<Fsa::Alphabet>>                                         alphabet(m, "Alphabet");
+    py::class_<Bliss::TokenAlphabet, Fsa::Alphabet, Core::Ref<Bliss::TokenAlphabet>>            tokenAlphabet(m, "TokenAlphabet", py::multiple_inheritance());
+    py::class_<Bliss::PhonemeAlphabet, Bliss::TokenAlphabet, Core::Ref<Bliss::PhonemeAlphabet>> phonemeAlphabet(m, "PhonemeAlphabet", py::multiple_inheritance());
+
     py::class_<Bliss::OrthographicFormList>(m, "OrthographicFormList")
             .def(py::init<>())
             .def(py::init<const Bliss::Symbol*, const Bliss::Symbol*>())
@@ -61,7 +73,7 @@ void bindLexicon(py::module_& m) {
             .def("__len__", &Bliss::SyntacticTokenSequence::size)
             .def("__getitem__", &Bliss::SyntacticTokenSequence::operator[], py::is_operator());
 
-    py::class_<Bliss::Token>(m, "Token")
+    token
             .def("symbol", &Bliss::Token::symbol)
             .def("id", &Bliss::Token::id)
             .def_readonly_static("invalid_id", &Bliss::Token::invalidId);
@@ -84,7 +96,6 @@ void bindLexicon(py::module_& m) {
             .def("to_lemma_pronunciation", &Bliss::Lemma::PronunciationIterator::operator const Bliss::LemmaPronunciation*)
             .def("__next__", &Bliss::Lemma::PronunciationIterator::operator++, py::return_value_policy::reference_internal, py::is_operator());
 
-    py::class_<Bliss::Pronunciation, std::unique_ptr<Bliss::Pronunciation, py::nodelete>> pronunciation(m, "Pronunciation");
     pronunciation
             .def("num_lemmas", &Bliss::Pronunciation::nLemmas)
             .def("format", &Bliss::Pronunciation::format)
@@ -107,7 +118,7 @@ void bindLexicon(py::module_& m) {
             .def("__call__", (bool(Bliss::Pronunciation::Equality::*)(const Bliss::Phoneme::Id*, const Bliss::Phoneme::Id*) const) & Bliss::Pronunciation::Equality::operator(), py::is_operator())
             .def("__call__", (bool(Bliss::Pronunciation::Equality::*)(const Bliss::Pronunciation*, const Bliss::Pronunciation*) const) & Bliss::Pronunciation::Equality::operator(), py::is_operator());
 
-    py::class_<Bliss::LemmaPronunciation>(m, "LemmaPronunciation")
+    lemmaPronunciation
             .def("id", &Bliss::LemmaPronunciation::id)
             .def("lemma", &Bliss::LemmaPronunciation::lemma, py::return_value_policy::reference_internal)
             .def("pronunciation", &Bliss::LemmaPronunciation::pronunciation, py::return_value_policy::reference_internal)
@@ -117,7 +128,7 @@ void bindLexicon(py::module_& m) {
             .def("next_for_this_lemma", &Bliss::LemmaPronunciation::nextForThisLemma, py::return_value_policy::reference_internal)
             .def("next_for_this_pronunciation", &Bliss::LemmaPronunciation::nextForThisPronunciation, py::return_value_policy::reference_internal);
 
-    py::class_<Bliss::SyntacticToken, Bliss::Token>(m, "SyntacticToken")
+    syntacticToken
             .def("num_lemmas", &Bliss::SyntacticToken::nLemmas)
             .def("class_emission_score", &Bliss::SyntacticToken::classEmissionScore);
 
@@ -128,7 +139,7 @@ void bindLexicon(py::module_& m) {
             .def("is_context_dependent", &Bliss::Phoneme::isContextDependent)
             .def_readonly_static("term", &Bliss::Phoneme::term);
 
-    py::class_<Bliss::PhonemeInventory, Core::Ref<Bliss::PhonemeInventory>>(m, "PhonemeInventory")
+    phonemeInventory
             .def(py::init<>())
             .def("num_phonemes", &Bliss::PhonemeInventory::nPhonemes)
             .def("phoneme", (const Bliss::Phoneme* (Bliss::PhonemeInventory::*)(const std::string&) const) & Bliss::PhonemeInventory::phoneme, py::return_value_policy::reference_internal)
@@ -147,7 +158,6 @@ void bindLexicon(py::module_& m) {
                 file.close();
             });
 
-    py::class_<Fsa::Alphabet, Core::Ref<Fsa::Alphabet>> alphabet(m, "Alphabet");
     alphabet
             .def("special_symbol", &Fsa::Alphabet::specialSymbol)
             .def("special_index", &Fsa::Alphabet::specialIndex)
@@ -175,7 +185,7 @@ void bindLexicon(py::module_& m) {
             .def("to_label_id", (Fsa::LabelId(Fsa::Alphabet::const_iterator::*)() const) & Fsa::Alphabet::const_iterator::operator Fsa::LabelId)
             .def("__next__", &Fsa::Alphabet::const_iterator::operator++, py::return_value_policy::reference_internal, py::is_operator());
 
-    py::class_<Bliss::TokenAlphabet, Fsa::Alphabet, Core::Ref<Bliss::TokenAlphabet>>(m, "TokenAlphabet", py::multiple_inheritance())
+    tokenAlphabet
             .def("symbol", &Bliss::TokenAlphabet::symbol)
             .def("index", (Fsa::LabelId(Bliss::TokenAlphabet::*)(const std::string&) const) & Bliss::TokenAlphabet::index)
             .def("index", (Fsa::LabelId(Bliss::TokenAlphabet::*)(const Bliss::Token*) const) & Bliss::TokenAlphabet::index)
@@ -192,7 +202,7 @@ void bindLexicon(py::module_& m) {
                 file.close();
             });
 
-    py::class_<Bliss::PhonemeAlphabet, Bliss::TokenAlphabet, Core::Ref<Bliss::PhonemeAlphabet>>(m, "PhonemeAlphabet", py::multiple_inheritance())
+    phonemeAlphabet
             .def("phoneme_inventory", &Bliss::PhonemeAlphabet::phonemeInventory, py::return_value_policy::take_ownership)
             .def("phoneme", &Bliss::PhonemeAlphabet::phoneme, py::return_value_policy::reference_internal)
             .def("symbol", &Bliss::PhonemeAlphabet::symbol)

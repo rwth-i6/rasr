@@ -96,20 +96,39 @@ public:
 };
 
 void bindCorpus(py::module_& m) {
-    py::class_<Bliss::NamedCorpusEntity>(m, "NamedCorpusEntity")
-            .def("parent", &Bliss::NamedCorpusEntity::parent, py::return_value_policy::reference_internal)
-            .def("set_parent", &Bliss::NamedCorpusEntity::setParent, py::keep_alive<1, 2>())
-            .def("name", &Bliss::NamedCorpusEntity::name, py::return_value_policy::reference_internal)
-            .def("full_name", &Bliss::NamedCorpusEntity::fullName)
-            .def("set_name", &Bliss::NamedCorpusEntity::setName)
-            .def("set_remove_prefix", &Bliss::NamedCorpusEntity::setRemovePrefix)
-            .def("is_anonymous", &Bliss::NamedCorpusEntity::isAnonymous);
+    // Register every class and enum before defining any method: pybind11 writes a signature when .def() runs, and
+    // names a parameter or return type by its Python class only if that class is registered by then (otherwise by its
+    // C++ name, which type checkers and pybind11-stubgen cannot resolve). The sign_on(DataSource) overload of
+    // SpeechCorpusVisitor is defined in Flow.cc, where DataSource is registered.
+    py::class_<Bliss::NamedCorpusEntity>                           namedCorpusEntity(m, "NamedCorpusEntity");
+    py::class_<Bliss::ParentEntity, Bliss::NamedCorpusEntity>      parentEntity(m, "ParentEntity");
+    py::class_<Bliss::Speaker, Bliss::NamedCorpusEntity>           speaker(m, "Speaker");
+    py::class_<Bliss::AcousticCondition, Bliss::NamedCorpusEntity> acousticCondition(m, "AcousticCondition");
+    py::class_<Bliss::CorpusSection, Bliss::ParentEntity>          corpusSection(m, "CorpusSection");
+    py::class_<Bliss::Corpus, Bliss::CorpusSection>                corpus(m, "Corpus");
+    py::class_<Bliss::Recording, Bliss::CorpusSection>             recording(m, "Recording");
+    py::class_<Bliss::Segment, Bliss::ParentEntity>                segment(m, "Segment");
+    py::class_<Bliss::SpeechSegment, Bliss::Segment>               speechSegment(m, "SpeechSegment");
+    py::class_<Bliss::SegmentVisitor>                              segmentVisitor(m, "SegmentVisitor");
+    py::class_<Bliss::CorpusVisitor, Bliss::SegmentVisitor>        blissCorpusVisitor(m, "BlissCorpusVisitor");
+    py::class_<Bliss::CorpusDescription>                           corpusDescription(m, "CorpusDescription");
+    py::class_<Core::StringExpression>                             stringExpression(m, "StringExpression");
 
-    py::class_<Bliss::Speaker, Bliss::NamedCorpusEntity> speaker(m, "Speaker");
-    speaker
-            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>())
-            .def("gender", &Bliss::Speaker::gender)
-            .def("set_parent", &Bliss::Speaker::setParent, py::keep_alive<1, 2>());
+    py::class_<Bliss::CorpusKey, Core::Ref<Bliss::CorpusKey>> corpusKey(
+            m, "CorpusKey",
+            "A key built from corpus names by the expression in its \"template\" parameter, e.g. \"<corpus-0>_<speaker>\". "
+            "Sign it on to a SpeechCorpusVisitor, which sets the variables (corpus-0, recording-index, segment, speaker, "
+            "...) during the traversal; resolve() then gives the key for the current segment.");
+
+    py::class_<Bliss::CorpusDescriptionParser> corpusDescriptionParser(m, "CorpusDescriptionParser");
+
+    py::class_<Speech::CorpusVisitor, Bliss::CorpusVisitor, PyCorpusVisitor> speechCorpusVisitor(
+            m, "SpeechCorpusVisitor", py::multiple_inheritance(),
+            "Drives corpus traversal and the processors and data sources signed on to it. Override enter_corpus, enter_recording, visit_speech_segment, ... in a subclass; call the base method to keep driving the signed-on processors. The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need (name(), orth(), start(), ...) instead of storing the object.");
+
+    py::class_<Speech::CorpusProcessor, PyCorpusProcessor> corpusProcessor(
+            m, "CorpusProcessor",
+            "Base class for algorithms driven by a SpeechCorpusVisitor; override its callbacks in a subclass and call sign_on(visitor). The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need instead of storing the object.");
 
     py::enum_<Bliss::Speaker::Gender>(speaker, "Gender")
             .value("unknown", Bliss::Speaker::Gender::unknown)
@@ -118,15 +137,35 @@ void bindCorpus(py::module_& m) {
             .value("num_genders", Bliss::Speaker::Gender::nGenders)
             .export_values();
 
-    py::class_<Bliss::AcousticCondition, Bliss::NamedCorpusEntity>(m, "AcousticCondition")
+    py::enum_<Bliss::Segment::Type>(segment, "Type")
+            .value("type_speech", Bliss::Segment::Type::typeSpeech)
+            .value("type_other", Bliss::Segment::Type::typeOther)
+            .value("num_types", Bliss::Segment::Type::nTypes)
+            .export_values();
+
+    namedCorpusEntity
+            .def("parent", &Bliss::NamedCorpusEntity::parent, py::return_value_policy::reference_internal)
+            .def("set_parent", &Bliss::NamedCorpusEntity::setParent, py::keep_alive<1, 2>())
+            .def("name", &Bliss::NamedCorpusEntity::name, py::return_value_policy::reference_internal)
+            .def("full_name", &Bliss::NamedCorpusEntity::fullName)
+            .def("set_name", &Bliss::NamedCorpusEntity::setName)
+            .def("set_remove_prefix", &Bliss::NamedCorpusEntity::setRemovePrefix)
+            .def("is_anonymous", &Bliss::NamedCorpusEntity::isAnonymous);
+
+    speaker
+            .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>())
+            .def("gender", &Bliss::Speaker::gender)
+            .def("set_parent", &Bliss::Speaker::setParent, py::keep_alive<1, 2>());
+
+    acousticCondition
             .def(py::init<Bliss::ParentEntity*>(), py::keep_alive<1, 2>())
             .def("set_parent", &Bliss::AcousticCondition::setParent, py::keep_alive<1, 2>());
 
-    py::class_<Bliss::ParentEntity, Bliss::NamedCorpusEntity>(m, "ParentEntity")
+    parentEntity
             .def("is_name_reserved", &Bliss::ParentEntity::isNameReserved)
             .def("reserve_name", &Bliss::ParentEntity::reserveName);
 
-    py::class_<Bliss::CorpusSection, Bliss::ParentEntity>(m, "CorpusSection")
+    corpusSection
             .def(py::init<Bliss::CorpusSection*>(), py::keep_alive<1, 2>())
             .def("parent", &Bliss::CorpusSection::parent, py::return_value_policy::reference_internal)
             .def("level", &Bliss::CorpusSection::level)
@@ -135,10 +174,10 @@ void bindCorpus(py::module_& m) {
             .def("condition", &Bliss::CorpusSection::condition, py::return_value_policy::reference_internal)
             .def("default_condition", &Bliss::CorpusSection::defaultCondition, py::return_value_policy::reference_internal);
 
-    py::class_<Bliss::Corpus, Bliss::CorpusSection>(m, "Corpus")
+    corpus
             .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>());
 
-    py::class_<Bliss::Recording, Bliss::CorpusSection>(m, "Recording")
+    recording
             .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>())
             .def("audio", &Bliss::Recording::audio, py::return_value_policy::reference_internal)
             .def("set_audio", &Bliss::Recording::setAudio)
@@ -147,7 +186,6 @@ void bindCorpus(py::module_& m) {
             .def("duration", &Bliss::Recording::duration)
             .def("set_duration", &Bliss::Recording::setDuration);
 
-    py::class_<Bliss::Segment, Bliss::ParentEntity> segment(m, "Segment");
     segment
             .def(py::init<Bliss::Segment::Type, Bliss::Recording*>(), py::keep_alive<1, 3>())
             .def("recording", &Bliss::Segment::recording, py::return_value_policy::reference_internal)
@@ -165,13 +203,7 @@ void bindCorpus(py::module_& m) {
             .def("set_condition", &Bliss::Segment::setCondition, py::keep_alive<1, 2>())
             .def("accept", &Bliss::Segment::accept);
 
-    py::enum_<Bliss::Segment::Type>(segment, "Type")
-            .value("type_speech", Bliss::Segment::Type::typeSpeech)
-            .value("type_other", Bliss::Segment::Type::typeOther)
-            .value("num_types", Bliss::Segment::Type::nTypes)
-            .export_values();
-
-    py::class_<Bliss::SpeechSegment, Bliss::Segment>(m, "SpeechSegment")
+    speechSegment
             .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>())
             .def("orth", &Bliss::SpeechSegment::orth, py::return_value_policy::reference_internal)
             .def("set_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setOrth(Bliss::Orthography::fromRaw(o).str()); })
@@ -183,17 +215,17 @@ void bindCorpus(py::module_& m) {
             .def("set_speaker", &Bliss::SpeechSegment::setSpeaker, py::keep_alive<1, 2>())
             .def("accept", &Bliss::SpeechSegment::accept);
 
-    py::class_<Bliss::SegmentVisitor>(m, "SegmentVisitor")
+    segmentVisitor
             .def("visit_segment", &Bliss::SegmentVisitor::visitSegment)
             .def("visit_speech_segment", &Bliss::SegmentVisitor::visitSpeechSegment);
 
-    py::class_<Bliss::CorpusVisitor, Bliss::SegmentVisitor>(m, "BlissCorpusVisitor")
+    blissCorpusVisitor
             .def("enter_recording", &Bliss::CorpusVisitor::enterRecording)
             .def("leave_recording", &Bliss::CorpusVisitor::leaveRecording)
             .def("enter_corpus", &Bliss::CorpusVisitor::enterCorpus)
             .def("leave_corpus", &Bliss::CorpusVisitor::leaveCorpus);
 
-    py::class_<Bliss::CorpusDescription>(m, "CorpusDescription")
+    corpusDescription
             .def(py::init<const Core::Configuration&>())
             .def("file", &Bliss::CorpusDescription::file, py::return_value_policy::reference_internal)
             .def("accept", &Bliss::CorpusDescription::accept, py::keep_alive<1, 2>())
@@ -217,7 +249,7 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_python_segment_order_mod_name", &Bliss::CorpusDescription::paramPythonSegmentOrderModName)
             .def_readonly_static("param_python_segment_order_config", &Bliss::CorpusDescription::paramPythonSegmentOrderConfig);
 
-    py::class_<Core::StringExpression>(m, "StringExpression")
+    stringExpression
             .def(py::init<>())
             .def("is_constant", &Core::StringExpression::isConstant)
             .def("has_variable", &Core::StringExpression::hasVariable)
@@ -227,11 +259,7 @@ void bindCorpus(py::module_& m) {
             .def("clear", (bool(Core::StringExpression::*)(const std::string&)) & Core::StringExpression::clear)
             .def("clear", (void(Core::StringExpression::*)()) & Core::StringExpression::clear);
 
-    py::class_<Bliss::CorpusKey, Core::Ref<Bliss::CorpusKey>>(
-            m, "CorpusKey",
-            "A key built from corpus names by the expression in its \"template\" parameter, e.g. \"<corpus-0>_<speaker>\". "
-            "Sign it on to a SpeechCorpusVisitor, which sets the variables (corpus-0, recording-index, segment, speaker, "
-            "...) during the traversal; resolve() then gives the key for the current segment.")
+    corpusKey
             .def(py::init([](const Core::Configuration& config) {
                      // CorpusKey's constructor ends the process with criticalError on an empty template
                      if (Bliss::CorpusKey::paramTemplate(config).empty()) {
@@ -254,7 +282,7 @@ void bindCorpus(py::module_& m) {
                     "The key for the current corpus position. Raises ValueError outside a traversal, when the template's variables are not set.")
             .def_readonly_static("param_template", &Bliss::CorpusKey::paramTemplate);
 
-    py::class_<Bliss::CorpusDescriptionParser>(m, "CorpusDescriptionParser")
+    corpusDescriptionParser
             .def(py::init<const Core::Configuration&>())
             .def("accept", &Bliss::CorpusDescriptionParser::accept, py::keep_alive<1, 3>())
             .def_readonly_static("param_audio_dir", &Bliss::CorpusDescriptionParser::paramAudioDir)
@@ -264,8 +292,7 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_gemenize_transcriptions", &Bliss::CorpusDescriptionParser::paramGemenizeTranscriptions)
             .def_readonly_static("param_progress", &Bliss::CorpusDescriptionParser::paramProgress);
 
-    py::class_<Speech::CorpusVisitor, Bliss::CorpusVisitor, PyCorpusVisitor>(m, "SpeechCorpusVisitor", py::multiple_inheritance(),
-                                                                             "Drives corpus traversal and the processors and data sources signed on to it. Override enter_corpus, enter_recording, visit_speech_segment, ... in a subclass; call the base method to keep driving the signed-on processors. The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need (name(), orth(), start(), ...) instead of storing the object.")
+    speechCorpusVisitor
             .def(py::init<const Core::Configuration&>())
             .def("enter_corpus", &PublicCorpusVisitor::enterCorpus)
             .def("leave_corpus", &PublicCorpusVisitor::leaveCorpus)
@@ -279,17 +306,10 @@ void bindCorpus(py::module_& m) {
                     py::keep_alive<1, 2>())
             .def(
                     "sign_on",
-                    [](Speech::CorpusVisitor& self, Speech::DataSource& dataSource) {
-                        self.signOn(std::shared_ptr<Speech::DataSource>(&dataSource, [](Speech::DataSource*) {}));
-                    },
-                    py::keep_alive<1, 2>())
-            .def(
-                    "sign_on",
                     static_cast<void (Speech::CorpusVisitor::*)(Core::Ref<Bliss::CorpusKey>)>(&Speech::CorpusVisitor::signOn),
                     py::keep_alive<1, 2>());
 
-    py::class_<Speech::CorpusProcessor, PyCorpusProcessor>(m, "CorpusProcessor",
-                                                           "Base class for algorithms driven by a SpeechCorpusVisitor; override its callbacks in a subclass and call sign_on(visitor). The Corpus, Recording and Segment objects passed to the callbacks are owned by the corpus parser and are only valid during the call: copy what you need instead of storing the object.")
+    corpusProcessor
             .def(py::init<const Core::Configuration&>())
             .def("sign_on", &Speech::CorpusProcessor::signOn, py::keep_alive<2, 1>())
             .def("enter_corpus", &Speech::CorpusProcessor::enterCorpus)

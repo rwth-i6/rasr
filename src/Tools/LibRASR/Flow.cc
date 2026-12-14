@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <pybind11/complex.h>
+#include <pybind11/functional.h>
 #include <pybind11/stl.h>
 
 // Before any Flow header: declares the Core::BinaryStream operators for std::complex that
@@ -35,6 +36,7 @@
 #include <Flow/Registry.hh>
 #include <Flow/TypedAggregate.hh>
 #include <Flow/Vector.hh>
+#include <Speech/CorpusVisitor.hh>
 #include <Speech/Module.hh>
 
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
@@ -171,6 +173,11 @@ void bindFlowVector(py::module_& m, const char* name) {
 }  // namespace
 
 void bindFlow(py::module_& m) {
+    // Registered before Data, whose datatype() returns it: pybind11 names a type in a signature by its Python class
+    // only if that class is registered when .def() runs.
+    py::class_<Flow::Datatype>(m, "Datatype")
+            .def("name", &Flow::Datatype::name, py::return_value_policy::reference_internal);
+
     py::class_<Flow::Data, Flow::DataPtr<Flow::Data>>(m, "Data")
             .def(py::init<>())
             .def(py::init<const Flow::Data&>())
@@ -182,9 +189,6 @@ void bindFlow(py::module_& m) {
             .def("is_sentinel", [](const Flow::Data& self) { return Flow::Data::isSentinel(&self); })
             .def("is_same_object", [](Flow::Data& self, const Flow::Data* data) { return &self == data; })
             .def("datatype", &Flow::Data::datatype, py::return_value_policy::reference_internal);
-
-    py::class_<Flow::Datatype>(m, "Datatype")
-            .def("name", &Flow::Datatype::name, py::return_value_policy::reference_internal);
 
     py::class_<Flow::Link>(m, "Link")
             .def("clear", &Flow::Link::clear)
@@ -439,4 +443,15 @@ void bindFlow(py::module_& m) {
             .def("set_progress_indication", &Speech::DataSource::setProgressIndication)
             .def("get_data", &getData<Speech::DataSource>, py::arg("port"), getDataDoc)
             .def("get_data", [](Speech::DataSource& self) { return getData(self, self.mainPortId()); }, "get_data on the main port.");
+
+    // SpeechCorpusVisitor (Corpus.cc) is bound before Flow, so its sign_on(DataSource) overload is defined here, after
+    // DataSource is registered; defined in Corpus.cc, its signature would name the C++ type Speech::DataSource.
+    py::reinterpret_borrow<py::class_<Speech::CorpusVisitor>>(py::type::of<Speech::CorpusVisitor>())
+            .def(
+                    "sign_on",
+                    [](Speech::CorpusVisitor& self, Speech::DataSource& dataSource) {
+                        // the visitor holds a shared_ptr; keep_alive ties the Python-owned DataSource to the visitor
+                        self.signOn(std::shared_ptr<Speech::DataSource>(&dataSource, [](Speech::DataSource*) {}));
+                    },
+                    py::arg("data_source"), py::keep_alive<1, 2>());
 }

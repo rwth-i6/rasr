@@ -35,10 +35,10 @@
 namespace Nn {
 
 OnnxHiddenStateScoringContext::OnnxHiddenStateScoringContext()
-        : labelSeq(), hiddenState(), requiresFinalize(false) {}
+        : labelHistory(), hiddenState(), requiresFinalize(false) {}
 
-OnnxHiddenStateScoringContext::OnnxHiddenStateScoringContext(std::vector<LabelIndex> const& labelSeq, Onnx::OnnxNamedValuesRef state, bool requiresFinalize)
-        : labelSeq(labelSeq), hiddenState(state), requiresFinalize(requiresFinalize) {}
+OnnxHiddenStateScoringContext::OnnxHiddenStateScoringContext(BoundedLabelHistory labelHistory, Onnx::OnnxNamedValuesRef state, bool requiresFinalize)
+        : labelHistory(std::move(labelHistory)), hiddenState(state), requiresFinalize(requiresFinalize) {}
 
 bool OnnxHiddenStateScoringContext::isEqual(ScoringContextRef const& other) const {
     auto* otherPtr = dynamic_cast<OnnxHiddenStateScoringContext const*>(other.get());
@@ -46,11 +46,11 @@ bool OnnxHiddenStateScoringContext::isEqual(ScoringContextRef const& other) cons
         return false;
     }
 
-    return labelSeqEqual(labelSeq, otherPtr->labelSeq);
+    return labelHistory == otherPtr->labelHistory;
 }
 
 size_t OnnxHiddenStateScoringContext::hash() const {
-    return labelSeqHash(labelSeq);
+    return labelHistory.hash();
 }
 
 typedef Core::Ref<OnnxHiddenStateScoringContext const> OnnxHiddenStateScoringContextRef;
@@ -85,6 +85,15 @@ const Core::ParameterInt StatefulOnnxLabelScorer::paramMaxCachedScores(
         "max-cached-score-vectors",
         "Maximum size of cache that maps scoring contexts to scores. This prevents memory overflow in case of very long audio segments.",
         10000);
+
+const Core::ParameterInt StatefulOnnxLabelScorer::paramExactHistoryLength(
+        "exact-history-length",
+        "Number of most recent labels a scoring context stores exactly; older labels are only kept as a chained 64-bit hash. "
+        "Two scoring contexts are treated as equal if their histories have the same length, the same recent labels and the same hash of the older labels. "
+        "Bounds the memory of a scoring context independently of the segment length. "
+        "Set it larger than the number of labels in any segment for an exact comparison of the whole history.",
+        16,
+        1);
 
 // The hidden states and the scores output are not part of the IO specs; they are handled by `Onnx::OnnxInitUpdateScoreBundle`.
 // The scorer takes nothing but hidden states, so it has no IO spec of its own.
@@ -134,6 +143,7 @@ StatefulOnnxLabelScorer::StatefulOnnxLabelScorer(Core::Configuration const& conf
           silenceUpdatesHistory_(paramSilenceUpdatesHistory(config)),
           loopUpdatesHistory_(paramLoopUpdatesHistory(config)),
           maxBatchSize_(paramMaxBatchSize(config)),
+          exactHistoryLength_(paramExactHistoryLength(config)),
           initUpdateScoreBundle_(config, modelCache, stateInitializerModelIoSpec, stateUpdaterModelIoSpec, {}),
           initialHiddenState_(),
           encoderStatesValue_(),
@@ -188,11 +198,10 @@ Core::Expected<ScoringContextRef> StatefulOnnxLabelScorer::extendedScoringContex
     }
 
     OnnxHiddenStateScoringContextRef onnxHiddenStateScoringContext(dynamic_cast<OnnxHiddenStateScoringContext const*>(scoringContext.get()));
-    std::vector<LabelIndex>          newLabelSeq(onnxHiddenStateScoringContext->labelSeq);
-    newLabelSeq.push_back(nextToken);
+    BoundedLabelHistory              newLabelHistory(onnxHiddenStateScoringContext->labelHistory, nextToken, exactHistoryLength_);
 
     // Re-use previous hidden-state but mark that finalization (i.e. hidden-state update) is required
-    auto newScoringContext = Core::ref(new OnnxHiddenStateScoringContext(std::move(newLabelSeq), onnxHiddenStateScoringContext->hiddenState, true));
+    auto newScoringContext = Core::ref(new OnnxHiddenStateScoringContext(std::move(newLabelHistory), onnxHiddenStateScoringContext->hiddenState, true));
 
     auto hiddenState = stateCache_.get(newScoringContext);
     if (hiddenState) {
@@ -323,7 +332,7 @@ Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateSco
     // Fetched before the timed block below because it runs a session of its own
     Onnx::OnnxNamedValuesRef initialHiddenState;
     for (auto const& scoringContext : scoringContextBatch) {
-        if (scoringContext->labelSeq.empty()) {
+        if (scoringContext->labelHistory.empty()) {
             initialHiddenState = TRY(computeInitialHiddenState());
             break;
         }
@@ -337,7 +346,7 @@ Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateSco
         Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
         hiddenStates.reserve(scoringContextBatch.size());
         for (auto const& scoringContext : scoringContextBatch) {
-            hiddenStates.push_back(scoringContext->labelSeq.empty()
+            hiddenStates.push_back(scoringContext->labelHistory.empty()
                                            ? initialHiddenState
                                            : (*stateCache_.get(scoringContext)).get());
         }
@@ -392,8 +401,8 @@ Core::Status StatefulOnnxLabelScorer::cacheStates(std::vector<OnnxHiddenStateSco
         else {
             hiddenStates.push_back(TRY(computeInitialHiddenState()));
         }
-        verify(not scoringContext->labelSeq.empty());
-        nextTokens.push_back(scoringContext->labelSeq.back());
+        verify(not scoringContext->labelHistory.empty());
+        nextTokens.push_back(scoringContext->labelHistory.back());
     }
 
     // If no scoring contexts need finalization, nothing has to be done

@@ -35,15 +35,16 @@ namespace Nn {
 /*
  * Scoring context consisting of a hidden state.
  * Assumes that two hidden states are equal if and only if they were created
- * from the same label history.
+ * from the same label history. The history is a `BoundedLabelHistory`: only its most recent
+ * `exact-history-length` labels are compared exactly, older labels by a 64-bit hash.
  */
 struct OnnxHiddenStateScoringContext : public ScoringContext {
-    std::vector<LabelIndex>          labelSeq;  // Used for hashing
+    BoundedLabelHistory              labelHistory;  // Used for hashing
     mutable Onnx::OnnxNamedValuesRef hiddenState;
     mutable bool                     requiresFinalize;
 
     OnnxHiddenStateScoringContext();
-    OnnxHiddenStateScoringContext(std::vector<LabelIndex> const& labelSeq, Onnx::OnnxNamedValuesRef state, bool requiresFinalize);
+    OnnxHiddenStateScoringContext(BoundedLabelHistory labelHistory, Onnx::OnnxNamedValuesRef state, bool requiresFinalize);
 
     bool   isEqual(ScoringContextRef const& other) const override;
     size_t hash() const override;
@@ -100,11 +101,13 @@ private:
     static const Core::ParameterBool paramLoopUpdatesHistory;
     static const Core::ParameterInt  paramMaxBatchSize;
     static const Core::ParameterInt  paramMaxCachedScores;
+    static const Core::ParameterInt  paramExactHistoryLength;
 
     bool   blankUpdatesHistory_;
     bool   silenceUpdatesHistory_;
     bool   loopUpdatesHistory_;
     size_t maxBatchSize_;
+    size_t exactHistoryLength_;
 
     Onnx::OnnxInitUpdateScoreBundle initUpdateScoreBundle_;
 

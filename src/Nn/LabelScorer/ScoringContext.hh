@@ -17,6 +17,7 @@
 #define SCORING_CONTEXT_HH
 
 #include <Core/ReferenceCounting.hh>
+#include <Core/Types.hh>
 #include <Mm/Types.hh>
 #include <Nn/AbstractStateManager.hh>
 
@@ -26,6 +27,29 @@ namespace Nn {
 
 size_t labelSeqHash(std::vector<LabelIndex> const& labelSeq);
 bool   labelSeqEqual(std::vector<LabelIndex> const& lhs, std::vector<LabelIndex> const& rhs);
+
+/*
+ * Label history whose memory is bounded independently of its length.
+ * The most recent labels are stored exactly; the labels that fall out of that window are folded into a chained 64-bit hash.
+ * Two histories are equal if they have the same length, the same recent labels and the same hash of the older labels.
+ * Different older labels with colliding hashes would therefore compare equal; this is possible but negligibly unlikely.
+ */
+struct BoundedLabelHistory {
+    size_t                  length;        // Total number of labels in the history
+    u64                     prefixHash;    // Chained hash of the labels that fell out of `recentLabels`
+    std::vector<LabelIndex> recentLabels;  // The last min(length, maxRecentLabels) labels, oldest first
+
+    // The empty history
+    BoundedLabelHistory();
+
+    // `predecessor` extended by `nextLabel`, keeping at most `maxRecentLabels` (> 0) labels exactly
+    BoundedLabelHistory(BoundedLabelHistory const& predecessor, LabelIndex nextLabel, size_t maxRecentLabels);
+
+    bool       empty() const;
+    LabelIndex back() const;
+    size_t     hash() const;
+    bool       operator==(BoundedLabelHistory const& other) const;
+};
 
 /*
  * Empty scoring context base class

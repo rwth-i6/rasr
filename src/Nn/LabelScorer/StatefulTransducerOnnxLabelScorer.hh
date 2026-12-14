@@ -36,16 +36,17 @@ namespace Nn {
 /*
  * Scoring context consisting of a hidden state and a step.
  * Assumes that two hidden states are equal if and only if they were created
- * from the same label history.
+ * from the same label history. The history is a `BoundedLabelHistory`: only its most recent
+ * `exact-history-length` labels are compared exactly, older labels by a 64-bit hash.
  */
 struct StepOnnxHiddenStateScoringContext : public ScoringContext {
     Speech::TimeframeIndex           currentStep;
-    std::vector<LabelIndex>          labelSeq;  // Used for hashing
+    BoundedLabelHistory              labelHistory;  // Used for hashing
     mutable Onnx::OnnxNamedValuesRef hiddenState;
     mutable bool                     requiresFinalize;
 
     StepOnnxHiddenStateScoringContext();
-    StepOnnxHiddenStateScoringContext(Speech::TimeframeIndex step, std::vector<LabelIndex> const& labelSeq, Onnx::OnnxNamedValuesRef state, bool requiresFinalize);
+    StepOnnxHiddenStateScoringContext(Speech::TimeframeIndex step, BoundedLabelHistory labelHistory, Onnx::OnnxNamedValuesRef state, bool requiresFinalize);
 
     bool   isEqual(ScoringContextRef const& other) const override;
     size_t hash() const override;
@@ -59,13 +60,13 @@ typedef Core::Ref<const StepOnnxHiddenStateScoringContext> StepOnnxHiddenStateSc
  */
 struct LabelSeqHash {
     size_t operator()(StepOnnxHiddenStateScoringContextRef const& scoringContext) const {
-        return labelSeqHash(scoringContext->labelSeq);
+        return scoringContext->labelHistory.hash();
     }
 };
 
 struct LabelSeqEq {
     bool operator()(StepOnnxHiddenStateScoringContextRef const& lhs, StepOnnxHiddenStateScoringContextRef const& rhs) const {
-        return labelSeqEqual(lhs->labelSeq, rhs->labelSeq);
+        return lhs->labelHistory == rhs->labelHistory;
     }
 };
 
@@ -94,6 +95,7 @@ class StatefulTransducerOnnxLabelScorer : public BufferedLabelScorer {
     static const Core::ParameterBool paramVerticalLabelTransition;
     static const Core::ParameterInt  paramMaxBatchSize;
     static const Core::ParameterInt  paramMaxCachedScores;
+    static const Core::ParameterInt  paramExactHistoryLength;
 
 public:
     StatefulTransducerOnnxLabelScorer(Core::Configuration const& config, ModelCache& modelCache);
@@ -140,6 +142,7 @@ private:
     bool   loopUpdatesHistory_;
     bool   verticalLabelTransition_;
     size_t maxBatchSize_;
+    size_t exactHistoryLength_;
 
     Onnx::OnnxInitUpdateScoreBundle initUpdateScoreBundle_;
 

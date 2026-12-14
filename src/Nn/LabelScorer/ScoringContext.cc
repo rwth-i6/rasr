@@ -14,6 +14,10 @@
  */
 #include "ScoringContext.hh"
 
+#include <algorithm>
+
+#include <Core/Assertions.hh>
+#include <Core/Hash.hh>
 #include <Core/MurmurHash.hh>
 
 namespace Nn {
@@ -26,6 +30,57 @@ size_t labelSeqHash(std::vector<LabelIndex> const& labelSeq) {
 
 bool labelSeqEqual(std::vector<LabelIndex> const& lhs, std::vector<LabelIndex> const& rhs) {
     return std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end());
+}
+
+/*
+ * =============================
+ * ==== BoundedLabelHistory ====
+ * =============================
+ */
+
+namespace {
+
+// Start value and seed of the chained prefix hash
+constexpr u32 prefixHashSeed = 0x78b174eb;
+
+}  // namespace
+
+BoundedLabelHistory::BoundedLabelHistory()
+        : length(0ul), prefixHash(prefixHashSeed), recentLabels() {}
+
+BoundedLabelHistory::BoundedLabelHistory(BoundedLabelHistory const& predecessor, LabelIndex nextLabel, size_t maxRecentLabels)
+        : length(predecessor.length + 1ul), prefixHash(predecessor.prefixHash), recentLabels() {
+    verify(maxRecentLabels > 0ul);
+    auto keepFrom = predecessor.recentLabels.begin();
+    if (predecessor.recentLabels.size() >= maxRecentLabels) {
+        // Fold the labels that drop out of the window into the prefix hash, oldest first
+        auto dropEnd = predecessor.recentLabels.end() - (maxRecentLabels - 1ul);
+        for (; keepFrom != dropEnd; ++keepFrom) {
+            u64 const chain[2] = {prefixHash, static_cast<u64>(*keepFrom)};
+            prefixHash         = Core::MurmurHash3_x64_64(reinterpret_cast<void const*>(chain), sizeof(chain), prefixHashSeed);
+        }
+    }
+    // Reserve only what is kept, so a large `maxRecentLabels` doesn't allocate that much for every history
+    recentLabels.reserve(std::min(maxRecentLabels, predecessor.recentLabels.size() + 1ul));
+    recentLabels.insert(recentLabels.end(), keepFrom, predecessor.recentLabels.end());
+    recentLabels.push_back(nextLabel);
+}
+
+bool BoundedLabelHistory::empty() const {
+    return length == 0ul;
+}
+
+LabelIndex BoundedLabelHistory::back() const {
+    verify(not recentLabels.empty());
+    return recentLabels.back();
+}
+
+size_t BoundedLabelHistory::hash() const {
+    return Core::combineHashes(prefixHash, labelSeqHash(recentLabels));
+}
+
+bool BoundedLabelHistory::operator==(BoundedLabelHistory const& other) const {
+    return length == other.length and prefixHash == other.prefixHash and labelSeqEqual(recentLabels, other.recentLabels);
 }
 
 /*

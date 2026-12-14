@@ -491,22 +491,44 @@ class FlowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             network.put_attributes(port_in, unknown)
 
-    def test_flow_data_timestamps_are_read_only(self):
-        # data returned by get_data is shared with every other link downstream of its node
-        for data in (librasr.VectorF32([1.0], 0.5, 1.5), librasr.AggregateVectorF32([librasr.VectorF32([1.0])], 0.5, 1.5)):
-            for call in (
-                lambda: data.set_start_time(0.0),
-                lambda: data.set_end_time(0.0),
-                lambda: data.set_timestamp(librasr.Timestamp(0.0, 1.0)),
-                lambda: data.expand_timestamp(librasr.Timestamp(0.0, 9.0)),
-                lambda: data.invalidate_timestamp(),
-            ):
-                with self.assertRaises(TypeError):
-                    call()
-            self.assertEqual((data.start_time(), data.end_time()), (0.5, 1.5))
-        timestamp = librasr.Timestamp(0.5, 1.5)
-        timestamp.set_start_time(0.25)  # plain timestamps stay writable
-        self.assertEqual(timestamp.start_time(), 0.25)
+    def test_copy_gives_data_that_can_be_changed_privately(self):
+        vector = librasr.VectorF32([1.0, 2.0], 0.5, 1.5)
+        copy = vector.copy()
+        self.assertIsInstance(copy, librasr.VectorF32)
+        self.assertFalse(copy.is_same_object(vector))
+        self.assertEqual((copy.to_list(), copy.start_time(), copy.end_time()), ([1.0, 2.0], 0.5, 1.5))
+        copy.set_start_time(0.0)
+        copy.expand_timestamp(librasr.Timestamp(0.0, 9.0))
+        self.assertEqual((copy.start_time(), copy.end_time()), (0.0, 9.0))
+        self.assertEqual((vector.start_time(), vector.end_time()), (0.5, 1.5))  # the original is unchanged
+
+        timestamp = librasr.Timestamp(0.25, 0.75).copy()  # Timestamp has no clone() of its own in C++
+        self.assertIsInstance(timestamp, librasr.Timestamp)
+        self.assertEqual((timestamp.start_time(), timestamp.end_time()), (0.25, 0.75))
+
+        element = librasr.VectorF32([3.0])
+        aggregate = librasr.AggregateVectorF32([element], 0.5, 1.5).copy()
+        self.assertIsInstance(aggregate, librasr.AggregateVectorF32)
+        self.assertTrue(aggregate[0].is_same_object(element))  # the copy holds the same vectors
+        self.assertTrue(librasr.Data.eos().copy().is_eos())
+
+    def test_data_from_the_network_is_shared(self):
+        # "doubled" and the aggregate's second stream get the same vector: changing it in place shows in both, as in C++
+        config = librasr.Configuration()
+        config.set("*.log.channel", "nil")
+        config.set("file", str(DATA_DIR / "multistream.flow"))
+        source = librasr.FlowDataSource(config, True)
+        source.set_parameter("input-file", str(AUDIO_FILE))
+        source.set_parameter("start-time", "0.0")
+        source.set_parameter("end-time", "0.01")
+        source.set_parameter("track", "0")
+        source.configure_all()
+        doubled = source.get_data(source.get_output("doubled"))
+        aggregate = source.get_data(source.get_output("features"))
+        self.assertTrue(aggregate[1].is_same_object(doubled))
+        private = doubled.copy()
+        private.set_start_time(42.0)
+        self.assertNotEqual(aggregate[1].start_time(), 42.0)
 
     def test_feature_take_rejects_other_data(self):
         feature = librasr.Feature(librasr.VectorF32([1.0], 0.0, 0.1))

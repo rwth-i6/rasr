@@ -19,6 +19,7 @@
 #include <deque>
 #include <memory>
 #include <stdexcept>
+#include <typeinfo>
 #include <vector>
 
 #include <pybind11/complex.h>
@@ -55,7 +56,9 @@ const char* const getDataDoc =
         "Pull the next data object from `port`. When the network has no data, returns the end-of-stream "
         "(Data.eos()) or out-of-data (Data.ood()) sentinel. Both are falsy, so `while data := source.get_data(port):` "
         "stops at either; then `data.is_ood()` tells whether more input may follow. Raises RuntimeError if nothing "
-        "was produced (a node failed; see the RASR log), and IndexError for an invalid port.";
+        "was produced (a node failed; see the RASR log), and IndexError for an invalid port.\n\n"
+        "The data is shared with every other consumer of the node that produced it, as in C++: call copy() before "
+        "changing it, e.g. with set_start_time().";
 
 // Publicist class that exposes Flow::Network's protected port checks. RASR require()s a valid and linked port
 // and data of the port's datatype, and aborts the process otherwise; the bindings check first and raise instead.
@@ -138,19 +141,6 @@ Flow::DataPtr<Speech::Feature::FlowFeature> makeAggregate(std::vector<Flow::Data
 }
 
 /*
- * Flow data objects returned by get_data are shared by every link downstream of the node that produced them, so
- * Python must not change their timestamps either. Shadows the setters Timestamp binds; plain Timestamps keep them.
- */
-template<class C>
-void makeTimestampReadOnly(C& cls) {
-    for (const char* name : {"set_start_time", "set_end_time", "set_timestamp", "expand_timestamp", "invalidate_timestamp"}) {
-        cls.def(name, [](py::args, py::kwargs) {
-            throw py::type_error("Flow data is read-only; pass start_time and end_time to the constructor");
-        });
-    }
-}
-
-/*
  * Bind Flow::Vector<T>, the data type Flow nodes pass between each other (samples, feature vectors).
  * Read-only from Python: a node's output can be shared by several downstream links, so writing into
  * it would change the data for all of them. Supports the buffer protocol, so numpy.asarray() gives a
@@ -172,7 +162,6 @@ void bindFlowVector(py::module_& m, const char* name) {
             .def("to_list", [](const V& self) { return std::vector<T>(self.begin(), self.end()); })
             .def_property_readonly_static("datatype_name", [](py::object) { return V::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.")
             .def_buffer([](V& self) { return py::buffer_info(self.data(), sizeof(T), py::format_descriptor<T>::format(), 1, {self.size()}, {sizeof(T)}, /*readonly=*/true); });
-    makeTimestampReadOnly(cls);
 }
 
 }  // namespace
@@ -192,6 +181,23 @@ void bindFlow(py::module_& m) {
             .def("is_eos", [](const Flow::Data& self) { return &self == Flow::Data::eos(); })
             .def("is_ood", [](const Flow::Data& self) { return &self == Flow::Data::ood(); })
             .def("is_sentinel", [](const Flow::Data& self) { return Flow::Data::isSentinel(&self); })
+            .def("copy", [](Flow::Data const& self) -> Flow::DataPtr<Flow::Data> {
+                        // The Python counterpart of DataPtr::makePrivate(): data from get_data is shared, so changes go to
+                        // a private copy.
+                        if (Flow::Data::isSentinel(&self)) {
+                            return Flow::DataPtr<Flow::Data>(const_cast<Flow::Data*>(&self));
+                        }
+                        // Flow::Timestamp does not override clone(), which would slice it to a Data
+                        if (typeid(self) == typeid(Flow::Timestamp)) {
+                            auto const& timestamp = static_cast<Flow::Timestamp const&>(self);
+                            return Flow::DataPtr<Flow::Data>(new Flow::Timestamp(timestamp.startTime(), timestamp.endTime()));
+                        }
+                        Flow::DataPtr<Flow::Data> copy(self.clone());
+                        if (typeid(*copy) != typeid(self)) {
+                            throw py::type_error("Flow data of type " + self.datatype()->name() + " cannot be copied");
+                        }
+                        return copy; }, "A private copy, e.g. to change the timestamp of data from get_data, which is shared with the network's "
+                                                                                      "other consumers. An AggregateVectorF32 copy holds the same vectors. The sentinels are returned as they are.")
             .def("is_same_object", [](Flow::Data& self, const Flow::Data* data) { return &self == data; }, py::arg("data"))
             .def("datatype", &Flow::Data::datatype, py::return_value_policy::reference_internal);
 
@@ -200,7 +206,10 @@ void bindFlow(py::module_& m) {
             .def("is_data_available", &Flow::Link::isDataAvailable)
             .def("get_remaining_data_len", &Flow::Link::getRemainingDataLen);
 
-    py::class_<Flow::Timestamp, Flow::Data, Flow::DataPtr<Flow::Timestamp>>(m, "Timestamp")
+    py::class_<Flow::Timestamp, Flow::Data, Flow::DataPtr<Flow::Timestamp>>(
+            m, "Timestamp",
+            "Start and end time of Flow data. The setters change the object in place: for data from get_data, which is "
+            "shared with the network's other consumers, call copy() first.")
             .def(py::init<Flow::Time, Flow::Time>(), py::arg("start_time"), py::arg("end_time"))
             .def("set_start_time", &Flow::Timestamp::setStartTime, py::arg("time"))
             .def("get_start_time", &Flow::Timestamp::getStartTime)
@@ -251,7 +260,6 @@ void bindFlow(py::module_& m) {
                 return self[index]; }, py::arg("index"))
             .def("__iter__", [](const FlowFeature& self) { return py::make_iterator(self.begin(), self.end()); }, py::keep_alive<0, 1>())
             .def_property_readonly_static("datatype_name", [](py::object) { return FlowFeature::type()->name(); }, "Flow datatype name, e.g. for the \"datatype\" attribute of an input port.");
-    makeTimestampReadOnly(aggregate);
 
     // Read-only from Python: Mm::Feature holds its streams as TsRef<const Vector> and may share one vector
     // between streams, features and C++ consumers, so writing into a stream would change all of them.

@@ -43,6 +43,14 @@ MULTIPLY_NETWORK = """
 </network>
 """
 
+STREAM_NETWORK = """
+<network name="network">
+  <out name="out"/>
+  <node name="input" filter="stream-input" sample-type="s16" sample-rate="16000" block-size="4"/>
+  <link from="input" to="network:out"/>
+</network>
+"""
+
 
 def make_multiply_network():
     """A network fed from Python: one VectorF32 input, multiplied by 2."""
@@ -177,6 +185,59 @@ class FlowTest(unittest.TestCase):
         gc.collect()
         self.assertIsNone(network_ref())
 
+
+    def test_stream_input_reads_from_the_byte_stream_appender(self):
+        config = librasr.Configuration()
+        config.set("*.log.channel", "nil")
+        network = librasr.Network(config, False)
+        network.build_from_string(STREAM_NETWORK)
+        node = network.get_node("input")
+        self.assertIsInstance(node, librasr.InputNode)
+        chunks = [np.array([1, 2, 3, 4, 5, 6], dtype=np.int16)]
+        queue_sizes = []
+
+        def append(queue):
+            queue_sizes.append(len(queue))
+            if chunks:
+                queue.append(chunks.pop(0))
+            else:
+                node.set_eos(True)
+
+        node.set_byte_stream_appender(append)
+        node.set_eos(False)  # the node starts at end of stream
+        network.configure()
+        port = network.get_output("out")
+        first, second, end = network.get_data(port), network.get_data(port), network.get_data(port)
+        # the appender writes into the node's own queue: 6 samples in, blocks of 4 out
+        self.assertEqual(first.to_list(), [1, 2, 3, 4])
+        self.assertEqual((first.start_time(), first.end_time()), (0.0, 4 / 16000))
+        self.assertEqual(second.to_list(), [5, 6])
+        self.assertTrue(end.is_eos())
+        self.assertEqual(queue_sizes, [0, 4])  # 12 bytes appended, 8 taken, then 4 left when it ended the stream
+
+    def test_byte_queue_takes_contiguous_data_only(self):
+        config = librasr.Configuration()
+        config.set("*.log.channel", "nil")
+        network = librasr.Network(config, False)
+        network.build_from_string(STREAM_NETWORK)
+        node = network.get_node("input")
+        errors = []
+
+        def append(queue):
+            for data in (b"\x01\x00", np.array([[1, 2], [3, 4]], dtype=np.int16)[:, 0]):
+                try:
+                    queue.append(data)
+                except ValueError as error:
+                    errors.append(str(error))
+            node.set_eos(True)
+
+        node.set_byte_stream_appender(append)
+        node.set_eos(False)
+        network.configure()
+        port = network.get_output("out")
+        self.assertEqual(network.get_data(port).to_list(), [1])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("contiguous", errors[0])
 
     def test_flow_vector_types(self):
         for name, dtype in (

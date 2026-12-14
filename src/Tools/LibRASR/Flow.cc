@@ -16,6 +16,7 @@
 #include "Flow.hh"
 
 #include <complex>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -23,6 +24,7 @@
 #include <pybind11/complex.h>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
+#include <pybind11/typing.h>
 
 // Before any Flow header: declares the Core::BinaryStream operators for std::complex that
 // Flow::Vector<std::complex<T>> needs.
@@ -42,6 +44,10 @@
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::TsRef<T>, true);
 PYBIND11_DECLARE_HOLDER_TYPE(T, Flow::DataPtr<T>, true);
+
+// Bound as the class ByteQueue instead of being converted to and from a Python list: InputNode's byte stream appender
+// must append to the node's own queue, which a converted copy would not reach.
+PYBIND11_MAKE_OPAQUE(std::deque<char>);
 
 namespace {
 
@@ -331,6 +337,26 @@ void bindFlow(py::module_& m) {
     py::class_<Flow::SourceNode, Flow::Node>(m, "SourceNode", py::multiple_inheritance())
             .def("get_output", &Flow::SourceNode::getOutput, py::arg("name"));
 
+    py::class_<std::deque<char>>(
+            m, "ByteQueue",
+            "The byte queue of an InputNode (filter \"stream-input\"), passed to its byte stream appender. Only valid during "
+            "that call.")
+            .def(
+                    "append", [](std::deque<char>& self, py::buffer data) {
+                        py::buffer_info info           = data.request();
+                        py::ssize_t     expectedStride = info.itemsize;
+                        for (py::ssize_t dim = info.ndim - 1; dim >= 0; --dim) {
+                            if (info.shape[dim] > 1 and info.strides[dim] != expectedStride) {
+                                throw py::value_error("ByteQueue.append: the data must be C-contiguous");
+                            }
+                            expectedStride *= info.shape[dim];
+                        }
+                        char const* bytes = static_cast<char const*>(info.ptr);
+                        self.insert(self.end(), bytes, bytes + info.size * info.itemsize);
+                    },
+                    py::arg("data"), "Append the raw bytes of `data` (bytes, bytearray, or a contiguous array such as numpy int16 samples).")
+            .def("__len__", [](std::deque<char> const& self) { return self.size(); });
+
     py::class_<Flow::InputNode, Flow::SourceNode>(m, "InputNode", py::multiple_inheritance())
             .def(py::init<const Core::Configuration&>(), py::arg("config"))
             .def_readonly_static("param_sample_rate", &Flow::InputNode::paramSampleRate)
@@ -341,7 +367,24 @@ void bindFlow(py::module_& m) {
             .def_static("filter_name", &Flow::InputNode::filterName)
             .def("set_parameter", &Flow::InputNode::setParameter, py::arg("name"), py::arg("value"))
             .def("configure", &Flow::InputNode::configure)
-            .def("set_byte_stream_appender", &Flow::InputNode::setByteStreamAppender, py::arg("appender"))
+            .def(
+                    "set_byte_stream_appender",
+                    [](Flow::InputNode& self, py::typing::Callable<void(std::deque<char>&)> appender) {
+                        // Wrapped by hand: pybind11's std::function caster would pass the queue, an lvalue reference, to
+                        // Python as a copy, so the appended bytes would never reach the node. The Python function is
+                        // released with the GIL held, as the node may be destroyed outside of Python.
+                        std::shared_ptr<py::function> function(new py::function(std::move(appender)), [](py::function* f) {
+                            py::gil_scoped_acquire gil;
+                            delete f;
+                        });
+                        self.setByteStreamAppender([function](std::deque<char>& queue) {
+                            py::gil_scoped_acquire gil;
+                            (*function)(py::cast(&queue, py::return_value_policy::reference));
+                        });
+                    },
+                    py::arg("appender"),
+                    "Set the function the node calls with its ByteQueue when it needs more input. It appends raw samples, and calls "
+                    "set_eos(True) on the node once the input has ended. The node starts at end of stream: call set_eos(False) first.")
             .def("get_eos", &Flow::InputNode::getEOS)
             .def("set_eos", &Flow::InputNode::setEOS, py::arg("eos"))
             .def("get_eos_received", &Flow::InputNode::getEOSReceived)

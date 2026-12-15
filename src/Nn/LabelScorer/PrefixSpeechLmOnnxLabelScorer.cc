@@ -61,6 +61,49 @@ bool PrefixSpeechLmScoringContext::isEqual(ScoringContextRef const& other) const
     return labelSeqEqual(labelSeq, otherPtr->labelSeq);
 }
 
+namespace {
+
+/*
+ * Score accessor for the top-k scores of the step model
+ * `getScore` returns the score of a listed label and the maximal score (impossible) for all other labels,
+ * e.g. also for the sentence end if it is not among the top-k labels
+ */
+class SparseVectorScoreAccessor : public ScoreAccessor {
+public:
+    SparseVectorScoreAccessor(std::shared_ptr<PrefixSpeechLmSparseScores const> scores, TimeframeIndex time)
+            : scores_(std::move(scores)),
+              time_(time) {}
+
+    Score getScore(TransitionType transitionType, LabelIndex labelIndex) const override {
+        auto it = std::lower_bound(scores_->labels.begin(), scores_->labels.end(), labelIndex);
+        if (it == scores_->labels.end() or *it != labelIndex) {
+            return Core::Type<Score>::max;
+        }
+        return scores_->scores[it - scores_->labels.begin()];
+    }
+
+    std::optional<ScoreSpan> getScores() const override {
+        return ScoreSpan(scores_->labels, ScoreTerm{.scores = scores_->scores});
+    }
+
+    TimeframeIndex getTime() const override {
+        return time_;
+    }
+
+private:
+    std::shared_ptr<PrefixSpeechLmSparseScores const> scores_;
+    TimeframeIndex                                    time_;
+};
+
+ScoreAccessorRef createScoreAccessor(PrefixSpeechLmCachedScores const& scores) {
+    if (scores.sparse) {
+        return Core::ref(new SparseVectorScoreAccessor(scores.sparse, 0ul));
+    }
+    return Core::ref(new VectorScoreAccessor(scores.dense, 0ul));
+}
+
+}  // namespace
+
 /*
  * =====================================
  * === PrefixSpeechLmOnnxLabelScorer ===
@@ -146,6 +189,22 @@ static const std::vector<Onnx::IOSpecification> stepIoSpec = {
                 false,
                 {Onnx::ValueType::TENSOR},
                 {Onnx::ValueDataType::FLOAT},
+                {{-1, -1, -2}, {-1, 1, -2}}},
+        // Optional top-k outputs: if both are mapped, a step only reads the scores of these labels (provided as sparse
+        // scores) instead of the full `scores`; labels < 0 are ignored
+        Onnx::IOSpecification{
+                "topk-scores",
+                Onnx::IODirection::OUTPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::FLOAT},
+                {{-1, -1, -2}, {-1, 1, -2}}},
+        Onnx::IOSpecification{
+                "topk-indices",
+                Onnx::IODirection::OUTPUT,
+                true,
+                {Onnx::ValueType::TENSOR},
+                {Onnx::ValueDataType::INT64},
                 {{-1, -1, -2}, {-1, 1, -2}}}};
 
 const Core::ParameterString PrefixSpeechLmOnnxLabelScorer::paramInitialPrompt(
@@ -237,6 +296,12 @@ PrefixSpeechLmOnnxLabelScorer::PrefixSpeechLmOnnxLabelScorer(Core::Configuration
     stepTokenLengthName_                = stepOnnxModel_->mapping.getOnnxName("token-length");
     stepPrefixLengthName_               = stepOnnxModel_->mapping.getOnnxName("prefix-length");
     stepScoresName_                     = stepOnnxModel_->mapping.getOnnxName("scores");
+    stepTopkScoresName_                 = stepOnnxModel_->mapping.getOnnxName("topk-scores");
+    stepTopkIndicesName_                = stepOnnxModel_->mapping.getOnnxName("topk-indices");
+
+    if ((stepTopkScoresName_ == "") != (stepTopkIndicesName_ == "")) {
+        criticalError("Step model: either both or none of `topk-scores` and `topk-indices` must be mapped");
+    }
 
     // A state without a time axis (e.g. of an LSTM) has no prefix length that could be fed
     if (not stateManager_->requiresAllParentStates() and not stepPrefixLengthName_.empty()) {
@@ -380,7 +445,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> PrefixSpeechLmOnnxL
             }
         }
         if (scores and state) {
-            resolvedEntries.emplace(context, ResolvedEntry{std::move(scores), std::move(state)});
+            resolvedEntries.emplace(context, ResolvedEntry{std::move(*scores), std::move(state)});
             continue;
         }
 
@@ -421,7 +486,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> PrefixSpeechLmOnnxL
             context->state         = entry->second.state;
             context->historyLength = context->parent->historyLength + 1ul;
         }
-        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(entry->second.scores, 0ul));
+        scoreAccessors[i] = createScoreAccessor(entry->second.scores);
     }
     contextPreparationTime_.stop();
 
@@ -625,7 +690,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
     initialContext_->historyLength = stateLength;
     initialContext_->parent        = parent;
     initialContext_->state         = std::make_shared<HistoryState>(std::move(promptStates.back()));
-    initialContext_->scores        = std::move(initialScores);
+    initialContext_->scores        = PrefixSpeechLmCachedScores{.dense = std::move(initialScores), .sparse = {}};
 
     return Core::Status();
 }
@@ -701,23 +766,64 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::cacheStatesAndScores(std::vector<Pre
         inputs.emplace_back(stepPrefixLengthName_, Onnx::Value::create(stateLengths));
     }
 
-    targets.emplace(targets.begin(), stepScoresName_);
+    // Score outputs first, then the states
+    bool   useTopk         = stepTopkScoresName_ != "";
+    size_t numScoreOutputs = useTopk ? 2ul : 1ul;
+    if (useTopk) {
+        targets.insert(targets.begin(), {stepTopkScoresName_, stepTopkIndicesName_});
+    }
+    else {
+        targets.emplace(targets.begin(), stepScoresName_);
+    }
 
     stepSessionTime_.start();
     auto runResult = stepOnnxModel_->session.run(std::move(inputs), targets);
     stepSessionTime_.stop();
     std::vector<Onnx::Value> outputs = TRY(std::move(runResult));
 
-    std::vector<std::shared_ptr<std::vector<Score>>> batchScores;
+    std::vector<PrefixSpeechLmCachedScores> batchScores;
     batchScores.reserve(scoringContextBatch.size());
+    std::vector<Score> topkScores;
+    std::vector<s64>   topkIndices;
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
-        auto scores = std::make_shared<std::vector<Score>>();
-        outputs.front().get(b, 0, *scores);
+        PrefixSpeechLmCachedScores scores;
+        if (useTopk) {
+            outputs[0].get(b, 0, topkScores);
+            outputs[1].get(b, 0, topkIndices);
+            if (topkScores.size() != topkIndices.size()) {
+                return Core::Status(Core::StatusCode::InvalidArgument, "Step model: `topk-scores` and `topk-indices` have different sizes");
+            }
+
+            // Sorted by label (for the lookup in `getScore`); negative labels mark unused entries, duplicates keep the best score
+            std::vector<std::pair<LabelIndex, Score>> entries;
+            entries.reserve(topkIndices.size());
+            for (size_t i = 0ul; i < topkIndices.size(); ++i) {
+                if (topkIndices[i] >= 0l) {
+                    entries.emplace_back(static_cast<LabelIndex>(topkIndices[i]), topkScores[i]);
+                }
+            }
+            std::sort(entries.begin(), entries.end());
+            auto sparse = std::make_shared<PrefixSpeechLmSparseScores>();
+            sparse->labels.reserve(entries.size());
+            sparse->scores.reserve(entries.size());
+            for (auto const& [label, score] : entries) {
+                if (not sparse->labels.empty() and sparse->labels.back() == label) {
+                    continue;  // Sorted by (label, score): the first entry of a label has the best score
+                }
+                sparse->labels.push_back(label);
+                sparse->scores.push_back(score);
+            }
+            scores.sparse = std::move(sparse);
+        }
+        else {
+            scores.dense = std::make_shared<std::vector<Score>>();
+            outputs[0].get(b, 0, *scores.dense);
+        }
         scoreCache_.put(scoringContextBatch[b], scores);
         batchScores.push_back(std::move(scores));
     }
 
-    std::vector<Onnx::Value> stateOutputs(std::make_move_iterator(outputs.begin() + 1), std::make_move_iterator(outputs.end()));
+    std::vector<Onnx::Value> stateOutputs(std::make_move_iterator(outputs.begin() + numScoreOutputs), std::make_move_iterator(outputs.end()));
     std::vector<size_t>      suffixLengths(scoringContextBatch.size(), 1ul);
     stateMarshallingTime_.start();
     auto splitStates = stateManager_->splitStates(stateVariables_, suffixLengths, stateOutputs, *stateVectorFactory_);

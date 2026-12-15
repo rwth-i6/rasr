@@ -333,19 +333,14 @@ std::string Configuration::prepareResourceName(
 void Configuration::set(
         const std::string& name, const std::string& value, const SourceDescriptor* source) {
     require(isWellFormedResourceName(name));
+    db_->set(name, value, source);
+}
 
-    // value may be surrounded by " or '. remove these
-    std::string            val;
-    std::string::size_type i = value.find_first_of("\"'");
-    if (i == std::string::npos) {
-        val = value;
+std::string Configuration::unquote(const std::string& value) {
+    if (value.size() >= 2 and (value.front() == '"' or value.front() == '\'') and value.back() == value.front()) {
+        return value.substr(1, value.size() - 2);
     }
-    else {
-        std::string::size_type j = value.find_last_of("\"'");
-        val                      = value.substr(i + 1, j - i - 1);
-    }
-
-    db_->set(name, val, source);
+    return value;
 }
 
 bool Configuration::tryToSet(
@@ -449,7 +444,7 @@ bool Configuration::setFromFile(const std::string& filename,
                 warning(filename, linenr, "bad resource name: '" + parameter + "'");
             else {
                 std::string resource = prepareResourceName(selection, parameter);
-                set(resource, value, sd);
+                set(resource, unquote(value), sd);
             }
         }
         else {
@@ -630,7 +625,7 @@ std::vector<std::string> Configuration::setFromCommandline(
                         if (equalSignPos != arg->size()) {
                             std::string argument;
                             argument = arg->substr(equalSignPos + 1, std::string::npos);
-                            tryToSet(option, argument, source);
+                            tryToSet(option, unquote(argument), source);
                         }
                         else
                             state = Argument;
@@ -640,7 +635,7 @@ std::vector<std::string> Configuration::setFromCommandline(
                     unparsed.push_back(*arg);
                 break;
             case Argument:
-                tryToSet(option, *arg, source);
+                tryToSet(option, unquote(*arg), source);
                 state = Option;
                 break;
         }

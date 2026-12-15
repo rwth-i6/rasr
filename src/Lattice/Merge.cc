@@ -214,7 +214,7 @@ private:
     mutable Internal::IndexMap              index_;
     mutable Core::Vector<Internal::Context> context_;
     mutable Internal::ArcsWithContextMap    arcsWithContext_;
-    mutable Core::Ref<WordBoundaries>       wordBoundaries_;
+    mutable std::shared_ptr<WordBoundaries> wordBoundaries_;
 
 private:
     Fsa::StateId index(const Internal::Context& context) const {
@@ -245,7 +245,7 @@ public:
         return Core::form("merge(%s)", fsa_->describe().c_str());
     }
 
-    Core::Ref<const WordBoundaries> wordBoundaries() const {
+    std::shared_ptr<const WordBoundaries> wordBoundaries() const {
         return wordBoundaries_;
     }
 };
@@ -423,7 +423,7 @@ ConstWordLatticeRef turnOffCompetingHypotheses(
             new TurnOffCompetingHypothesesLattice(
                     orth, denominator, orthToLemma,
                     lemmaPronToLemma, lemmaToLemmaConfusion));
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setFsa(turnedOff, denominator->mainName());
     result->setWordBoundaries(turnedOff->wordBoundaries());
     return result;

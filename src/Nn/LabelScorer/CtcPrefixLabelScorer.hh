@@ -65,9 +65,6 @@ public:
     // Compute score of extended prefix with labelIndex on-demand
     Score getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
 
-    // Label-sequence length of extended prefix
-    TimeframeIndex getTime() const override;
-
 private:
     CtcPrefixScoringContextRef               scoringContext_;
     std::shared_ptr<Math::FastMatrix<Score>> ctcScores_;
@@ -92,28 +89,28 @@ public:
     Core::Ref<ScaledLabelScorer> getCtcLabelScorer() const;
 
     // Logs the prefix-scoring statistics of this scorer and forwards to the wrapped CTC scorer
-    void logStatistics() const override;
-    void signalNoMoreFeatures() override;
-    void addInput(DataView const& input) override;
-    void addInputs(DataView const& inputs, size_t nTimesteps) override;
+    void         logStatistics() const override;
+    Core::Status signalNoMoreFeatures() override;
+    Core::Status addInput(DataView const& input) override;
+    Core::Status addInputs(DataView const& inputs, size_t nTimesteps) override;
 
-    ScoringContextRef getInitialScoringContext() override;
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Supported if the CTC sub-scorer supports multiple segments; CTC scores are kept per segment
     bool              supportsMultipleSegments() const override;
-    void              addSegment(SegmentId segment) override;
-    void              removeSegment(SegmentId segment) override;
-    void              signalNoMoreSegmentFeatures(SegmentId segment) override;
-    ScoringContextRef getInitialSegmentScoringContext(SegmentId segment) override;
-    void              addSegmentInput(SegmentId segment, DataView const& input) override;
-    void              addSegmentInputs(SegmentId segment, DataView const& inputs, size_t nTimesteps) override;
+    void                              addSegment(SegmentId segment) override;
+    void                              removeSegment(SegmentId segment) override;
+    Core::Status                      signalNoMoreSegmentFeatures(SegmentId segment) override;
+    Core::Expected<ScoringContextRef> getInitialSegmentScoringContext(SegmentId segment) override;
+    Core::Status                      addSegmentInput(SegmentId segment, DataView const& input) override;
+    Core::Status                      addSegmentInputs(SegmentId segment, DataView const& inputs, size_t nTimesteps) override;
 
 protected:
     void resetInternal() override;
     void resetStatisticsInternal() override;
 
-    std::optional<ScoreAccessorRef> computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     using Precursor = StatTrackingLabelScorer;
@@ -152,7 +149,7 @@ private:
     void logAdditionalStatistics() const override;
 
     // Retrieve matrix of CTC scores of the segment from sub-scorer. Assumes that these scores only depend on timestep and label index, not history or transition type.
-    void setupCTCScores(SegmentId segment);
+    Core::Status setupCTCScores(SegmentId segment);
 
     // Update prefix scores in scoringContext using the CTC scores of its segment
     void finalizeScoringContext(CtcPrefixScoringContextRef const& scoringContext, std::shared_ptr<Math::FastMatrix<Score>> const& ctcScores) const;

@@ -118,7 +118,12 @@ size_t RecognizerNodeV3::numActiveSegments() const {
 void RecognizerNodeV3::addSegment(Bliss::SpeechSegment const* segment) {
     auto timerStart = std::chrono::steady_clock::now();
 
-    auto handle = searchAlgorithm_->addSegment(segment->fullName());
+    // An error of the batched search affects all active segments, so recognition can't continue
+    auto added = searchAlgorithm_->addSegment(segment->fullName());
+    if (not added) {
+        criticalError() << "Adding segment " << segment->fullName() << " to the search failed: " << added.error().message();
+    }
+    auto handle = *added;
 
     featureExtractor_->enterSegment(segment);
     DataSourceRef dataSource = featureExtractor_->extractor();
@@ -130,12 +135,18 @@ void RecognizerNodeV3::addSegment(Bliss::SpeechSegment const* segment) {
     if (dataSource->getData(feature)) {
         startTimestamp = feature->timestamp().startTime();
         do {
-            searchAlgorithm_->putFeature(handle, feature->mainStream());
+            auto status = searchAlgorithm_->putFeature(handle, feature->mainStream());
+            if (not status.ok()) {
+                criticalError() << "Recognition of segment " << segment->fullName() << " failed: " << status.message();
+            }
             endTimestamp = feature->timestamp().endTime();
         } while (dataSource->getData(feature));
     }
 
-    searchAlgorithm_->signalNoMoreFeatures(handle);
+    auto status = searchAlgorithm_->signalNoMoreFeatures(handle);
+    if (not status.ok()) {
+        criticalError() << "Recognition of segment " << segment->fullName() << " failed: " << status.message();
+    }
     dataSource->finalize();
     featureExtractor_->leaveSegment(segment);
 
@@ -165,12 +176,15 @@ bool RecognizerNodeV3::nextResultReady() const {
 void RecognizerNodeV3::decodeStep() {
     auto timerStart = std::chrono::steady_clock::now();
 
-    bool anythingChanged = searchAlgorithm_->decodeStep();
+    auto anythingChanged = searchAlgorithm_->decodeStep();
+    if (not anythingChanged) {
+        criticalError() << "Batched search step failed: " << anythingChanged.error().message();
+    }
     collectFinishedSegments();
 
     totalRecognitionTime_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timerStart).count();
 
-    if (not anythingChanged and not nextResultReady()) {
+    if (not *anythingChanged and not nextResultReady()) {
         criticalError("Search made no progress although all features of the active segments were passed");
     }
 }

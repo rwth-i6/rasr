@@ -17,10 +17,10 @@
 
 #include <Core/Component.hh>
 #include <Core/CompressedStream.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Fsa/Automaton.hh>
 #include <Translation/Common.hh>
 #include <Translation/PrefixTree.hh>
+#include <memory>
 #include <vector>
 
 #include <iostream>
@@ -37,7 +37,7 @@ const Core::Choice lexiconTypeChoice(
         "sri", lexiconTypeSri,
         Core::Choice::endMark());
 
-class ConditionalLexicon : public Core::Component, public Core::ReferenceCounted {
+class ConditionalLexicon : public Core::Component {
 public:
     ConditionalLexicon(const Core::Configuration& config)
             : Core::Component(config),
@@ -101,7 +101,7 @@ public:
     }
 };
 
-typedef Core::Ref<ConditionalLexicon>       ConditionalLexiconRef;
-typedef Core::Ref<const ConditionalLexicon> ConstConditionalLexiconRef;
+typedef std::shared_ptr<ConditionalLexicon>       ConditionalLexiconRef;
+typedef std::shared_ptr<const ConditionalLexicon> ConstConditionalLexiconRef;
 }  // namespace Translation
 #endif

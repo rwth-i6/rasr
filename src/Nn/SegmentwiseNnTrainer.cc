@@ -616,9 +616,9 @@ void SegmentwiseNnTrainer<T>::accumulateBaseStatistics() {
 }
 
 template<typename T>
-void SegmentwiseNnTrainer<T>::accumulateStatisticsOnLattice(Fsa::ConstAutomatonRef                   posteriorFsa,
-                                                            Core::Ref<const Lattice::WordBoundaries> wordBoundaries,
-                                                            Mm::Weight                               factor) {
+void SegmentwiseNnTrainer<T>::accumulateStatisticsOnLattice(Fsa::ConstAutomatonRef                         posteriorFsa,
+                                                            std::shared_ptr<const Lattice::WordBoundaries> wordBoundaries,
+                                                            Mm::Weight                                     factor) {
     NnAccumulator* acc = createAccumulator(factor, this->weightThreshold());
     acc->setWordBoundaries(wordBoundaries);
     acc->setFsa(posteriorFsa);
@@ -707,8 +707,8 @@ bool SegmentwiseNnTrainer<T>::getAlignmentVector(Lattice::ConstWordLatticeRef nu
     timeval start, end;
     TIMER_START(start)
 
-    Core::Ref<Lattice::WordLattice> numeratorLatticeMainPart(new Lattice::WordLattice);
-    Lattice::ConstWordLatticeRef    bestNumeratorLattice;
+    auto                         numeratorLatticeMainPart = std::make_shared<Lattice::WordLattice>();
+    Lattice::ConstWordLatticeRef bestNumeratorLattice;
 
     numeratorLatticeMainPart->setWordBoundaries(numeratorLattice->wordBoundaries());
     numeratorLatticeMainPart->setFsa(numeratorLattice->part(this->part_), Lattice::WordLattice::totalFsa);

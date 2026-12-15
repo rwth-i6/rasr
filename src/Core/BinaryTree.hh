@@ -27,9 +27,9 @@ namespace Core {
 
 class BinaryTree : public ReferenceCounted {
 public:
-    typedef u16                                                 Id;
-    typedef u16                                                 LeafNumber;
-    typedef Core::Ref<Math::ReferenceCountedVector<LeafNumber>> LeafIndexVector;
+    typedef u16                                                       Id;
+    typedef u16                                                       LeafNumber;
+    typedef std::shared_ptr<Math::ReferenceCountedVector<LeafNumber>> LeafIndexVector;
 
     struct TreeStructureEntry {
         Id         id;

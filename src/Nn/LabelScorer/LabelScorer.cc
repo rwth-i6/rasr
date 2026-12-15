@@ -29,11 +29,12 @@ LabelScorer::LabelScorer(Core::Configuration const& config, TransitionPresetType
           enabledTransitions_(config, defaultPreset) {
 }
 
-void LabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
+Core::Status LabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
     auto featureSize = input.size() / nTimesteps;
     for (size_t t = 0ul; t < nTimesteps; ++t) {
-        addInput({input, featureSize, t * featureSize});
+        TRY(addInput({input, featureSize, t * featureSize}));
     }
+    return Core::Status();
 }
 
 TransitionSet LabelScorer::enabledTransitions() const {
@@ -51,27 +52,29 @@ void LabelScorer::addSegment(SegmentId segment) {
 void LabelScorer::removeSegment(SegmentId segment) {
 }
 
-void LabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
-    signalNoMoreFeatures();
+Core::Status LabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
+    return signalNoMoreFeatures();
 }
 
-ScoringContextRef LabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> LabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     return getInitialScoringContext();
 }
 
-void LabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
-    addInput(input);
+Core::Status LabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+    return addInput(input);
 }
 
-void LabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
+Core::Status LabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
     if (not supportsMultipleSegments()) {
-        addInputs(input, nTimesteps);
-        return;
+        return addInputs(input, nTimesteps);
     }
     auto featureSize = input.size() / nTimesteps;
     for (size_t t = 0ul; t < nTimesteps; ++t) {
-        addSegmentInput(segment, {input, featureSize, t * featureSize});
+        if (auto status = addSegmentInput(segment, {input, featureSize, t * featureSize}); not status.ok()) {
+            return status;
+        }
     }
+    return Core::Status();
 }
 
 /*
@@ -113,27 +116,27 @@ void StatTrackingLabelScorer::logStatistics() const {
     statisticsChannel_ << Core::XmlClose("label-scorer-statistics");
 }
 
-std::optional<ScoreAccessorRef> StatTrackingLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+Core::Expected<std::optional<ScoreAccessorRef>> StatTrackingLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
     ++numScoreAccessorsRequested_;
     ++numScoreAccessorsComputed_;
     Core::StopWatch::Scope timer(scoringTime_);
     return computeScoreAccessor(scoringContext);
 }
 
-std::vector<std::optional<ScoreAccessorRef>> StatTrackingLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatTrackingLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     numScoreAccessorsRequested_ += scoringContexts.size();
     numScoreAccessorsComputed_ += scoringContexts.size();
     Core::StopWatch::Scope timer(scoringTime_);
     return computeScoreAccessors(scoringContexts);
 }
 
-std::vector<std::optional<ScoreAccessorRef>> StatTrackingLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
-    std::vector<std::optional<ScoreAccessorRef>> result;
-    result.reserve(scoringContexts.size());
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatTrackingLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors;
+    scoreAccessors.reserve(scoringContexts.size());
     for (auto const& scoringContext : scoringContexts) {
-        result.push_back(computeScoreAccessor(scoringContext));
+        scoreAccessors.push_back(TRY(computeScoreAccessor(scoringContext)));
     }
-    return result;
+    return scoreAccessors;
 }
 
 void StatTrackingLabelScorer::countUncomputedAccessors(size_t num) const {

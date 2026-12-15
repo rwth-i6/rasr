@@ -28,6 +28,7 @@
 #include <Nn/LabelScorer/LabelScorer.hh>
 #include <Nn/LabelScorer/ScoringContext.hh>
 #include <Search/Histogram.hh>
+#include <Search/StableDelayPruning.hh>
 #include <Search/Traceback.hh>
 #include <Search/TracebackHelper.hh>
 
@@ -74,8 +75,10 @@ BatchedLexiconfreeTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
             break;
     }
 
-    // Only increment timeframe when not SENTENCE_END
-    auto timeframe = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    // A label ends after the frame it was scored at, sentence-end at that frame. Labels scored at the same frame
+    // as the previous item (vertical transitions) end at the same time as it.
+    auto frameEnd  = extension.transitionType == Nn::TransitionType::SENTENCE_END ? extension.timeframe : extension.timeframe + 1;
+    auto timeframe = std::max(base.trace->time, frameEnd);
     trace          = Core::ref(new LatticeTrace(
             predecessor,
             extension.pron,
@@ -186,7 +189,8 @@ const Core::ParameterInt BatchedLexiconfreeTimesyncBeamSearch::paramMaxExtension
         "max-extensions-per-hyp",
         "Maximum number of extensions per hypothesis, taking the best labels according to the first label scorer."
         " If not set, this defaults to the first max-beam-size unless the first score-threshold is set, in which case it is not limited."
-        " The default does not change the best hypotheses but can make lattices sparser. Values below the first max-beam-size make the search inexact.",
+        " With enable-histogram-pruning=false the default does not change the best hypotheses; with histogram pruning"
+        " the kept set can shift slightly. With a single label scorer, lattices can become sparser.",
         Core::Type<s32>::max,
         1);
 
@@ -367,13 +371,13 @@ bool BatchedLexiconfreeTimesyncBeamSearch::setModelCombination(Speech::ModelComb
     return true;
 }
 
-std::unique_ptr<BatchedSearchBase::SegmentStateBase> BatchedLexiconfreeTimesyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
+Core::Expected<std::unique_ptr<BatchedSearchBase::SegmentStateBase>> BatchedLexiconfreeTimesyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
     auto state = std::make_unique<SegmentState>(handle, name, labelScorers_.size());
 
     // Initialize beam with a single empty hypothesis
     state->beam.push_back(LabelHypothesis());
     for (auto& labelScorer : labelScorers_) {
-        state->beam.front().scoringContexts.push_back(labelScorer->getInitialSegmentScoringContext(handle));
+        state->beam.front().scoringContexts.push_back(TRY(labelScorer->getInitialSegmentScoringContext(handle)));
     }
 
     return state;
@@ -419,7 +423,7 @@ Core::Ref<const LatticeTrace> BatchedLexiconfreeTimesyncBeamSearch::getCommonPre
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
+Core::Expected<bool> BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
     searchStepTime_.start();
 
     stepSegments_.clear();
@@ -441,11 +445,11 @@ bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
         std::unordered_set<SegmentHandle> scoredSegments(pending->segments.begin(), pending->segments.end());
         stepSegments_.erase(std::remove_if(stepSegments_.begin(), stepSegments_.end(), [&](SegmentState* segment) { return not scoredSegments.contains(segment->handle); }),
                             stepSegments_.end());
-        firstScoreAccessors = waitForScoring(*pending);
+        firstScoreAccessors = TRY(waitForScoring(*pending));
     }
     else if (not stepSegments_.empty()) {
         collectScoringContexts(stepSegments_, scoringContexts_);
-        firstScoreAccessors = getScoreAccessors(0ul, scoringContexts_);
+        firstScoreAccessors = TRY(getScoreAccessors(0ul, scoringContexts_));
     }
     scoringTimes_.front().stop();
 
@@ -470,16 +474,16 @@ bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
         }
         else {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+            scoreAccessors = TRY(getScoreAccessors(scorerIdx, scoringContexts_));
         }
 
         scoreReadoutTimes_[scorerIdx].start();
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-        std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+        std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
         for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
             if (scoreAccessors[accessorIdx]) {
-                denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
             }
         }
         scoreReadoutTimes_[scorerIdx].stop();
@@ -500,7 +504,7 @@ bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
             {
                 // Lazily computing label scorers do their work here
                 Core::StopWatch::Scope readoutTimer(buffers.scoreReadoutTimes[scorerIdx]);
-                scoreExtensions(segment, scorerIdx, scoreAccessors, denseScoreSpans, scoreTimes, buffers);
+                scoreExtensions(segment, scorerIdx, scoreAccessors, scoreSpans, scoreTimes, buffers);
             }
             if (segment.extensions.empty()) {
                 segment.stepFailed = true;
@@ -558,11 +562,12 @@ bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
      * Create new beams from surviving extensions. Segments that can't make progress anymore are finalized.
      */
     bool anythingChanged = false;
-    parallelForSegments(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
-        if (not segment.stepFailed) {
-            createNewBeam(segment, threadBuffers_[threadIdx]);
+    TRY(parallelForSegmentsWithStatus(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
+        if (segment.stepFailed) {
+            return Core::Status();
         }
-    });
+        return createNewBeam(segment, threadBuffers_[threadIdx]);
+    }));
     segmentsToFinalize_.clear();
     for (auto* segment : stepSegments_) {
         if (segment->stepFailed) {
@@ -581,7 +586,7 @@ bool BatchedLexiconfreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
 
     if (not segmentsToFinalize_.empty()) {
         Core::StopWatch::Scope finalizeTimer(finalizeTime_);
-        finalizeSegments(segmentsToFinalize_);
+        TRY(finalizeSegments(segmentsToFinalize_));
         anythingChanged = true;
     }
 
@@ -663,68 +668,84 @@ void BatchedLexiconfreeTimesyncBeamSearch::startNextScoring(size_t group) {
     startScoring(group, std::move(handles), std::move(contexts));
 }
 
-bool BatchedLexiconfreeTimesyncBeamSearch::selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken, ThreadBuffers& buffers) const {
-    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max or not denseScores) {
-        return false;
-    }
+template<typename Visitor>
+void BatchedLexiconfreeTimesyncBeamSearch::forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, ThreadBuffers& buffers, Visitor&& visit) const {
+    auto lemmas    = lexicon_->lemmas();
+    auto numTokens = static_cast<size_t>(lemmas.second - lemmas.first);
 
-    auto lemmas            = lexicon_->lemmas();
-    auto numTokens         = static_cast<size_t>(lemmas.second - lemmas.first);
-    auto numScorableTokens = std::min(denseScores->size(), numTokens);
-    if (maxExtensionsPerHyp_ >= numScorableTokens) {
-        return false;
-    }
-
-    // Max-heap of the best tokens so far
-    auto& heap           = buffers.tokenHeap;
-    auto& selectedTokens = buffers.selectedTokens;
-    heap.clear();
-    heap.reserve(maxExtensionsPerHyp_);
-    selectedTokens.clear();
-
-    for (Nn::LabelIndex tokenIdx = 0ul; tokenIdx < numScorableTokens; ++tokenIdx) {
-        // Sentence-end is never extended
-        if (tokenIdx == sentenceEndLabelIndex_) {
-            continue;
+    if (not scoreSpan) {
+        // No view: every token is a candidate, scored via `getScore`
+        for (Nn::LabelIndex tokenIdx = 0ul; tokenIdx < numTokens; ++tokenIdx) {
+            if (tokenIdx != sentenceEndLabelIndex_) {
+                visit(tokenIdx, std::nullopt);
+            }
         }
-        // The dense scores are only part of the extension score if the transition is scored, otherwise the token can't be ranked
-        if (not labelScorers_.front()->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
-            selectedTokens.push_back(tokenIdx);
-            continue;
-        }
+        return;
+    }
 
-        auto score = (*denseScores)[tokenIdx];
-        if (heap.size() < maxExtensionsPerHyp_) {
-            heap.emplace_back(score, tokenIdx);
-            std::push_heap(heap.begin(), heap.end());
+    // The labels the view covers (sentence-end is never extended)
+    if (maxExtensionsPerHyp_ == Core::Type<size_t>::max) {
+        scoreSpan->forEach([&](Nn::LabelIndex tokenIdx, Score score) {
+            if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_) {
+                visit(tokenIdx, std::optional<Score>(score));
+            }
+        });
+    }
+    else {
+        // Limit them to the `maxExtensionsPerHyp_` best. The score is only part of the extension score if the
+        // transition is scored. Otherwise, the token can't be ranked and is always kept because dropping it would
+        // change the results.
+        auto& heap           = buffers.tokenHeap;
+        auto& selectedTokens = buffers.selectedTokens;
+        heap.clear();
+        selectedTokens.clear();
+        scoreSpan->forEach([&](Nn::LabelIndex tokenIdx, Score score) {
+            if (tokenIdx >= numTokens or tokenIdx == sentenceEndLabelIndex_) {
+                return;
+            }
+            if (not labelScorers_.front()->scoresTransition(inferTransitionType(currentToken, tokenIdx))) {
+                selectedTokens.push_back(tokenIdx);
+                return;
+            }
+            if (heap.size() < maxExtensionsPerHyp_) {
+                heap.emplace_back(score, tokenIdx);
+                std::push_heap(heap.begin(), heap.end());
+            }
+            else if (score < heap.front().first) {
+                // Labels are visited in ascending order, so an equal score never beats the worst selected label
+                std::pop_heap(heap.begin(), heap.end());
+                heap.back() = {score, tokenIdx};
+                std::push_heap(heap.begin(), heap.end());
+            }
+        });
+        for (auto const& entry : heap) {
+            selectedTokens.push_back(entry.second);
         }
-        else if (score < heap.front().first) {
-            // Tokens are scanned in ascending order, so an equal score never beats the worst selected token
-            std::pop_heap(heap.begin(), heap.end());
-            heap.back() = {score, tokenIdx};
-            std::push_heap(heap.begin(), heap.end());
+        // Keep lexicon order
+        std::sort(selectedTokens.begin(), selectedTokens.end());
+        for (auto tokenIdx : selectedTokens) {
+            visit(tokenIdx, std::nullopt);
         }
     }
 
-    for (auto const& entry : heap) {
-        selectedTokens.push_back(entry.second);
+    // Transitions without a new label (blank, silence, label loop) are candidates even if the view doesn't cover
+    // their label
+    std::array<Nn::LabelIndex, 3> extraTokens = {useBlank_ ? blankLabelIndex_ : Nn::invalidLabelIndex,
+                                                 useSilence_ ? silenceLabelIndex_ : Nn::invalidLabelIndex,
+                                                 collapseRepeatedLabels_ ? currentToken : Nn::invalidLabelIndex};
+    for (size_t i = 0ul; i < extraTokens.size(); ++i) {
+        auto tokenIdx    = extraTokens[i];
+        bool isDuplicate = std::find(extraTokens.begin(), extraTokens.begin() + i, tokenIdx) != extraTokens.begin() + i;
+        if (tokenIdx < numTokens and tokenIdx != sentenceEndLabelIndex_ and not isDuplicate and not scoreSpan->score(tokenIdx)) {
+            visit(tokenIdx, std::nullopt);
+        }
     }
-
-    // Tokens without dense score are always kept
-    for (Nn::LabelIndex tokenIdx = numScorableTokens; tokenIdx < numTokens; ++tokenIdx) {
-        selectedTokens.push_back(tokenIdx);
-    }
-
-    // Keep lexicon order
-    std::sort(selectedTokens.begin(), selectedTokens.end());
-
-    return true;
 }
 
 void BatchedLexiconfreeTimesyncBeamSearch::scoreExtensions(SegmentState&                                           segment,
                                                            size_t                                                  scorerIdx,
                                                            std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                                                           std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                                                           std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                                                            std::vector<Nn::TimeframeIndex> const&                  scoreTimes,
                                                            ThreadBuffers&                                          buffers) {
     auto const& labelScorer = labelScorers_[scorerIdx];
@@ -747,34 +768,23 @@ void BatchedLexiconfreeTimesyncBeamSearch::scoreExtensions(SegmentState&        
                 // No extensions for hyps that couldn't be scored
                 continue;
             }
-            auto const& denseScores = denseScoreSpans[contextMap[hypIndex]];
-            auto        scoreTime   = scoreTimes[contextMap[hypIndex]];
+            auto const& scoreSpan = scoreSpans[contextMap[hypIndex]];
+            auto        scoreTime = scoreTimes[contextMap[hypIndex]];
 
-            // Create the extension of `hyp` with `lemma` (pre-pruned by score). `sparseScore`: score of the label from the
-            // sparse scores, if it is listed there. `skipInfinite`: don't create it if its score is infinite (cheap for
-            // the few candidates of sparse scores; not done for all lemmas)
-            auto addExtension = [&](Bliss::Lemma const* lemma, std::optional<Score> sparseScore, bool skipInfinite) {
-                Nn::LabelIndex tokenIdx = lemma->id();
-                // Don't score the sentence-end token
-                if (tokenIdx == sentenceEndLabelIndex_) {
-                    return;
-                }
-                auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
-                auto extScore       = hyp.score;
-                auto extTime        = hyp.trace->time;
+            // Create the extension of `hyp` with `tokenIdx`, pre-pruned by score. `score`: the score of the first label
+            // scorer if already known, otherwise it is looked up
+            auto addExtension = [&](Nn::LabelIndex tokenIdx, std::optional<Score> score) {
+                auto const* lemma          = lemmas.first[tokenIdx];
+                auto        transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
+                auto        extScore       = hyp.score;
+                auto        extTime        = Nn::TimeframeIndex(0);
                 if (labelScorer->scoresTransition(transitionType)) {
-                    if (sparseScore) {
-                        extScore += *sparseScore;
-                    }
-                    else {
-                        extScore += (denseScores and tokenIdx < denseScores->size())
-                                            ? (*denseScores)[tokenIdx]
-                                            : (*scoreAccessor)->getScore(transitionType, tokenIdx);
-                    }
-                    extTime = std::max(extTime, scoreTime);
+                    extScore += score ? *score : Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
+                    extTime = scoreTime;
                 }
 
-                if (skipInfinite and extScore >= Core::Type<Score>::max) {
+                // Impossible extension, e.g. a label emitted by a transition that a sparse view doesn't cover
+                if (extScore >= Core::Type<Score>::max) {
                     return;
                 }
 
@@ -793,38 +803,7 @@ void BatchedLexiconfreeTimesyncBeamSearch::scoreExtensions(SegmentState&        
                          .baseHypIndex   = hypIndex});
             };
 
-            auto sparseScores = (*scoreAccessor)->getSparseScores();
-            if (sparseScores) {
-                // Only the labels of the sparse scores can follow via transitions that emit a new label; transitions
-                // without a new label (blank, label loop, silence) are always candidates
-                size_t numLemmas = lemmas.second - lemmas.first;
-                auto   isListed  = [&sparseScores](Nn::LabelIndex label) {
-                    return std::find(sparseScores->labels.begin(), sparseScores->labels.end(), label) != sparseScores->labels.end();
-                };
-                for (size_t i = 0ul; i < sparseScores->size(); ++i) {
-                    auto tokenIdx = sparseScores->labels[i];
-                    require_lt(tokenIdx, numLemmas);
-                    addExtension(lemmas.first[tokenIdx], (*sparseScores)[i], true);
-                }
-                std::array<Nn::LabelIndex, 3> extraCandidates = {useBlank_ ? blankLabelIndex_ : Nn::invalidLabelIndex,
-                                                                 useSilence_ ? silenceLabelIndex_ : Nn::invalidLabelIndex,
-                                                                 collapseRepeatedLabels_ ? hyp.currentToken : Nn::invalidLabelIndex};
-                for (size_t i = 0ul; i < extraCandidates.size(); ++i) {
-                    auto tokenIdx    = extraCandidates[i];
-                    bool isDuplicate = std::find(extraCandidates.begin(), extraCandidates.begin() + i, tokenIdx) != extraCandidates.begin() + i;
-                    if (tokenIdx != Nn::invalidLabelIndex and tokenIdx < numLemmas and not isDuplicate and not isListed(tokenIdx)) {
-                        addExtension(lemmas.first[tokenIdx], std::nullopt, true);
-                    }
-                }
-            }
-            else {
-                // Extend with the selected tokens if their number is limited and with all lemmas otherwise
-                bool   limitExtensions = selectTokens(denseScores, hyp.currentToken, buffers);
-                size_t numCandidates   = limitExtensions ? buffers.selectedTokens.size() : lemmas.second - lemmas.first;
-                for (size_t candidateIdx = 0ul; candidateIdx < numCandidates; ++candidateIdx) {
-                    addExtension(lemmas.first[limitExtensions ? buffers.selectedTokens[candidateIdx] : candidateIdx], std::nullopt, false);
-                }
-            }
+            forEachCandidate(scoreSpan, hyp.currentToken, buffers, addExtension);
         }
     }
     else {
@@ -836,10 +815,8 @@ void BatchedLexiconfreeTimesyncBeamSearch::scoreExtensions(SegmentState&        
             auto const& scoreAccessor = scoreAccessors[contextMap[ext.baseHypIndex]];
 
             if (scoreAccessor) {
-                auto const& denseScores = denseScoreSpans[contextMap[ext.baseHypIndex]];
-                ext.score += (denseScores and ext.nextToken < denseScores->size())
-                                     ? (*denseScores)[ext.nextToken]
-                                     : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+                auto const& scoreSpan = scoreSpans[contextMap[ext.baseHypIndex]];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextMap[ext.baseHypIndex]]);
             }
             else {
@@ -850,7 +827,7 @@ void BatchedLexiconfreeTimesyncBeamSearch::scoreExtensions(SegmentState&        
     }
 }
 
-void BatchedLexiconfreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
+Core::Status BatchedLexiconfreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
     auto& beam    = segment.beam;
     auto& newBeam = segment.newBeam;
 
@@ -862,10 +839,10 @@ void BatchedLexiconfreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, 
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(
                     baseHyp.scoringContexts[scorerIdx],
                     extension.nextToken,
-                    extension.transitionType));
+                    extension.transitionType)));
         }
 
         newBeam.push_back({baseHyp, extension, newScoringContexts});
@@ -926,9 +903,10 @@ void BatchedLexiconfreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, 
         stepwiseStatisticsChannel_ << Core::XmlFull("best-hyp-score", getBestHypothesis(beam).score) + Core::XmlAttribute("segment", segment.name);
         stepwiseStatisticsChannel_ << Core::XmlFull("worst-hyp-score", getWorstHypothesis(beam).score) + Core::XmlAttribute("segment", segment.name);
     }
+    return Core::Status();
 }
 
-void BatchedLexiconfreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> const& segments) {
+Core::Status BatchedLexiconfreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> const& segments) {
     if (useSentenceEnd_) {
         // Create extensions for all hypotheses in the beams
         for (auto* segment : segments) {
@@ -939,7 +917,7 @@ void BatchedLexiconfreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentS
                         {.nextToken      = sentenceEndLabelIndex_,
                          .pron           = sentenceEndLemma_->pronunciations().first,
                          .score          = hyp.score,
-                         .timeframe      = hyp.trace->time,
+                         .timeframe      = 0,
                          .transitionType = Nn::TransitionType::SENTENCE_END,
                          .baseHypIndex   = hypIndex});
             }
@@ -959,8 +937,9 @@ void BatchedLexiconfreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentS
             }
 
             finalizeScoringTime_.start();
-            auto scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+            auto scoreAccessorsResult = getScoreAccessors(scorerIdx, scoringContexts_);
             finalizeScoringTime_.stop();
+            ScoreAccessors scoreAccessors = TRY(std::move(scoreAccessorsResult));
 
             size_t accessorIdx = 0ul;
             for (auto* segment : segments) {
@@ -1012,6 +991,7 @@ void BatchedLexiconfreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentS
     for (auto* segment : segments) {
         finishSegmentSearch(*segment);
     }
+    return Core::Status();
 }
 
 void BatchedLexiconfreeTimesyncBeamSearch::releaseSegmentState(SegmentStateBase& segmentBase) {
@@ -1159,7 +1139,7 @@ void BatchedLexiconfreeTimesyncBeamSearch::scorePruning(std::vector<Element>& hy
                     hypotheses.begin(),
                     hypotheses.end(),
                     [](auto const& hyp) {
-                        return Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max;
+                        return isInfinite(hyp.score);
                     }),
             hypotheses.end());
 
@@ -1303,47 +1283,41 @@ void BatchedLexiconfreeTimesyncBeamSearch::recombination(std::vector<LabelHypoth
 bool BatchedLexiconfreeTimesyncBeamSearch::maximumStableDelayPruning(SegmentState& segment, std::vector<LabelHypothesis>& tempHypotheses) {
     auto& beam = segment.beam;
 
-    if (segment.currentSearchStep + 1 <= maximumStableDelay_) {
+    // Count decoded frames rather than search steps, which also include vertical transitions
+    size_t numFrames = 0ul;
+    for (auto const& hyp : beam) {
+        numFrames = std::max<size_t>(numFrames, hyp.trace->time);
+    }
+    if (numFrames + 1 <= maximumStableDelay_) {
         return true;
     }
 
-    auto cutoff = segment.currentSearchStep + 1 - maximumStableDelay_;
-
-    // Find trace of current best hypothesis that has a recent word-end within the limit
-    Score                   bestScore = Core::Type<Score>::max;
-    Core::Ref<LatticeTrace> root;
-
-    for (auto const& hyp : beam) {
-        if (hyp.score < bestScore and hyp.trace->time >= cutoff) {
-            bestScore = hyp.score;
-            root      = hyp.trace;
+    auto cutoff  = numFrames + 1 - maximumStableDelay_;
+    auto isPause = [this](Bliss::Lemma const* lemma) {
+        if (not lemma) {
+            return false;
         }
+        Nn::LabelIndex tokenIdx = lemma->id();
+        return (useBlank_ and tokenIdx == blankLabelIndex_) or (useSilence_ and tokenIdx == silenceLabelIndex_);
+    };
+
+    std::vector<StableDelayPruning::Hypothesis> hyps;
+    hyps.reserve(beam.size());
+    for (auto& hyp : beam) {
+        // The head trace is the current token, which is replaced by a copy with a later end time on label loops
+        bool                traceIsOpen = hyp.currentToken != Nn::invalidLabelIndex;
+        Bliss::Lemma const* lemma       = (traceIsOpen and hyp.trace->pronunciation) ? hyp.trace->pronunciation->lemma() : nullptr;
+        hyps.push_back({&hyp.trace, traceIsOpen, isPause(lemma) ? lemma : nullptr, hyp.score});
     }
 
-    // No Hypothesis with a recent word-end was found so just take the overall best as fallback
-    bool withinLimit = true;
-    if (not root) {
-        root        = getBestHypothesis(beam).trace;
-        withinLimit = false;
-    }
+    StableDelayPruning pruning(cutoff, isPause);
+    std::vector<bool>  keep;
+    bool               withinLimit = pruning.apply(hyps, keep);
 
-    // Determine the right predecessor of best trace for pruning. `root->time` should be after the cutoff and `root->predecessor->time` before the cutoff
-    Core::Ref<LatticeTrace> preRoot = root->predecessor;
-
-    while (preRoot and preRoot->time >= cutoff) {
-        root    = preRoot;
-        preRoot = preRoot->predecessor;
-    }
-
-    // Perform pruning on root
     tempHypotheses.clear();
-    for (auto const& hyp : beam) {
-        auto curr = hyp.trace;
-        while (curr and curr != root and curr->time > root->time) {
-            curr = curr->predecessor;
-        }
-        if (curr == root) {
-            tempHypotheses.push_back(hyp);
+    for (size_t hypIndex = 0ul; hypIndex < beam.size(); ++hypIndex) {
+        if (keep[hypIndex]) {
+            tempHypotheses.push_back(beam[hypIndex]);
         }
     }
     beam.swap(tempHypotheses);

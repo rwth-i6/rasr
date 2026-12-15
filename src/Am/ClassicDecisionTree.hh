@@ -15,12 +15,13 @@
 #ifndef _AM_CLASSIC_DECISION_TREE_HH
 #define _AM_CLASSIC_DECISION_TREE_HH
 
+#include <memory>
+
 #include <Am/ClassicStateModel.hh>
 #include <Cart/Conditions.hh>
 #include <Cart/DecisionTree.hh>
 #include <Cart/Example.hh>
 #include <Cart/Properties.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Mm/Types.hh>
 
 namespace Am {
@@ -57,7 +58,7 @@ public:
         return futureSize_;
     }
 };
-typedef Core::Ref<PropertyMap> PropertyMapRef;
+typedef std::shared_ptr<PropertyMap> PropertyMapRef;
 
 // ============================================================================
 

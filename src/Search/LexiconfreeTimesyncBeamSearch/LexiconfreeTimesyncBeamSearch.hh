@@ -28,6 +28,7 @@
 #include <Search/Histogram.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -65,17 +66,18 @@ public:
 
     Speech::ModelCombination::Mode requiredModelCombination() const override;
     bool                           setModelCombination(Speech::ModelCombination const& modelCombination) override;
-    void                           enterSegment(Bliss::SpeechSegment const* = nullptr) override;
-    void                           finishSegment() override;
-    void                           putFeature(Nn::DataView const& feature) override;
-    void                           putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Status                   enterSegment(Bliss::SpeechSegment const* = nullptr) override;
+    Core::Status                   finishSegment() override;
+    Core::Status                   putFeature(Nn::DataView const& feature) override;
+    Core::Status                   putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
 
     Core::Ref<const Traceback>      getCurrentBestTraceback() const override;
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
+    void                            cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) override;
 
-    bool decodeStep() override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -85,7 +87,7 @@ protected:
         Nn::LabelIndex                   nextToken;       // Proposed token to extend the hypothesis with
         const Bliss::LemmaPronunciation* pron;            // Pronunciation of lemma corresponding to `nextToken` for traceback
         Score                            score;           // Would-be score of full hypothesis after extension
-        Search::TimeframeIndex           timeframe;       // Timestamp of `nextToken` for traceback
+        Search::TimeframeIndex           timeframe;       // Latest frame at which a label scorer scored `nextToken`, 0 if none did
         Nn::TransitionType               transitionType;  // Type of transition toward `nextToken`
         size_t                           baseHypIndex;    // Index of base hypothesis in global beam
 
@@ -146,6 +148,7 @@ private:
     std::vector<Core::Ref<Nn::LabelScorer>> labelScorers_;
     Bliss::LexiconRef                       lexicon_;
     std::vector<LabelHypothesis>            beam_;
+    mutable CommonPrefixCache               commonPrefixCache_;
 
     // Pre-allocated intermediate vectors
     std::vector<int>                   hypIndexToContextIndexMap_;
@@ -154,7 +157,7 @@ private:
     std::vector<Nn::ScoringContextRef> scoringContexts_;
     std::vector<LabelHypothesis>       tempHypotheses_;
 
-    // Indices of all tokens and work buffers of `selectTokens`
+    // Indices of all tokens and work buffers of `forEachCandidate`
     std::vector<Nn::LabelIndex>                   allTokens_;
     std::vector<std::pair<Score, Nn::LabelIndex>> tokenSelectionHeap_;
     std::vector<Nn::LabelIndex>                   selectedTokens_;
@@ -186,6 +189,7 @@ private:
 
     size_t currentSearchStep_;
     bool   finishedSegment_;
+    bool   searchStepsOpen_;  // Whether the `search-steps` element of the current segment is open
 
     LabelHypothesis const& getBestHypothesis() const;
     LabelHypothesis const& getWorstHypothesis() const;
@@ -220,31 +224,33 @@ private:
      * subsequent scorers, apply intermediate pruning after each scorer.
      * Populates `extensions_`. Returns false if no extensions survive (decode step should abort).
      */
-    bool scoreAndPruneExtensions();
+    Core::Expected<bool> scoreAndPruneExtensions();
 
     /*
-     * Read the scores and timeframes of the current label scorer into `denseScoreSpans` and
+     * Read the scores and timeframes of the current label scorer into `scoreSpans` and
      * `scoreTimes`. Lazily computing scorers do their work here.
      */
-    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>>& denseScoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
+    void readOutScoreAccessors(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>>& scoreSpans, std::vector<Nn::TimeframeIndex>& scoreTimes) const;
 
     /*
      * Create the extension candidates in `extensions_` from the scores of the first label scorer,
      * pre-pruning by score while they are created.
      */
-    void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void createExtensions(std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
-     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
-     * plus the tokens that can't be ranked by it (no dense score or transition not scored).
-     * If the tokens can't or need not be limited, all tokens are returned. The result is valid until the next call.
+     * Call `visit(tokenIdx, score)` for each token to extend a hypothesis with: the labels the view of the first label
+     * scorer covers, limited to the `maxExtensionsPerHyp_` best plus those whose transition isn't scored, and the
+     * blank, silence and loop tokens if the view doesn't cover them. `score` is the view's score if it is passed
+     * along, otherwise none. Without a view, all tokens are candidates.
      */
-    std::span<Nn::LabelIndex const> selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken);
+    template<typename Visitor>
+    void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, Visitor&& visit);
 
     /*
      * Add the scores of label scorer `scorerIdx` to the existing extension candidates.
      */
-    void updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::DenseScoreSpan>> const& denseScoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
+    void updateExtensionScores(size_t scorerIdx, std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors, std::vector<std::optional<Nn::ScoreSpan>> const& scoreSpans, std::vector<Nn::TimeframeIndex> const& scoreTimes);
 
     /*
      * Collect the scoring contexts for the next label scorer into `scoringContexts_`, dropping the
@@ -256,7 +262,7 @@ private:
      * Create new beam hypotheses from the surviving extensions in `extensions_`.
      * Populates `newBeam_`.
      */
-    void buildNewBeamFromExtensions();
+    Core::Status buildNewBeamFromExtensions();
 
     /*
      * Open the per-step statistics element before the first statistic of a step is written, and
@@ -267,6 +273,16 @@ private:
     void closeStepStatistics();
 
     /*
+     * The `search-steps` element wraps the step statistics of one segment in the stepwise statistics channel.
+     * `closeSearchSteps` does nothing if the element isn't open.
+     */
+    void openSearchSteps();
+    void closeSearchSteps();
+
+    // A segment with a failed step can't be continued, so close its `search-steps` element. Returns `status`.
+    Core::Status closeSearchStepsOnError(Core::Status status);
+
+    /*
      * Log the per-step statistics and debug output for the current beam.
      */
     void logStepStatistics();
@@ -274,7 +290,7 @@ private:
     /*
      * Score sentence-end with all label scores for all hypotheses in the beam
      */
-    void finalizeHypotheses();
+    Core::Status finalizeHypotheses();
 
     /*
      * Apply maximum-stable-delay-pruning to beam_

@@ -217,6 +217,8 @@ private:
     Score               wordEndScoreThreshold_;
     Nn::LabelIndex      blankLabelIndex_;
     Nn::LabelIndex      silenceLabelIndex_;
+    Bliss::Lemma const* blankLemma_   = nullptr;
+    Bliss::Lemma const* silenceLemma_ = nullptr;
     Bliss::Lemma const* sentenceEndLemma_;
     Nn::LabelIndex      sentenceEndLabelIndex_;
     size_t              cacheCleanupInterval_;
@@ -277,9 +279,12 @@ private:
     std::vector<size_t>                    stateExitsOffset_;
     std::vector<PersistentStateTree::Exit> stateExits_;
 
+    // Tree states that exit to the blank or silence lemma, for maximum-stable-delay pruning
+    robin_hood::unordered_map<StateId, Bliss::Lemma const*> pauseLemmaStates_;
+
     // Inherited methods from `BatchedSearchBase`
-    std::unique_ptr<SegmentStateBase> createSegmentState(SegmentHandle handle, std::string const& name) override;
-    bool                              decodeGroupStep(size_t group) override;
+    Core::Expected<std::unique_ptr<SegmentStateBase>> createSegmentState(SegmentHandle handle, std::string const& name) override;
+    Core::Expected<bool>                              decodeGroupStep(size_t group) override;
     void                              logSearchStepBreakdown() const override;
     void                              resetSearchStepBreakdown() override;
 
@@ -308,11 +313,11 @@ private:
     void scoreExtensions(SegmentState&                                           segment,
                          size_t                                                  scorerIdx,
                          std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                         std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                         std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                          std::vector<Nn::TimeframeIndex> const&                  scoreTimes);
 
     // Create the new beam of the segment from its surviving within-word extensions (including word ends and LM) and prune it
-    void createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
+    Core::Status createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
 
     /*
      * Helper function for pruning. Calculates an absolute threshold based on best score + relative threshold and
@@ -346,7 +351,7 @@ private:
      * Finalize the hypotheses of the given segments (see `TreeTimesyncBeamSearch::finalizeHypotheses`), scoring sentence-end
      * for all of them in one call per label scorer, and finish their search.
      */
-    void finalizeSegments(std::vector<SegmentState*> const& segments);
+    Core::Status finalizeSegments(std::vector<SegmentState*> const& segments);
 
     /*
      * Apply maximum-stable-delay-pruning to the beam of the segment

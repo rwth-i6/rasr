@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <Am/AcousticModel.hh>
+#include <Core/Expected.hh>
 #include <Nn/LabelScorer/DataView.hh>
 #include <Search/LatticeAdaptor.hh>
 #include <Speech/ModelCombination.hh>
@@ -57,6 +58,9 @@ namespace Search {
  * since that would prevent batching with other segments. The segment is decoded by subsequent `decodeStep` calls.
  *
  * All functions must be called from the same thread.
+ *
+ * Functions that may run a label scorer return an error if it fails. Errors are not limited to one segment: afterwards,
+ * the unfinished segments can't be continued and must be removed.
  */
 class SearchAlgorithmV3 : public virtual Core::Component {
 public:
@@ -85,16 +89,16 @@ public:
 
     // Signal the beginning of a new audio segment and return the handle that identifies the segment in all further calls.
     // The optional name is only used for logging, if it is empty the handle is used instead.
-    virtual SegmentHandle addSegment(std::string const& name = "") = 0;
+    virtual Core::Expected<SegmentHandle> addSegment(std::string const& name = "") = 0;
 
     // Signal that all features of the given segment have been passed.
-    virtual void signalNoMoreFeatures(SegmentHandle segment) = 0;
+    virtual Core::Status signalNoMoreFeatures(SegmentHandle segment) = 0;
 
     // Pass a single feature vector of the given segment.
-    virtual void putFeature(SegmentHandle segment, Nn::DataView const& feature) = 0;
+    virtual Core::Status putFeature(SegmentHandle segment, Nn::DataView const& feature) = 0;
 
     // Pass feature vectors for multiple time steps of the given segment.
-    virtual void putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) = 0;
+    virtual Core::Status putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) = 0;
 
     // Whether the search of the given segment is finished, i.e. the result is final.
     virtual bool isFinished(SegmentHandle segment) const = 0;
@@ -120,13 +124,13 @@ public:
     // Try to decode one more step for unfinished segments given their currently available features.
     // One call may only advance a subset of them (e.g. one pipeline group).
     // Returns whether anything changed, i.e. some segment could make a step or got finished.
-    virtual bool decodeStep() = 0;
+    virtual Core::Expected<bool> decodeStep() = 0;
 
     // Decode as much as possible given the currently available features of all segments.
     // Return number of successful `decodeStep` calls.
-    virtual unsigned decodeManySteps() {
+    virtual Core::Expected<unsigned> decodeManySteps() {
         unsigned count = 0u;
-        while (decodeStep()) {
+        while (TRY(decodeStep())) {
             count++;
         }
 

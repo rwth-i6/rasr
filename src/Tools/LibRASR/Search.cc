@@ -22,6 +22,8 @@
 #include <Python/Search.hh>
 #include <Speech/ModelCombination.hh>
 
+#include "Errors.hh"
+
 // Return the lanuage model
 Lm::ScaledLanguageModel* getLanguageModel(Speech::ModelCombination& modelCombination) {
     return modelCombination.languageModel().get();
@@ -124,7 +126,9 @@ void bindSearchAlgorithm(py::module_& module) {
             "via `put_feature` or `put_features` and finally calling `finish_segment()`.\n"
             "Intermediate and final results can be retrieved via `get_current_best_traceback()`.\n"
             "There is also a convenience function `recognize_segment` that performs all\n"
-            "these steps in one go given an array of segment features.");
+            "these steps in one go given an array of segment features.\n\n"
+            "Errors, e.g. a failing model run, raise a `RuntimeError`. After an error, the current segment can't be continued:\n"
+            "until the next `enter_segment`, all other calls raise the same error without running the search again.");
 
     pySearchAlgorithm.def(
             py::init<const Core::Configuration&>(),
@@ -133,7 +137,7 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "enter_segment",
-            &SearchAlgorithm::enterSegment,
+            [](SearchAlgorithm& self, std::string const& name) { throwOnError(self.enterSegment(name)); },
             py::arg("name") = "",
             "Call at the beginning of a new segment.\n\n"
             "Opens a `segment` element in the log so that all messages until\n"
@@ -142,40 +146,50 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "finish_segment",
-            &SearchAlgorithm::finishSegment,
-            "Call after all features of the current segment have been passed");
+            [](SearchAlgorithm& self) { throwOnError(self.finishSegment()); },
+            "Call after all features of the current segment have been passed.");
 
     pySearchAlgorithm.def(
             "put_feature",
-            &SearchAlgorithm::putFeature,
+            [](SearchAlgorithm& self, py::array_t<f32> const& feature) { throwOnError(self.putFeature(feature)); },
             py::arg("feature_vector"),
             "Pass a single feature as a numpy array of shape [F] or [1, F].");
 
     pySearchAlgorithm.def(
             "put_features",
-            &SearchAlgorithm::putFeatures,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features) { throwOnError(self.putFeatures(features)); },
             py::arg("feature_array"),
             "Pass multiple features as a numpy array of shape [T, F] or [1, T, F].");
 
     pySearchAlgorithm.def(
             "get_current_best_traceback",
-            &SearchAlgorithm::getCurrentBestTraceback,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCurrentBestTraceback()); },
             "Get the best traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "get_common_prefix",
-            &SearchAlgorithm::getCommonPrefix,
+            [](SearchAlgorithm& self) { return valueOrThrow(self.getCommonPrefix()); },
             "Get the stable traceback given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
+            "cut_traces_before_common_prefix",
+            [](SearchAlgorithm& self) { throwOnError(self.cutTracesBeforeCommonPrefix()); },
+            "Drop the search history before the result of the last `get_common_prefix()`, so that it stays bounded in\n"
+            "long segments. Afterwards, tracebacks of this segment only contain the words after that prefix.\n"
+            "For the rest of the segment, the entries of `get_current_n_best_list()` only reach back to that prefix,\n"
+            "and their times are shifted by its time.");
+
+    pySearchAlgorithm.def(
             "get_current_n_best_list",
-            &SearchAlgorithm::getCurrentNBestList,
+            [](SearchAlgorithm& self, size_t n) { return valueOrThrow(self.getCurrentNBestList(n)); },
             py::arg("n"),
             "Get a n-best list of tracebacks given all features that have been passed thus far.");
 
     pySearchAlgorithm.def(
             "recognize_segment",
-            &SearchAlgorithm::recognizeSegment,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, SearchAlgorithm::GroupPrompts const& groupInitialPrompts, SearchAlgorithm::GroupPrompts const& groupSuffixPrompts, std::optional<SearchAlgorithm::SteeringVectors> const& steering) {
+                return valueOrThrow(self.recognizeSegment(features, name, initialPrompt, suffixPrompt, targetSequence, groupInitialPrompts, groupSuffixPrompts, steering));
+            },
             py::arg("features"),
             py::arg("name")                  = "",
             py::arg("initial_prompt")        = py::none(),
@@ -197,7 +211,9 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
-            &SearchAlgorithm::recognizeSegmentNBest,
+            [](SearchAlgorithm& self, py::array_t<f32> const& features, size_t n, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, SearchAlgorithm::GroupPrompts const& groupInitialPrompts, SearchAlgorithm::GroupPrompts const& groupSuffixPrompts, std::optional<SearchAlgorithm::SteeringVectors> const& steering) {
+                return valueOrThrow(self.recognizeSegmentNBest(features, n, name, initialPrompt, suffixPrompt, targetSequence, groupInitialPrompts, groupSuffixPrompts, steering));
+            },
             py::arg("features"),
             py::arg("n"),
             py::arg("name")                  = "",
@@ -259,38 +275,38 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pyBatchedSearchAlgorithm.def(
             "add_segment",
-            &BatchedSearchAlgorithm::addSegment,
+            [](BatchedSearchAlgorithm& self, std::string const& name) { return valueOrThrow(self.addSegment(name)); },
             py::arg("name") = "",
             "Add a new segment and return its handle. The optional name is used for logging.");
 
     pyBatchedSearchAlgorithm.def(
             "signal_no_more_features",
-            &BatchedSearchAlgorithm::signalNoMoreFeatures,
+            [](BatchedSearchAlgorithm& self, BatchedSearchAlgorithm::SegmentHandle segment) { throwOnError(self.signalNoMoreFeatures(segment)); },
             py::arg("segment"),
             "Call after all features of the segment have been passed. Does not decode the segment yet.");
 
     pyBatchedSearchAlgorithm.def(
             "put_feature",
-            &BatchedSearchAlgorithm::putFeature,
+            [](BatchedSearchAlgorithm& self, BatchedSearchAlgorithm::SegmentHandle segment, py::array_t<f32> const& feature) { throwOnError(self.putFeature(segment, feature)); },
             py::arg("segment"),
             py::arg("feature_vector"),
             "Pass a single feature of the segment as a numpy array of shape [F] or [1, F].");
 
     pyBatchedSearchAlgorithm.def(
             "put_features",
-            &BatchedSearchAlgorithm::putFeatures,
+            [](BatchedSearchAlgorithm& self, BatchedSearchAlgorithm::SegmentHandle segment, py::array_t<f32> const& features) { throwOnError(self.putFeatures(segment, features)); },
             py::arg("segment"),
             py::arg("feature_array"),
             "Pass multiple features of the segment as a numpy array of shape [T, F] or [1, T, F].");
 
     pyBatchedSearchAlgorithm.def(
             "decode_step",
-            &BatchedSearchAlgorithm::decodeStep,
+            [](BatchedSearchAlgorithm& self) { return valueOrThrow(self.decodeStep()); },
             "Decode one step for the active segments (with pipelining only for one group). Returns whether anything changed.");
 
     pyBatchedSearchAlgorithm.def(
             "decode_many_steps",
-            &BatchedSearchAlgorithm::decodeManySteps,
+            [](BatchedSearchAlgorithm& self) { return valueOrThrow(self.decodeManySteps()); },
             "Decode as far as possible for all active segments given their features. Returns the number of steps.");
 
     pyBatchedSearchAlgorithm.def(
@@ -340,7 +356,7 @@ void bindSearchAlgorithm(py::module_& module) {
                BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
                BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts,
                BatchedSearchAlgorithm::Steering const&     steering) {
-                return self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering);
+                return valueOrThrow(self.recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering));
             },
             py::arg("features"),
             py::arg("names")                 = std::vector<std::string>(),
@@ -376,7 +392,7 @@ void bindSearchAlgorithm(py::module_& module) {
                BatchedSearchAlgorithm::GroupPrompts const& groupInitialPrompts,
                BatchedSearchAlgorithm::GroupPrompts const& groupSuffixPrompts,
                BatchedSearchAlgorithm::Steering const&     steering) {
-                return self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering);
+                return valueOrThrow(self.recognizeSegmentsNBest(features, nBestSize, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering));
             },
             py::arg("features"),
             py::arg("n"),

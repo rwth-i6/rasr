@@ -31,7 +31,7 @@ extern const std::string withinClassScatterType;
  *   -Supports accumulation of x_i*x_i^T.
  *   -Basic I/O
  */
-class ScatterMatrixEstimator : virtual public Core::Component, public Core::ReferenceCounted {
+class ScatterMatrixEstimator : virtual public Core::Component {
     typedef Core::Component Precursor;
 
 public:

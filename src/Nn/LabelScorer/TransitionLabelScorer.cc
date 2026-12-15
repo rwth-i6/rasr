@@ -60,13 +60,15 @@ TransitionLabelScorer::TransitionLabelScorer(Core::Configuration const& config)
     }
 }
 
-void TransitionLabelScorer::signalNoMoreFeatures() {}
+Core::Status TransitionLabelScorer::signalNoMoreFeatures() {
+    return Core::Status();
+}
 
-ScoringContextRef TransitionLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> TransitionLabelScorer::getInitialScoringContext() {
     return Core::ref(new ScoringContext());
 }
 
-ScoringContextRef TransitionLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> TransitionLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     auto context     = Core::ref(new ScoringContext());
     context->segment = scoringContext->segment;
     return context;
@@ -78,21 +80,27 @@ bool TransitionLabelScorer::supportsMultipleSegments() const {
 
 void TransitionLabelScorer::addSegment(SegmentId segment) {}
 
-void TransitionLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {}
+Core::Status TransitionLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
+    return Core::Status();
+}
 
-void TransitionLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {}
+Core::Status TransitionLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+    return Core::Status();
+}
 
-ScoringContextRef TransitionLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> TransitionLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     auto context     = Core::ref(new ScoringContext());
     context->segment = segment;
     return context;
 }
 
-void TransitionLabelScorer::addInput(DataView const& input) {}
+Core::Status TransitionLabelScorer::addInput(DataView const& input) {
+    return Core::Status();
+}
 
 void TransitionLabelScorer::resetInternal() {}
 
-std::optional<ScoreAccessorRef> TransitionLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+Core::Expected<std::optional<ScoreAccessorRef>> TransitionLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
     return transitionScoreAccessor_;
 }
 

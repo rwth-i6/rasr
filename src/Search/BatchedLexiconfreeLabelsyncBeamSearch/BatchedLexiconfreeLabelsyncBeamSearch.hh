@@ -186,8 +186,8 @@ private:
         std::vector<ExtensionCandidate>               extensions;      // Extensions of the first label scorer before pruning
         std::vector<LabelHypothesis>                  newBeam;         // New beam before pruning
         std::vector<LabelHypothesis>                  tempHypotheses;  // Used by recombination
-        std::vector<Nn::LabelIndex>                   selectedTokens;  // Tokens selected by `selectTokens`
-        std::vector<std::pair<Score, Nn::LabelIndex>> tokenHeap;       // Used by `selectTokens`
+        std::vector<Nn::LabelIndex>                   selectedTokens;  // Tokens selected by `forEachCandidate`
+        std::vector<std::pair<Score, Nn::LabelIndex>> tokenHeap;       // Used by `forEachCandidate`
         Histogram                                     scoreHistogram;
         Histogram                                     activeScoreHistogram;
         Histogram                                     terminatedScoreHistogram;
@@ -236,8 +236,8 @@ private:
     std::vector<Core::StopWatch> intermediatePruningTimes_;
 
     // Inherited methods from `BatchedSearchBase`
-    std::unique_ptr<SegmentStateBase> createSegmentState(SegmentHandle handle, std::string const& name) override;
-    bool                              decodeGroupStep(size_t group) override;
+    Core::Expected<std::unique_ptr<SegmentStateBase>> createSegmentState(SegmentHandle handle, std::string const& name) override;
+    Core::Expected<bool>                              decodeGroupStep(size_t group) override;
     void                              logSegmentStatistics(SegmentStateBase const& segment) const override;
     void                              releaseSegmentState(SegmentStateBase& segment) override;
     void                              logSearchStepBreakdown() const override;
@@ -267,12 +267,13 @@ private:
     LabelHypothesis const& getOutputHypothesis(std::vector<LabelHypothesis> const& hypotheses) const;
 
     /*
-     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
-     * plus the tokens that can't be ranked by it (no dense score or transition not scored, sentence-end with separate pruning).
-     * The tokens are stored in `buffers.selectedTokens`. Returns false if the tokens can't or need not be limited,
-     * i.e. all tokens should be extended.
+     * Call `visit(tokenIdx, score)` for each token to extend a hypothesis with: the labels the view of the first label
+     * scorer covers, limited to the `maxExtensionsPerHyp_` best (plus sentence-end if it can't be ranked or has its own
+     * pruning pool), and the sentence end if the view doesn't cover it. `score` is the view's score if it is passed
+     * along, otherwise none. Without a view, all tokens are candidates. Uses the token buffers of `buffers`.
      */
-    bool selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken, ThreadBuffers& buffers) const;
+    template<typename Visitor>
+    void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, ThreadBuffers& buffers, Visitor&& visit) const;
 
     /*
      * Extend the hypotheses of the segment with the scores of the first label scorer (with score-based pre-pruning)
@@ -282,7 +283,7 @@ private:
                          std::vector<ExtensionCandidate>&                        extensions,
                          size_t                                                  scorerIdx,
                          std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                         std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                         std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                          std::vector<Nn::TimeframeIndex> const&                  scoreTimes,
                          ThreadBuffers&                                          buffers);
 
@@ -290,7 +291,7 @@ private:
     void pruneExtensions(SegmentState& segment, std::vector<ExtensionCandidate>& extensions, size_t scorerIdx, ThreadBuffers& buffers);
 
     // Create the new beam of the segment from its surviving extensions and prune it
-    void createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
+    Core::Status createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
 
     /*
      * Helper function for acoustic pruning of hypotheses. Calculates an absolute threshold based on best score + relative threshold and

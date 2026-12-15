@@ -86,7 +86,7 @@ protected:
         Nn::LabelIndex                   nextToken;       // Proposed token to extend the hypothesis with
         const Bliss::LemmaPronunciation* pron;            // Pronunciation of lemma corresponding to `nextToken` for traceback
         Score                            score;           // Would-be score of full hypothesis after extension
-        Search::TimeframeIndex           timeframe;       // Timestamp of `nextToken` for traceback
+        Search::TimeframeIndex           timeframe;       // Latest frame at which a label scorer scored `nextToken`, 0 if none did
         Nn::TransitionType               transitionType;  // Type of transition toward `nextToken`
         size_t                           baseHypIndex;    // Index of base hypothesis in the beam of the segment
 
@@ -147,8 +147,8 @@ private:
      */
     struct ThreadBuffers {
         std::vector<LabelHypothesis>                  tempHypotheses;  // Used by recombination and pruning
-        std::vector<Nn::LabelIndex>                   selectedTokens;  // Tokens selected by `selectTokens`
-        std::vector<std::pair<Score, Nn::LabelIndex>> tokenHeap;       // Used by `selectTokens`
+        std::vector<Nn::LabelIndex>                   selectedTokens;  // Tokens selected by `forEachCandidate`
+        std::vector<std::pair<Score, Nn::LabelIndex>> tokenHeap;       // Used by `forEachCandidate`
         Histogram                                     scoreHistogram;
 
         // Phases of the search step done by this thread (see `logSearchStepBreakdown`)
@@ -202,8 +202,8 @@ private:
     Core::StopWatch              finalizeScoringTime_;  // Label scorer calls during finalization
 
     // Inherited methods from `BatchedSearchBase`
-    std::unique_ptr<SegmentStateBase> createSegmentState(SegmentHandle handle, std::string const& name) override;
-    bool                              decodeGroupStep(size_t group) override;
+    Core::Expected<std::unique_ptr<SegmentStateBase>> createSegmentState(SegmentHandle handle, std::string const& name) override;
+    Core::Expected<bool>                              decodeGroupStep(size_t group) override;
     void                              logSearchStepBreakdown() const override;
     void                              resetSearchStepBreakdown() override;
 
@@ -225,11 +225,13 @@ private:
     Nn::TransitionType inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel) const;
 
     /*
-     * Limit the tokens to extend a hypothesis with to the `maxExtensionsPerHyp_` tokens with the best dense score,
-     * plus the tokens that can't be ranked by it (no dense score or transition not scored). The tokens are stored
-     * in `buffers.selectedTokens`. Returns false if the tokens can't or need not be limited, i.e. all tokens should be extended.
+     * Call `visit(tokenIdx, score)` for each token to extend a hypothesis with: the labels the view of the first label
+     * scorer covers, limited to the `maxExtensionsPerHyp_` best plus those whose transition isn't scored, and the
+     * blank, silence and loop tokens if the view doesn't cover them. `score` is the view's score if it is passed
+     * along, otherwise none. Without a view, all tokens are candidates. Uses the token buffers of `buffers`.
      */
-    bool selectTokens(std::optional<Nn::DenseScoreSpan> const& denseScores, Nn::LabelIndex currentToken, ThreadBuffers& buffers) const;
+    template<typename Visitor>
+    void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, Nn::LabelIndex currentToken, ThreadBuffers& buffers, Visitor&& visit) const;
 
     /*
      * Extend the hypotheses of the segment with the scores of the first label scorer (with score-based pre-pruning)
@@ -238,12 +240,12 @@ private:
     void scoreExtensions(SegmentState&                                           segment,
                          size_t                                                  scorerIdx,
                          std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                         std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                         std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                          std::vector<Nn::TimeframeIndex> const&                  scoreTimes,
                          ThreadBuffers&                                          buffers);
 
     // Create the new beam of the segment from its surviving extensions and prune it
-    void createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
+    Core::Status createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
 
     /*
      * Helper function for acoustic pruning. Calculates an absolute threshold based on best score + relative threshold and
@@ -261,7 +263,7 @@ private:
      * Score sentence-end with all label scores for all hypotheses in the beams of the given segments
      * (in one scoring call per label scorer) and finish their search.
      */
-    void finalizeSegments(std::vector<SegmentState*> const& segments);
+    Core::Status finalizeSegments(std::vector<SegmentState*> const& segments);
 
     /*
      * Apply maximum-stable-delay-pruning to the beam of the segment

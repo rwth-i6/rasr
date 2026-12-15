@@ -36,8 +36,9 @@ public:
     // transitions that don't emit a label; `infinityScore` otherwise
     Score getScore(TransitionType transitionType, LabelIndex labelIndex = invalidLabelIndex) const override;
 
-    // Only the next label of the target sequence can follow via a label transition (none after the whole sequence)
-    std::optional<SparseScoreSpan> getSparseScores() const override;
+    // Sparse view: only the next label of the target sequence can follow via a label transition (none after the whole
+    // sequence)
+    std::optional<ScoreSpan> getScores() const override;
 
 private:
     std::shared_ptr<std::vector<LabelIndex> const> targetSequence_;
@@ -81,25 +82,31 @@ public:
     void setTargetSequence(std::vector<LabelIndex> const& targetSequence, SegmentId segment = defaultSegmentId);
 
     // No inputs needed, the scores only depend on the target sequence
-    void signalNoMoreFeatures() override {}
-    void addInput(DataView const& input) override {}
-    void addInputs(DataView const& input, size_t nTimesteps) override {}
+    Core::Status signalNoMoreFeatures() override {
+        return Core::Status();
+    }
+    Core::Status addInput(DataView const& input) override {
+        return Core::Status();
+    }
+    Core::Status addInputs(DataView const& input, size_t nTimesteps) override {
+        return Core::Status();
+    }
 
     // Initial scoring context: no target label emitted yet
-    ScoringContextRef getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Scoring context with the number of emitted target labels increased by one if the transition emits a label
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Multi-segment interface: one target sequence per segment
-    bool              supportsMultipleSegments() const override;
-    void              addSegment(SegmentId segment) override {}
-    void              removeSegment(SegmentId segment) override;
-    ScoringContextRef getInitialSegmentScoringContext(SegmentId segment) override;
+    bool                              supportsMultipleSegments() const override;
+    void                              addSegment(SegmentId segment) override {}
+    void                              removeSegment(SegmentId segment) override;
+    Core::Expected<ScoringContextRef> getInitialSegmentScoringContext(SegmentId segment) override;
 
 protected:
     void                            resetInternal() override {}
-    std::optional<ScoreAccessorRef> computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     Score                                                                         infinityScore_;

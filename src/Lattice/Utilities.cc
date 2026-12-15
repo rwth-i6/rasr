@@ -19,8 +19,8 @@
 
 namespace Lattice {
 
-bool dumpWordBoundaries(Core::Ref<const WordBoundaries> wordBoundaries,
-                        Core::XmlWriter&                xo) {
+bool dumpWordBoundaries(std::shared_ptr<const WordBoundaries> wordBoundaries,
+                        Core::XmlWriter&                      xo) {
     xo.generateFormattingHints();
     if (xo) {
         xo << Core::XmlOpen("word-boundaries") + Core::XmlAttribute("size", wordBoundaries->size());
@@ -34,8 +34,8 @@ bool dumpWordBoundaries(Core::Ref<const WordBoundaries> wordBoundaries,
     return false;
 }
 
-bool dumpWordBoundaries(Core::Ref<const WordBoundaries> wordBoundaries,
-                        const std::string&              file) {
+bool dumpWordBoundaries(std::shared_ptr<const WordBoundaries> wordBoundaries,
+                        const std::string&                    file) {
     if (file.empty())
         return false;
     Core::TextOutputStream o(file);

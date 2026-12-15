@@ -261,18 +261,17 @@ void LexiconElement::addPhon(const WeightedPhonemeString& phon) {
         return;
     }
 
-    Pronunciation* pron   = nullptr;
-    Core::Status   status = product_->getPronunciation(phon.phon, pron);
-    if (pron == nullptr) {
-        parser()->error("Could not create pronunciation for %s: %s", phon.phon.c_str(), status.message().c_str());
+    Core::Expected<Pronunciation*> pron = product_->getPronunciation(phon.phon);
+    if (!pron) {
+        parser()->error("Could not create pronunciation for %s: %s", phon.phon.c_str(), pron.error().message().c_str());
         return;
     }
-    else if (lemma_->hasPronunciation(pron)) {
+    else if (lemma_->hasPronunciation(*pron)) {
         parser()->error("duplicate pronunciation");
         return;
     }
 
-    product_->addPronunciation(lemma_, pron, phon.weight);
+    product_->addPronunciation(lemma_, *pron, phon.weight);
 }
 
 void LexiconElement::startTokSeq(const XmlAttributes atts) {
@@ -396,24 +395,79 @@ XmlLexiconParser::XmlLexiconParser(const Core::Configuration& c, Lexicon* _lexic
 }
 
 // use base class parse function
-bool XmlLexiconParser::parseFile(const std::string& filename) {
-    return parser()->Core::XmlSchemaParser::parseFile(filename.c_str()) == 0;
+Core::Status XmlLexiconParser::parseFile(const std::string& filename) {
+    if (parser()->Core::XmlSchemaParser::parseFile(filename.c_str()) != 0) {
+        return Core::Status(Core::StatusCode::InvalidFileFormat, "Failed to parse lexicon file \"" + filename + "\"");
+    }
+    return Core::Status();
 }
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaBlank(
+        "special-lemma-blank",
+        "token which is defined as special lemma 'blank'",
+        "");
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaSilence(
+        "special-lemma-silence",
+        "token which is defined as special lemma 'silence'",
+        "");
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaUnknown(
+        "special-lemma-unknown",
+        "token which is defined as special lemma 'unknown'",
+        "");
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaSentenceBegin(
+        "special-lemma-sentence-begin",
+        "token which is defined as special lemma 'sentence-begin'",
+        "");
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaSentenceEnd(
+        "special-lemma-sentence-end",
+        "token which is defined as special lemma 'sentence-end'",
+        "");
+
+const Core::ParameterString VocabTextLexiconParser::paramSpecialLemmaSentenceBoundary(
+        "special-lemma-sentence-boundary",
+        "token which is defined as special lemma 'sentence-boundary'",
+        "");
+
+const Core::ParameterStringVector VocabTextLexiconParser::paramEmptyEvalTokens(
+        "empty-eval-tokens",
+        "space-separated list of tokens which get an empty eval token sequence",
+        " ");
+
+const Core::ParameterStringVector VocabTextLexiconParser::paramEmptySyntTokens(
+        "empty-synt-tokens",
+        "space-separated list of tokens which get an empty synt token sequence",
+        " ");
 
 VocabTextLexiconParser::VocabTextLexiconParser(Lexicon* _lexicon)
         : LexiconParser(),
           lexicon_(_lexicon) {
+    const Core::Configuration& config = lexicon_->getConfiguration();
+    specialLemmas_                    = {
+            {"blank", paramSpecialLemmaBlank(config)},
+            {"silence", paramSpecialLemmaSilence(config)},
+            {"unknown", paramSpecialLemmaUnknown(config)},
+            {"sentence-begin", paramSpecialLemmaSentenceBegin(config)},
+            {"sentence-end", paramSpecialLemmaSentenceEnd(config)},
+            {"sentence-boundary", paramSpecialLemmaSentenceBoundary(config)}};
+    std::vector<std::string> emptyEvalList = paramEmptyEvalTokens(config);
+    std::vector<std::string> emptySyntList = paramEmptySyntTokens(config);
+    emptyEval_.insert(emptyEvalList.begin(), emptyEvalList.end());
+    emptySynt_.insert(emptySyntList.begin(), emptySyntList.end());
     phonemeInventory_ = Core::Ref(new PhonemeInventory());
 }
 
 // parse txt file line by line to a Bliss::Lexicon
 // in the first step, the phonemes are created and the phoneme inventory is set
 // and afterwards the lemmata can be created from these phonemes
-bool VocabTextLexiconParser::parseFile(const std::string& filename) {
+Core::Status VocabTextLexiconParser::parseFile(const std::string& filename) {
     // collect all labels from the file and add them as phonemes to the phoneme inventory
     std::ifstream file(filename);
     if (!file.is_open()) {
-        return false;
+        return Core::Status(Core::StatusCode::NotFound, "Failed to open vocab file \"" + filename + "\"");
     }
     std::string line;
     while (std::getline(file, line)) {
@@ -425,8 +479,7 @@ bool VocabTextLexiconParser::parseFile(const std::string& filename) {
     // set the phoneme inventory
     lexicon_->setPhonemeInventory(phonemeInventory_);
     // iterate over the phonemes in the inventory to create the lemmata in the lexicon
-    createLemmata();
-    return true;
+    return createLemmata();
 }
 
 // helper function to handle one label and create a corresponding phoneme
@@ -449,7 +502,7 @@ void VocabTextLexiconParser::createPhoneme(const std::string& line) {
 }
 
 // helper function to create the lemmata
-void VocabTextLexiconParser::createLemmata() {
+Core::Status VocabTextLexiconParser::createLemmata() {
     // iterate over the phonemes which were assigned to the inventory previously
     auto phonemes = phonemeInventory_->phonemes();
     for (auto it = phonemes.first; it != phonemes.second; ++it) {
@@ -465,13 +518,48 @@ void VocabTextLexiconParser::createLemmata() {
         lexicon_->setOrthographicForms(newLemma_, {symbol});
 
         // set phon
-        Pronunciation* pron   = nullptr;
-        Core::Status   status = lexicon_->getPronunciation(symbol, pron);
-        if (pron == nullptr) {
-            Core::Application::us()->error("Could not create pronunciation for %s: %s", symbol.c_str(), status.message().c_str());
-            return;
+        Core::Expected<Pronunciation*> pron = lexicon_->getPronunciation(symbol);
+        if (!pron) {
+            return pron.error();
         }
-        lexicon_->addPronunciation(newLemma_, pron);
+        lexicon_->addPronunciation(newLemma_, *pron);
         lexicon_->setDefaultLemmaName(newLemma_);
+        // Default eval and synt like a lemma in an XML lexicon without explicit tokens, unless configured as empty.
+        // Without eval, every label would be a non-word, e.g. n-best duplicate removal would collapse all paths into one.
+        if (emptyEval_.count(symbol)) {
+            lexicon_->addEvaluationTokenSequence(newLemma_, std::vector<std::string>());
+        }
+        else {
+            lexicon_->setDefaultEvaluationToken(newLemma_);
+        }
+        if (emptySynt_.count(symbol)) {
+            lexicon_->setSyntacticTokenSequence(newLemma_, std::vector<std::string>());
+        }
+        else {
+            lexicon_->setDefaultSyntacticToken(newLemma_);
+        }
+        for (const auto& [name, specialSymbol] : specialLemmas_) {
+            if (specialSymbol == symbol) {
+                lexicon_->defineSpecialLemma(name, newLemma_);
+            }
+        }
     }
+
+    // configured tokens must be in the vocab
+    for (const auto& [name, specialSymbol] : specialLemmas_) {
+        if (!specialSymbol.empty() && !lexicon_->lemma(specialSymbol)) {
+            return Core::Status(Core::StatusCode::NotFound, "Token \"" + specialSymbol + "\" for special lemma \"" + name + "\" not found in the vocab");
+        }
+    }
+    for (const auto& symbol : emptyEval_) {
+        if (!lexicon_->lemma(symbol)) {
+            return Core::Status(Core::StatusCode::NotFound, "Token \"" + symbol + "\" for empty eval not found in the vocab");
+        }
+    }
+    for (const auto& symbol : emptySynt_) {
+        if (!lexicon_->lemma(symbol)) {
+            return Core::Status(Core::StatusCode::NotFound, "Token \"" + symbol + "\" for empty synt not found in the vocab");
+        }
+    }
+    return Core::Status();
 }

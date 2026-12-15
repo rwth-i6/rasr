@@ -42,7 +42,9 @@
 #endif
 
 #include "LabelScorer/FixedContextOnnxLabelScorer.hh"
+#include "LabelScorer/FullContextOnnxLabelScorer.hh"
 #include "LabelScorer/NoContextOnnxLabelScorer.hh"
+#include "LabelScorer/PrefixSpeechLmOnnxLabelScorer.hh"
 #include "LabelScorer/StateManagedOnnxLabelScorer.hh"
 #include "LabelScorer/StatefulOnnxLabelScorer.hh"
 #include "LabelScorer/StatefulTransducerOnnxLabelScorer.hh"
@@ -232,6 +234,13 @@ Module_::Module_()
             "fixed-context-onnx",
             [](Core::Configuration const& config, ModelCache& modelCache) {
                 return Core::ref(new FixedContextOnnxLabelScorer(config, modelCache));
+            });
+
+    // Compute scores by forwarding a single input feature vector together with the full history through an ONNX model
+    labelScorerFactory_.registerLabelScorer(
+            "full-context-onnx",
+            [](Core::Configuration const& config, ModelCache& modelCache) {
+                return Core::ref(new FullContextOnnxLabelScorer(config, modelCache));
             });
 
     // Feed speech-conditioned prompt into LM as prefix before decoding. Uses StateManager.

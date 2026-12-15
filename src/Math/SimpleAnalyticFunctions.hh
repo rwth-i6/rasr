@@ -99,7 +99,7 @@ struct IdentityFunction : public UnaryAnalyticFunction {
         return createConstant(1);
     }
     virtual UnaryAnalyticFunctionRef invert() const {
-        return UnaryAnalyticFunctionRef(this);
+        return std::make_shared<IdentityFunction>();
     }
 };
 

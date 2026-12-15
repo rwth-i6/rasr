@@ -407,7 +407,7 @@ ApproximateDistanceLatticeRescorer::ApproximateDistanceLatticeRescorer(
 Lattice::ConstWordLatticeRef ApproximateDistanceLatticeRescorer::work(Lattice::ConstWordLatticeRef lattice, Bliss::SpeechSegment* segment) {
     Fsa::ConstAutomatonRef fsa = getDistanceFsa(lattice, segment);
     if (fsa) {
-        Core::Ref<Lattice::WordLattice> result(new Lattice::WordLattice);
+        auto result = std::make_shared<Lattice::WordLattice>();
         result->setWordBoundaries(lattice->wordBoundaries());
         result->setFsa(fsa, Lattice::WordLattice::acousticFsa);
         return Lattice::ConstWordLatticeRef(result);

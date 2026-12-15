@@ -29,6 +29,7 @@
 #include <Nn/LabelScorer/LabelScorer.hh>
 #include <Nn/LabelScorer/ScoringContext.hh>
 #include <Search/Module.hh>
+#include <Search/StableDelayPruning.hh>
 #include <Search/Traceback.hh>
 #include <Search/TracebackHelper.hh>
 
@@ -395,7 +396,10 @@ bool BatchedTreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination
         }
     }
 
-    if (lexicon_->specialLemma("blank")) {
+    blankLemma_   = lexicon_->specialLemma("blank");
+    silenceLemma_ = lexicon_->specialLemma("silence");
+
+    if (blankLemma_) {
         blankLabelIndex_ = acousticModel_->emissionIndex(acousticModel_->blankAllophoneStateIndex());
         useBlank_        = true;
         log() << "Use blank label with index " << blankLabelIndex_;
@@ -405,7 +409,7 @@ bool BatchedTreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination
         useBlank_        = false;
     }
 
-    if (lexicon_->specialLemma("silence")) {
+    if (silenceLemma_) {
         silenceLabelIndex_ = acousticModel_->emissionIndex(acousticModel_->silenceAllophoneStateIndex());
         useSilence_        = true;
         log() << "Use silence label with index " << silenceLabelIndex_;
@@ -481,13 +485,13 @@ bool BatchedTreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination
     return true;
 }
 
-std::unique_ptr<BatchedSearchBase::SegmentStateBase> BatchedTreeTimesyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
+Core::Expected<std::unique_ptr<BatchedSearchBase::SegmentStateBase>> BatchedTreeTimesyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
     auto state = std::make_unique<SegmentState>(handle, name, labelScorers_.size());
 
     // Initialize beam with a single empty hypothesis
     state->beam.push_back(LabelHypothesis());
     for (auto& labelScorer : labelScorers_) {
-        state->beam.front().scoringContexts.push_back(labelScorer->getInitialSegmentScoringContext(handle));
+        state->beam.front().scoringContexts.push_back(TRY(labelScorer->getInitialSegmentScoringContext(handle)));
     }
     state->beam.front().currentState = network_->rootState;
     state->beam.front().lmHistory    = languageModel_->startHistory();
@@ -539,7 +543,7 @@ Core::Ref<const LatticeTrace> BatchedTreeTimesyncBeamSearch::getCommonPrefix(Seg
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
+Core::Expected<bool> BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
     searchStepTime_.start();
     currentGroup_ = group;
 
@@ -562,11 +566,11 @@ bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
         std::unordered_set<SegmentHandle> scoredSegments(pending->segments.begin(), pending->segments.end());
         stepSegments_.erase(std::remove_if(stepSegments_.begin(), stepSegments_.end(), [&](SegmentState* segment) { return not scoredSegments.contains(segment->handle); }),
                             stepSegments_.end());
-        firstScoreAccessors = waitForScoring(*pending);
+        firstScoreAccessors = TRY(waitForScoring(*pending));
     }
     else if (not stepSegments_.empty()) {
         collectScoringContexts(stepSegments_, scoringContexts_);
-        firstScoreAccessors = getScoreAccessors(0ul, scoringContexts_);
+        firstScoreAccessors = TRY(getScoreAccessors(0ul, scoringContexts_));
     }
     scoringTimes_.front().stop();
 
@@ -597,16 +601,16 @@ bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
         }
         else {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+            scoreAccessors = TRY(getScoreAccessors(scorerIdx, scoringContexts_));
         }
 
         scoreReadoutTimes_[scorerIdx].start();
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-        std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+        std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
         for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
             if (scoreAccessors[accessorIdx]) {
-                denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
             }
         }
         scoreReadoutTimes_[scorerIdx].stop();
@@ -627,7 +631,7 @@ bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
             {
                 // Lazily computing label scorers do their work here
                 Core::StopWatch::Scope readoutTimer(buffers.scoreReadoutTimes[scorerIdx]);
-                scoreExtensions(segment, scorerIdx, scoreAccessors, denseScoreSpans, scoreTimes);
+                scoreExtensions(segment, scorerIdx, scoreAccessors, scoreSpans, scoreTimes);
             }
             if (segment.withinWordExtensions.empty()) {
                 segment.stepFailed = true;
@@ -685,11 +689,12 @@ bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
      * Create new beams from surviving extensions. Segments that can't make progress anymore are finalized.
      */
     bool anythingChanged = false;
-    parallelForSegments(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
-        if (not segment.stepFailed) {
-            createNewBeam(segment, threadBuffers_[threadIdx]);
+    TRY(parallelForSegmentsWithStatus(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
+        if (segment.stepFailed) {
+            return Core::Status();
         }
-    });
+        return createNewBeam(segment, threadBuffers_[threadIdx]);
+    }));
     segmentsToFinalize_.clear();
     for (auto* segment : stepSegments_) {
         if (segment->stepFailed) {
@@ -708,7 +713,7 @@ bool BatchedTreeTimesyncBeamSearch::decodeGroupStep(size_t group) {
 
     if (not segmentsToFinalize_.empty()) {
         Core::StopWatch::Scope finalizeTimer(finalizeTime_);
-        finalizeSegments(segmentsToFinalize_);
+        TRY(finalizeSegments(segmentsToFinalize_));
         anythingChanged = true;
     }
 
@@ -807,7 +812,7 @@ void BatchedTreeTimesyncBeamSearch::startNextScoring(size_t group) {
 void BatchedTreeTimesyncBeamSearch::scoreExtensions(SegmentState&                                           segment,
                                                     size_t                                                  scorerIdx,
                                                     std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                                                    std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                                                    std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                                                     std::vector<Nn::TimeframeIndex> const&                  scoreTimes) {
     auto const& labelScorer = labelScorers_[scorerIdx];
     auto const& beam        = segment.beam;
@@ -826,8 +831,8 @@ void BatchedTreeTimesyncBeamSearch::scoreExtensions(SegmentState&               
                 // No extensions for hyps that couldn't be scored
                 continue;
             }
-            auto const& denseScores = denseScoreSpans[contextMap[hypIndex]];
-            auto        scoreTime   = scoreTimes[contextMap[hypIndex]];
+            auto const& scoreSpan = scoreSpans[contextMap[hypIndex]];
+            auto        scoreTime = scoreTimes[contextMap[hypIndex]];
 
             // Iterate over the successors of this hypothesis' current state in the tree
             for (size_t i = stateSuccessorsOffset_[hyp.currentState]; i < stateSuccessorsOffset_[hyp.currentState + 1]; ++i) {
@@ -845,12 +850,7 @@ void BatchedTreeTimesyncBeamSearch::scoreExtensions(SegmentState&               
                 auto extScore       = hyp.score;
                 auto extTime        = hyp.timeframe;
                 if (labelScorer->scoresTransition(transitionType)) {
-                    if (denseScores and tokenIdx < denseScores->size()) {
-                        extScore += (*denseScores)[tokenIdx];
-                    }
-                    else {
-                        extScore += (*scoreAccessor)->getScore(transitionType, tokenIdx);
-                    }
+                    extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
                     extTime = std::max(extTime, scoreTime);
                 }
 
@@ -888,13 +888,8 @@ void BatchedTreeTimesyncBeamSearch::scoreExtensions(SegmentState&               
             auto const& scoreAccessor = scoreAccessors[contextMap[ext.baseHypIndex]];
 
             if (scoreAccessor) {
-                auto const& denseScores = denseScoreSpans[contextMap[ext.baseHypIndex]];
-                if (denseScores and ext.nextToken < denseScores->size()) {
-                    ext.score += (*denseScores)[ext.nextToken];
-                }
-                else {
-                    ext.score += (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
-                }
+                auto const& scoreSpan = scoreSpans[contextMap[ext.baseHypIndex]];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextMap[ext.baseHypIndex]]);
             }
             else {
@@ -905,7 +900,7 @@ void BatchedTreeTimesyncBeamSearch::scoreExtensions(SegmentState&               
     }
 }
 
-void BatchedTreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
+Core::Status BatchedTreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
     auto& beam              = segment.beam;
     auto& newBeam           = segment.newBeam;
     auto& wordEndExtensions = segment.wordEndExtensions;
@@ -919,10 +914,10 @@ void BatchedTreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadB
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(
                     baseHyp.scoringContexts[scorerIdx],
                     extension.nextToken,
-                    extension.transitionType));
+                    extension.transitionType)));
         }
 
         newBeam.push_back({baseHyp, extension, newScoringContexts});
@@ -996,7 +991,7 @@ void BatchedTreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadB
                 }
                 auto& scoreAccessor = wordEndScoreAccessors[scorerIdx];
                 if (not scoreAccessor) {
-                    auto fetched = getScoreAccessor(scorerIdx, hyp.scoringContexts[scorerIdx]);
+                    auto fetched = TRY(getScoreAccessor(scorerIdx, hyp.scoringContexts[scorerIdx]));
                     if (not fetched) {
                         continue;
                     }
@@ -1138,9 +1133,10 @@ void BatchedTreeTimesyncBeamSearch::createNewBeam(SegmentState& segment, ThreadB
         stepwiseStatisticsChannel_ << Core::XmlFull("best-hyp-score", getBestHypothesis(beam).score) + Core::XmlAttribute("segment", segment.name);
         stepwiseStatisticsChannel_ << Core::XmlFull("worst-hyp-score", getWorstHypothesis(beam).score) + Core::XmlAttribute("segment", segment.name);
     }
+    return Core::Status();
 }
 
-void BatchedTreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> const& segments) {
+Core::Status BatchedTreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> const& segments) {
     auto& tempHypotheses = threadBuffers_.front().tempHypotheses;  // Finalization runs in the main thread
     // Collect the hypotheses to finalize: those in final states of the search tree or, as fallback, all hypotheses
     for (auto* segment : segments) {
@@ -1192,8 +1188,9 @@ void BatchedTreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> 
         }
 
         finalizeScoringTime_.start();
-        auto scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+        auto scoreAccessorsResult = getScoreAccessors(scorerIdx, scoringContexts_);
         finalizeScoringTime_.stop();
+        ScoreAccessors scoreAccessors = TRY(std::move(scoreAccessorsResult));
 
         size_t accessorIdx = 0ul;
         for (auto* segment : segments) {
@@ -1202,13 +1199,7 @@ void BatchedTreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> 
                 if (not scoreAccessor) {
                     continue;
                 }
-                auto denseScores = (*scoreAccessor)->getDenseScores();
-                if (denseScores and sentenceEndLabelIndex_ < denseScores->size()) {
-                    ext.score += (*denseScores)[sentenceEndLabelIndex_];
-                }
-                else {
-                    ext.score += (*scoreAccessor)->getScore(ext.transitionType, sentenceEndLabelIndex_);
-                }
+                ext.score += Nn::lookupScore((*scoreAccessor)->getScores(), *scoreAccessor, ext.transitionType, sentenceEndLabelIndex_);
                 ext.timeframe = std::max(ext.timeframe, (*scoreAccessor)->getTime());
             }
         }
@@ -1281,6 +1272,7 @@ void BatchedTreeTimesyncBeamSearch::finalizeSegments(std::vector<SegmentState*> 
 
         finishSegmentSearch(*segment);
     }
+    return Core::Status();
 }
 
 void BatchedTreeTimesyncBeamSearch::releaseSegmentState(SegmentStateBase& segmentBase) {
@@ -1466,7 +1458,7 @@ void BatchedTreeTimesyncBeamSearch::scorePruning(std::vector<Element>& hypothese
                     hypotheses.begin(),
                     hypotheses.end(),
                     [](auto const& hyp) {
-                        return Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max;
+                        return isInfinite(hyp.score);
                     }),
             hypotheses.end());
 
@@ -1623,6 +1615,7 @@ void BatchedTreeTimesyncBeamSearch::createSuccessorLookups() {
     stateExitsOffset_.assign(numStates + 1, 0);
     stateSuccessors_.clear();
     stateExits_.clear();
+    pauseLemmaStates_.clear();
 
     for (u32 state = 1; state < numStates; ++state) {
         // The offset for the next state is the current size of the data vectors
@@ -1635,7 +1628,12 @@ void BatchedTreeTimesyncBeamSearch::createSuccessorLookups() {
                 stateSuccessors_.push_back(*it);
             }
             else {
-                stateExits_.push_back(network_->exits[it.label()]);
+                auto const& exit = network_->exits[it.label()];
+                stateExits_.push_back(exit);
+                auto const* lemma = lexicon_->lemmaPronunciation(exit.pronunciation)->lemma();
+                if (lemma == blankLemma_ or lemma == silenceLemma_) {
+                    pauseLemmaStates_[state] = lemma;
+                }
             }
         }
     }
@@ -1700,47 +1698,35 @@ Score BatchedTreeTimesyncBeamSearch::getLmLookaheadScore(std::vector<LabelHypoth
 bool BatchedTreeTimesyncBeamSearch::maximumStableDelayPruning(SegmentState& segment, std::vector<LabelHypothesis>& tempHypotheses) {
     auto& beam = segment.beam;
 
-    if (segment.currentSearchStep + 1 <= maximumStableDelay_) {
+    // Count decoded frames rather than search steps, which also include vertical transitions. `timeframe` is the frame
+    // of the hypothesis' last label, so one more frame has been decoded.
+    size_t numFrames = 0ul;
+    for (auto const& hyp : beam) {
+        numFrames = std::max<size_t>(numFrames, hyp.timeframe + 1);
+    }
+    if (numFrames + 1 <= maximumStableDelay_) {
         return true;
     }
 
-    auto cutoff = segment.currentSearchStep + 1 - maximumStableDelay_;
+    auto cutoff = numFrames + 1 - maximumStableDelay_;
 
-    // Find trace of current best hypothesis that has a recent word-end within the limit
-    Score                   bestScore = Core::Type<Score>::max;
-    Core::Ref<LatticeTrace> root;
-
-    for (auto const& hyp : beam) {
-        if (hyp.score < bestScore and hyp.trace->time >= cutoff) {
-            bestScore = hyp.score;
-            root      = hyp.trace;
-        }
+    std::vector<StableDelayPruning::Hypothesis> hyps;
+    hyps.reserve(beam.size());
+    for (auto& hyp : beam) {
+        auto it = pauseLemmaStates_.find(hyp.currentState);
+        hyps.push_back({&hyp.trace, false, it != pauseLemmaStates_.end() ? it->second : nullptr, hyp.score});
     }
 
-    // No Hypothesis with a recent word-end was found so just take the overall best as fallback
-    bool withinLimit = true;
-    if (not root) {
-        root        = getBestHypothesis(beam).trace;
-        withinLimit = false;
-    }
+    StableDelayPruning pruning(cutoff, [this](Bliss::Lemma const* lemma) {
+        return lemma and (lemma == blankLemma_ or lemma == silenceLemma_);
+    });
+    std::vector<bool>  keep;
+    bool               withinLimit = pruning.apply(hyps, keep);
 
-    // Determine the right predecessor of best trace for pruning. `root->time` should be after the cutoff and `root->predecessor->time` before the cutoff
-    Core::Ref<LatticeTrace> preRoot = root->predecessor;
-
-    while (preRoot and preRoot->time >= cutoff) {
-        root    = preRoot;
-        preRoot = preRoot->predecessor;
-    }
-
-    // Perform pruning on root
     tempHypotheses.clear();
-    for (auto const& hyp : beam) {
-        auto curr = hyp.trace;
-        while (curr and curr != root and curr->time > root->time) {
-            curr = curr->predecessor;
-        }
-        if (curr == root) {
-            tempHypotheses.push_back(hyp);
+    for (size_t hypIndex = 0ul; hypIndex < beam.size(); ++hypIndex) {
+        if (keep[hypIndex]) {
+            tempHypotheses.push_back(beam[hypIndex]);
         }
     }
     beam.swap(tempHypotheses);

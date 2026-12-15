@@ -40,13 +40,13 @@ public:
     BufferedLabelScorer(Core::Configuration const& config, TransitionPresetType defaultPreset);
 
     // Tells the LabelScorer that there will be no more input features coming in the default segment
-    virtual void signalNoMoreFeatures() override;
+    virtual Core::Status signalNoMoreFeatures() override;
 
     // Add a single input feature to the buffer of the default segment
-    virtual void addInput(DataView const& input) override;
+    virtual Core::Status addInput(DataView const& input) override;
 
     // Initial scoring context of the default segment. Derived LabelScorers implement `getInitialSegmentScoringContext`
-    virtual ScoringContextRef getInitialScoringContext() override;
+    virtual Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Buffers are kept per segment
     virtual bool supportsMultipleSegments() const override;
@@ -58,10 +58,10 @@ public:
     virtual void removeSegment(SegmentId segment) override;
 
     // Tells the LabelScorer that there will be no more input features coming in the given segment
-    virtual void signalNoMoreSegmentFeatures(SegmentId segment) override;
+    virtual Core::Status signalNoMoreSegmentFeatures(SegmentId segment) override;
 
     // Add a single input feature to the buffer of the given segment
-    virtual void addSegmentInput(SegmentId segment, DataView const& input) override;
+    virtual Core::Status addSegmentInput(SegmentId segment, DataView const& input) override;
 
     // Clean up input buffers of all segments that appear in the active contexts
     virtual void cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) override;

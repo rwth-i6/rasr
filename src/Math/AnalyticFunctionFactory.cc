@@ -98,23 +98,23 @@ void AnalyticFunctionFactory::acceptWhitespaces(const std::string& declaration, 
 }
 
 UnaryAnalyticFunctionRef AnalyticFunctionFactory::castToUnaryFunction(AnalyticFunctionRef r) const {
-    const UnaryAnalyticFunction* p = dynamic_cast<const UnaryAnalyticFunction*>(r.get());
-    if (p == 0) {
+    UnaryAnalyticFunctionRef p = std::dynamic_pointer_cast<const UnaryAnalyticFunction>(r);
+    if (!p) {
         if (r)
             error("Function is not unary.");
         return UnaryAnalyticFunctionRef();
     }
-    return UnaryAnalyticFunctionRef(p);
+    return p;
 }
 
 BinaryAnalyticFunctionRef AnalyticFunctionFactory::castToBinaryFunction(AnalyticFunctionRef r) const {
-    const BinaryAnalyticFunction* p = dynamic_cast<const BinaryAnalyticFunction*>(r.get());
-    if (p == 0) {
+    BinaryAnalyticFunctionRef p = std::dynamic_pointer_cast<const BinaryAnalyticFunction>(r);
+    if (!p) {
         if (r)
             error("Function is not binary.");
         return BinaryAnalyticFunctionRef();
     }
-    return BinaryAnalyticFunctionRef(p);
+    return p;
 }
 
 AnalyticFunctionFactory::AnalyticFunctionRef AnalyticFunctionFactory::create(const std::string& declaration) const {

@@ -115,6 +115,9 @@ public:
 
     LatticeTrace(LatticeTrace const& other) = delete;
 
+    // Releases the predecessor chain in a loop, so that releasing a long chain doesn't overflow the stack
+    ~LatticeTrace();
+
     /*
      * Append sibling chain to the end of the own sibling chain
      * Example: If we have sibling chains
@@ -138,7 +141,8 @@ public:
      * state and it is traced back along predecessors and siblings until ending up at a trace with empty predecessor
      * which represents the initial state.
      *
-     * This requires that all paths lead back to a single initial trace with empty predecessor.
+     * This requires that all paths lead back to a single initial trace with empty predecessor (see also
+     * `SearchAlgorithmV2::cutTracesBefore`).
      * It's also required that this trace itself does have a predecessor, i.e. initial and final
      * state in the lattice are different.
      */
@@ -148,16 +152,6 @@ public:
      * Write valid pronunciations of associated traceback to output stream.
      */
     void write(std::ostream& os, Core::Ref<const Bliss::PhonemeInventory> phi) const;
-
-    /*
-     * Collect lemmas of valid pronunciations of associated traceback into `lemmaSequence`.
-     */
-    void getLemmaSequence(std::vector<Bliss::Lemma*>& lemmaSequence) const;
-
-    /*
-     * Count number of items with valid pronunciations along associated traceback.
-     */
-    u32 wordCount() const;
 };
 
 /*

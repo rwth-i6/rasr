@@ -61,13 +61,13 @@ public:
 
     // Signal end of feature stream to encoder, then encode features, pass them to the decoder and
     // finally signal end of feature stream to decoder.
-    void signalNoMoreFeatures() override;
+    Core::Status signalNoMoreFeatures() override;
 
     // Get start context from decoder component
-    ScoringContextRef getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Get extended context from decoder component
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Cleanup decoder component. Encoder is "self-cleaning" already in that it only stores outputs until they are
     // retrieved.
@@ -75,19 +75,19 @@ public:
 
     // Add an input feature to the encoder component and if possible forward the encoder and add
     // the encoder states as inputs to the decoder component
-    void addInput(DataView const& input) override;
+    Core::Status addInput(DataView const& input) override;
 
     // Same as `addInput` but adds features for multiple timesteps at once
-    void addInputs(DataView const& input, size_t nTimesteps) override;
+    Core::Status addInputs(DataView const& input, size_t nTimesteps) override;
 
     // Resets both encoder and decoder component and releases the encoders of all other segments
     void reset() override;
 
     // Return accessor from decoder component
-    std::optional<ScoreAccessorRef> getScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> getScoreAccessor(ScoringContextRef scoringContext) override;
 
     // Return accessors from decoder component
-    std::vector<std::optional<ScoreAccessorRef>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
 
     // Supported if the decoder supports multiple segments and further encoders can be created
     bool supportsMultipleSegments() const override;
@@ -99,16 +99,16 @@ public:
     void removeSegment(SegmentId segment) override;
 
     // Same as `signalNoMoreFeatures` for the given segment
-    void signalNoMoreSegmentFeatures(SegmentId segment) override;
+    Core::Status signalNoMoreSegmentFeatures(SegmentId segment) override;
 
     // Get start context of the segment from decoder component
-    ScoringContextRef getInitialSegmentScoringContext(SegmentId segment) override;
+    Core::Expected<ScoringContextRef> getInitialSegmentScoringContext(SegmentId segment) override;
 
     // Same as `addInput` for the given segment
-    void addSegmentInput(SegmentId segment, DataView const& input) override;
+    Core::Status addSegmentInput(SegmentId segment, DataView const& input) override;
 
     // Same as `addInputs` for the given segment
-    void addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) override;
+    Core::Status addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) override;
 
 private:
     Core::Ref<Encoder>           encoder_;  // Encoder of the default segment
@@ -126,7 +126,7 @@ private:
 
     // Fetch as many outputs as possible from the encoder of the segment given its available features and pass
     // these outputs over to the decoder
-    void passEncoderOutputsToDecoder(SegmentId segment);
+    Core::Status passEncoderOutputsToDecoder(SegmentId segment);
 };
 
 }  // namespace Nn

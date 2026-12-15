@@ -424,7 +424,7 @@ void LatticeSetGenerator::processWordLattice(
         timeval start, end;
         int     i = 0;
         TIMER_START(start)
-        Core::Ref<Lattice::WordLattice> rescored(new Lattice::WordLattice);
+        auto rescored = std::make_shared<Lattice::WordLattice>();
         for (LatticeExtractors::iterator it = extractors_.begin(); it != extractors_.end(); ++it, ++i) {
             timeval startRescorer, endRescorer;
             TIMER_START(startRescorer)

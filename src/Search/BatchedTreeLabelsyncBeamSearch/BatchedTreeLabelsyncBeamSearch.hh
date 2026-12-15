@@ -291,8 +291,8 @@ private:
     std::vector<PersistentStateTree::Exit> stateExits_;
 
     // Inherited methods from `BatchedSearchBase`
-    std::unique_ptr<SegmentStateBase> createSegmentState(SegmentHandle handle, std::string const& name) override;
-    bool                              decodeGroupStep(size_t group) override;
+    Core::Expected<std::unique_ptr<SegmentStateBase>> createSegmentState(SegmentHandle handle, std::string const& name) override;
+    Core::Expected<bool>                              decodeGroupStep(size_t group) override;
     void                              logSearchStepBreakdown() const override;
     void                              resetSearchStepBreakdown() override;
 
@@ -328,11 +328,11 @@ private:
     void scoreExtensions(SegmentState&                                           segment,
                          size_t                                                  scorerIdx,
                          std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                         std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                         std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                          std::vector<Nn::TimeframeIndex> const&                  scoreTimes);
 
     // Create the new beam of the segment from its surviving within-word extensions (including word ends and LM) and prune it
-    void createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
+    Core::Status createNewBeam(SegmentState& segment, ThreadBuffers& buffers);
 
     /*
      * Helper function for joint pruning of extensions/hypotheses by a relative score threshold
@@ -376,10 +376,10 @@ private:
      * After reaching the segment end, only keep terminated hypotheses of the segment (with the fallbacks of
      * `TreeLabelsyncBeamSearch::finalizeHypotheses`).
      */
-    void finalizeHypotheses(SegmentState& segment);
+    Core::Status finalizeHypotheses(SegmentState& segment);
 
     // Finalize the hypotheses of the segment and finish its search
-    void finalizeAndFinishSegment(SegmentState& segment);
+    Core::Status finalizeAndFinishSegment(SegmentState& segment);
 };
 
 }  // namespace Search

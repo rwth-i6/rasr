@@ -125,7 +125,7 @@ size_t BatchedSearchBase::numActiveSegments() const {
     return numActiveSegments_;
 }
 
-SearchAlgorithmV3::SegmentHandle BatchedSearchBase::addSegment(std::string const& segmentName) {
+Core::Expected<SearchAlgorithmV3::SegmentHandle> BatchedSearchBase::addSegment(std::string const& segmentName) {
     if (numActiveSegments_ >= maxActiveSegments()) {
         criticalError() << "Can't add another segment since already " << numActiveSegments_ << " segments are active (maximum: " << maxActiveSegments() << ")";
     }
@@ -150,7 +150,15 @@ SearchAlgorithmV3::SegmentHandle BatchedSearchBase::addSegment(std::string const
             labelScorer->addSegment(handle);
         }
 
-        auto [it, inserted] = segments_.emplace(handle, createSegmentState(handle, name));
+        auto state = createSegmentState(handle, name);
+        if (not state) {
+            for (auto& labelScorer : labelScorers_) {
+                labelScorer->removeSegment(handle);
+            }
+            initializationTime_.stop();
+            return std::unexpected(state.error());
+        }
+        auto [it, inserted] = segments_.emplace(handle, std::move(*state));
         verify(inserted);
         it->second->group = group;
     }
@@ -162,58 +170,67 @@ SearchAlgorithmV3::SegmentHandle BatchedSearchBase::addSegment(std::string const
     return handle;
 }
 
-void BatchedSearchBase::signalNoMoreFeatures(SegmentHandle segment) {
+Core::Status BatchedSearchBase::signalNoMoreFeatures(SegmentHandle segment) {
     auto& state = getSegmentBase(segment);
     if (state.noMoreFeatures) {
-        return;
+        return Core::Status();
     }
     state.noMoreFeatures = true;
     if (state.finished) {
-        return;
+        return Core::Status();
     }
 
-    featureProcessingTime_.start();
-    auto lock = lockLabelScorers();
+    Core::StopWatch::Scope timer(featureProcessingTime_);
+    auto                   lock = lockLabelScorers();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->signalNoMoreSegmentFeatures(segment);
+        auto status = labelScorer->signalNoMoreSegmentFeatures(segment);
+        if (not status.ok()) {
+            return status;
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void BatchedSearchBase::putFeature(SegmentHandle segment, Nn::DataView const& feature) {
+Core::Status BatchedSearchBase::putFeature(SegmentHandle segment, Nn::DataView const& feature) {
     auto& state = getSegmentBase(segment);
     if (state.noMoreFeatures) {
         criticalError() << "Received feature for segment " << state.name << " after signalNoMoreFeatures";
     }
     if (state.finished) {
-        return;
+        return Core::Status();
     }
 
-    featureProcessingTime_.start();
-    auto lock = lockLabelScorers();
+    Core::StopWatch::Scope timer(featureProcessingTime_);
+    auto                   lock = lockLabelScorers();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addSegmentInput(segment, feature);
+        auto status = labelScorer->addSegmentInput(segment, feature);
+        if (not status.ok()) {
+            return status;
+        }
     }
     ++state.totalTimesteps;
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void BatchedSearchBase::putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) {
+Core::Status BatchedSearchBase::putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) {
     auto& state = getSegmentBase(segment);
     if (state.noMoreFeatures) {
         criticalError() << "Received features for segment " << state.name << " after signalNoMoreFeatures";
     }
     if (state.finished) {
-        return;
+        return Core::Status();
     }
 
-    featureProcessingTime_.start();
-    auto lock = lockLabelScorers();
+    Core::StopWatch::Scope timer(featureProcessingTime_);
+    auto                   lock = lockLabelScorers();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addSegmentInputs(segment, features, nTimesteps);
+        auto status = labelScorer->addSegmentInputs(segment, features, nTimesteps);
+        if (not status.ok()) {
+            return status;
+        }
     }
     state.totalTimesteps += nTimesteps;
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
 bool BatchedSearchBase::isFinished(SegmentHandle segment) const {
@@ -279,13 +296,13 @@ void BatchedSearchBase::finishSegmentSearch(SegmentStateBase& segment) {
     }
 }
 
-bool BatchedSearchBase::decodeStep() {
+Core::Expected<bool> BatchedSearchBase::decodeStep() {
     // Without pipelining, all segments are in group 0. Otherwise the groups take turns; a group that can't make
     // progress is skipped so that `false` is only returned if no group can make progress.
     for (size_t i = 0ul; i < numPipelineGroups_; ++i) {
         size_t group = nextGroup_;
         nextGroup_   = (nextGroup_ + 1ul) % numPipelineGroups_;
-        if (decodeGroupStep(group)) {
+        if (TRY(decodeGroupStep(group))) {
             return true;
         }
     }
@@ -296,7 +313,7 @@ std::unique_lock<std::mutex> BatchedSearchBase::lockLabelScorers() {
     return std::unique_lock<std::mutex>(labelScorerMutex_);
 }
 
-BatchedSearchBase::ScoreAccessors BatchedSearchBase::getScoreAccessors(size_t scorerIdx, std::vector<Nn::ScoringContextRef> const& contexts) {
+Core::Expected<BatchedSearchBase::ScoreAccessors> BatchedSearchBase::getScoreAccessors(size_t scorerIdx, std::vector<Nn::ScoringContextRef> const& contexts) {
     numContextsPerScoringCall_ += contexts.size();
     auto lock = lockLabelScorers();
     scoringTime_.start();
@@ -305,7 +322,7 @@ BatchedSearchBase::ScoreAccessors BatchedSearchBase::getScoreAccessors(size_t sc
     return scoreAccessors;
 }
 
-std::optional<Nn::ScoreAccessorRef> BatchedSearchBase::getScoreAccessor(size_t scorerIdx, Nn::ScoringContextRef const& context) {
+Core::Expected<std::optional<Nn::ScoreAccessorRef>> BatchedSearchBase::getScoreAccessor(size_t scorerIdx, Nn::ScoringContextRef const& context) {
     auto lock = lockLabelScorers();
     return labelScorers_[scorerIdx]->getScoreAccessor(context);
 }
@@ -319,7 +336,7 @@ void BatchedSearchBase::startScoring(size_t group, std::vector<SegmentHandle> se
     verify(not pendingScorings_[group]);
     numContextsPerScoringCall_ += contexts.size();
     // `std::function` must be copyable, so the task is shared
-    auto task = std::make_shared<std::packaged_task<ScoreAccessors()>>([this, contexts = std::move(contexts)]() {
+    auto task = std::make_shared<std::packaged_task<Core::Expected<ScoreAccessors>()>>([this, contexts = std::move(contexts)]() {
         auto lock = lockLabelScorers();
         scoringTime_.start();
         auto scoreAccessors = labelScorers_.front()->getScoreAccessors(contexts);
@@ -336,7 +353,7 @@ std::optional<BatchedSearchBase::PendingScoring> BatchedSearchBase::takePendingS
     return pending;
 }
 
-BatchedSearchBase::ScoreAccessors BatchedSearchBase::waitForScoring(PendingScoring& pending) {
+Core::Expected<BatchedSearchBase::ScoreAccessors> BatchedSearchBase::waitForScoring(PendingScoring& pending) {
     scoringWaitTime_.start();
     auto scoreAccessors = pending.scoreAccessors.get();
     scoringWaitTime_.stop();

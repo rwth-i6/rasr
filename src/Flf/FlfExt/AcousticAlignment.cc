@@ -1233,12 +1233,12 @@ public:
     }
 
     ConstLatticeRef lattice() {
-        Core::Ref<const ::Lattice::WordLattice> lattice = getWordLattice();
+        std::shared_ptr<const ::Lattice::WordLattice> lattice = getWordLattice();
         if (!lattice)
             return ConstLatticeRef();
 
-        Core::Ref<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
-        Fsa::ConstAutomatonRef                     amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
+        std::shared_ptr<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
+        Fsa::ConstAutomatonRef                           amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
         require_(Fsa::isAcyclic(amFsa));
         StaticBoundariesRef b = StaticBoundariesRef(new StaticBoundaries);
         StaticLatticeRef    s = StaticLatticeRef(new StaticLattice);

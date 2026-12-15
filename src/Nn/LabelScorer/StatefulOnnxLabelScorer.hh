@@ -88,13 +88,13 @@ public:
     virtual ~StatefulOnnxLabelScorer() = default;
 
     // Initial context with empty label sequence. The initial hidden state is only computed once it is needed.
-    ScoringContextRef getInitialSegmentScoringContext(SegmentId segment) override;
+    Core::Expected<ScoringContextRef> getInitialSegmentScoringContext(SegmentId segment) override;
 
     // Append the new token to the label sequence; does not update the hidden-state. This is only done once the scoringContext is used for scoring again.
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // Add a single input feature to buffer of the segment
-    void addSegmentInput(SegmentId segment, DataView const& input) override;
+    Core::Status addSegmentInput(SegmentId segment, DataView const& input) override;
 
     // Create or remove buffered inputs, encoder states and caches of the segment
     void addSegment(SegmentId segment) override;
@@ -105,10 +105,10 @@ protected:
     void resetStatisticsInternal() override;
 
     // Update hidden state, run scorer and get an accessor for the output score vector
-    std::optional<ScoreAccessorRef> computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
     // Update hidden states (batched), run scorers (batched) and get accessor for the output score vectors
-    std::vector<std::optional<ScoreAccessorRef>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
     size_t                                       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
@@ -167,19 +167,19 @@ private:
     bool usesEncoderStates() const;
 
     // Forward a batch of scoringContexts through the ONNX scorer model and put the resulting scores into the score caches
-    void cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
+    Core::Status cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
 
     // Computes new hidden state based on previous hidden state and next token with batched state-updater call
     // `segmentsBatch` contains the segment of each batch entry
-    std::vector<Onnx::OnnxNamedValuesRef> updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch, std::vector<SegmentId> const& segmentsBatch);
+    Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch, std::vector<SegmentId> const& segmentsBatch);
 
     // Compute updated states for all non-finalized scoring contexts and put them into the state caches
-    void cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
+    Core::Status cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
 
     // Since the hidden-state matrix depends on the encoder time axis, we cannot create properly create hidden-states until all encoder states have been passed.
     // So getInitialScoringContext sets the initial hidden-state to a sentinel value (empty Ref) and when other functions such as `extendedScoringContext` and `getScoresWithTime`
     // encounter this sentinel value they call `computeInitialHiddenState` instead to get a usable hidden-state.
-    Onnx::OnnxNamedValuesRef computeInitialHiddenState(SegmentId segment);
+    Core::Expected<Onnx::OnnxNamedValuesRef> computeInitialHiddenState(SegmentId segment);
 
     void setupEncoderStatesValue(SegmentId segment);
     void setupEncoderStatesSizeValue(SegmentId segment);

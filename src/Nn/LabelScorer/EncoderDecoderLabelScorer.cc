@@ -60,15 +60,15 @@ void EncoderDecoderLabelScorer::collectEncoderStatistics() const {
     }
 }
 
-void EncoderDecoderLabelScorer::signalNoMoreFeatures() {
-    signalNoMoreSegmentFeatures(defaultSegmentId);
+Core::Status EncoderDecoderLabelScorer::signalNoMoreFeatures() {
+    return signalNoMoreSegmentFeatures(defaultSegmentId);
 }
 
-ScoringContextRef EncoderDecoderLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> EncoderDecoderLabelScorer::getInitialScoringContext() {
     return decoder_->getInitialScoringContext();
 }
 
-ScoringContextRef EncoderDecoderLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> EncoderDecoderLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     return decoder_->extendedScoringContext(scoringContext, nextToken, transitionType);
 }
 
@@ -76,14 +76,14 @@ void EncoderDecoderLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringConte
     decoder_->cleanupCaches(activeContexts);
 }
 
-void EncoderDecoderLabelScorer::addInput(DataView const& input) {
+Core::Status EncoderDecoderLabelScorer::addInput(DataView const& input) {
     encoder_->addInput(input);
-    passEncoderOutputsToDecoder(defaultSegmentId);
+    return passEncoderOutputsToDecoder(defaultSegmentId);
 }
 
-void EncoderDecoderLabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
+Core::Status EncoderDecoderLabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
     encoder_->addInputs(input, nTimesteps);
-    passEncoderOutputsToDecoder(defaultSegmentId);
+    return passEncoderOutputsToDecoder(defaultSegmentId);
 }
 
 void EncoderDecoderLabelScorer::reset() {
@@ -96,11 +96,11 @@ void EncoderDecoderLabelScorer::reset() {
     segmentEncoders_.clear();
 }
 
-std::optional<ScoreAccessorRef> EncoderDecoderLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+Core::Expected<std::optional<ScoreAccessorRef>> EncoderDecoderLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
     return decoder_->getScoreAccessor(scoringContext);
 }
 
-std::vector<std::optional<ScoreAccessorRef>> EncoderDecoderLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> EncoderDecoderLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     return decoder_->getScoreAccessors(scoringContexts);
 }
 
@@ -129,31 +129,29 @@ void EncoderDecoderLabelScorer::removeSegment(SegmentId segment) {
     decoder_->removeSegment(segment);
 }
 
-void EncoderDecoderLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
+Core::Status EncoderDecoderLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
     segmentEncoder(segment)->signalNoMoreFeatures();
     // Call `passEncoderOutputsToDecoder()` before signaling segment end to the decoder since the decoder
     // is supposed to receive all available encoder outputs before this signal
-    passEncoderOutputsToDecoder(segment);
+    TRY(passEncoderOutputsToDecoder(segment));
     if (segment == defaultSegmentId) {
-        decoder_->signalNoMoreFeatures();
+        return decoder_->signalNoMoreFeatures();
     }
-    else {
-        decoder_->signalNoMoreSegmentFeatures(segment);
-    }
+    return decoder_->signalNoMoreSegmentFeatures(segment);
 }
 
-ScoringContextRef EncoderDecoderLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> EncoderDecoderLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     return decoder_->getInitialSegmentScoringContext(segment);
 }
 
-void EncoderDecoderLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+Core::Status EncoderDecoderLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
     segmentEncoder(segment)->addInput(input);
-    passEncoderOutputsToDecoder(segment);
+    return passEncoderOutputsToDecoder(segment);
 }
 
-void EncoderDecoderLabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
+Core::Status EncoderDecoderLabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
     segmentEncoder(segment)->addInputs(input, nTimesteps);
-    passEncoderOutputsToDecoder(segment);
+    return passEncoderOutputsToDecoder(segment);
 }
 
 Core::Ref<Encoder> const& EncoderDecoderLabelScorer::segmentEncoder(SegmentId segment) {
@@ -180,15 +178,18 @@ Core::Ref<Encoder> const& EncoderDecoderLabelScorer::segmentEncoder(SegmentId se
     return segmentEncoders_.emplace(segment, encoder).first->second;
 }
 
-void EncoderDecoderLabelScorer::passEncoderOutputsToDecoder(SegmentId segment) {
-    auto const&                encoder = segmentEncoder(segment);
-    std::optional<EncodedSpan> encoderOutput;
-    while ((encoderOutput = encoder->getNextOutput())) {
+Core::Status EncoderDecoderLabelScorer::passEncoderOutputsToDecoder(SegmentId segment) {
+    auto const& encoder = segmentEncoder(segment);
+    while (true) {
+        std::optional<EncodedSpan> encoderOutput = TRY(encoder->getNextOutput());
+        if (not encoderOutput) {
+            return Core::Status();
+        }
         if (segment == defaultSegmentId) {
-            decoder_->addInput(encoderOutput->encoding);
+            TRY(decoder_->addInput(encoderOutput->encoding));
         }
         else {
-            decoder_->addSegmentInput(segment, encoderOutput->encoding);
+            TRY(decoder_->addSegmentInput(segment, encoderOutput->encoding));
         }
     }
 }

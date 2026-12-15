@@ -122,8 +122,8 @@ MapToNonCoarticulationLatticeProcessorNode::MapToNonCoarticulationLatticeProcess
           Precursor(c) {}
 
 void MapToNonCoarticulationLatticeProcessorNode::processWordLattice(Lattice::ConstWordLatticeRef l, Bliss::SpeechSegment* s) {
-    Core::Ref<Lattice::WordLattice>      result(new Lattice::WordLattice(*l));
-    Core::Ref<Lattice::WordBoundaries>   r(new Lattice::WordBoundaries(*l->wordBoundaries()));
+    auto                                 result = std::make_shared<Lattice::WordLattice>(*l);
+    auto                                 r      = std::make_shared<Lattice::WordBoundaries>(*l->wordBoundaries());
     const Lattice::WordBoundary::Transit nonCoarticulation;
     for (u32 i = 0; i < r->size(); ++i) {
         (*r)[i].setTransit(nonCoarticulation);
@@ -167,7 +167,7 @@ void LemmaPronunciationToEvaluationToken::processWordLattice(Lattice::ConstWordL
                             Fsa::composeMatching(lattice->mainPart(),
                                                  Fsa::multiply(lemmaPronToLemma_, Fsa::Weight(0.0))),
                             Fsa::multiply(lemmaToEval_, Fsa::Weight(0.0)))));
-    Core::Ref<Lattice::WordLattice> eval(new Lattice::WordLattice);
+    auto eval = std::make_shared<Lattice::WordLattice>();
     eval->setFsa(evalFsa, lattice->mainName());
 
     Precursor::processWordLattice(eval, s);
@@ -196,7 +196,7 @@ void LemmaPronunciationToSyntacticToken::processWordLattice(Lattice::ConstWordLa
                                                                                        lemmaPronToLemma_),
                                                                   lemmaToSynt_);
 
-    Core::Ref<Lattice::WordLattice> synt(new Lattice::WordLattice);
+    auto synt = std::make_shared<Lattice::WordLattice>();
     synt->setFsa(
             Fsa::cache(
                     Fsa::removeEpsilons(

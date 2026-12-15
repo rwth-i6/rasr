@@ -31,15 +31,15 @@ void BufferedLabelScorer::resetInternal() {
     segmentBuffers_.emplace(defaultSegmentId, SegmentBuffer());
 }
 
-void BufferedLabelScorer::signalNoMoreFeatures() {
-    signalNoMoreSegmentFeatures(defaultSegmentId);
+Core::Status BufferedLabelScorer::signalNoMoreFeatures() {
+    return signalNoMoreSegmentFeatures(defaultSegmentId);
 }
 
-void BufferedLabelScorer::addInput(DataView const& input) {
-    addSegmentInput(defaultSegmentId, input);
+Core::Status BufferedLabelScorer::addInput(DataView const& input) {
+    return addSegmentInput(defaultSegmentId, input);
 }
 
-ScoringContextRef BufferedLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> BufferedLabelScorer::getInitialScoringContext() {
     return getInitialSegmentScoringContext(defaultSegmentId);
 }
 
@@ -55,12 +55,14 @@ void BufferedLabelScorer::removeSegment(SegmentId segment) {
     segmentBuffers_.erase(segment);
 }
 
-void BufferedLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
+Core::Status BufferedLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
     segmentBuffers_[segment].expectMoreFeatures = false;
+    return Core::Status();
 }
 
-void BufferedLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+Core::Status BufferedLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
     segmentBuffers_[segment].inputBuffer.push_back(input);
+    return Core::Status();
 }
 
 void BufferedLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> const& activeContexts) {

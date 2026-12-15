@@ -377,7 +377,7 @@ inline bool operator==(const Vector<T1, P1>& v1, const Vector<T2, P2>& v2) {
 }
 
 template<typename T, class P = VectorRangeCheckOffPolicy>
-class ReferenceCountedVector : public Core::ReferenceCounted, public Vector<T, P> {
+class ReferenceCountedVector : public Vector<T, P> {
 public:
     typedef Vector<T, P> Base;
     using Base::size;

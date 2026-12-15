@@ -66,7 +66,7 @@ NoContextOnnxLabelScorer::NoContextOnnxLabelScorer(Core::Configuration const& co
     }
 }
 
-ScoringContextRef NoContextOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> NoContextOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     auto context     = Core::ref(new StepScoringContext());
     context->segment = segment;
     return context;
@@ -84,7 +84,7 @@ void NoContextOnnxLabelScorer::removeSegment(SegmentId segment) {
     }
 }
 
-ScoringContextRef NoContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> NoContextOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     StepScoringContextRef stepScoringContext(dynamic_cast<StepScoringContext const*>(scoringContext.get()));
     auto                  context = Core::ref(new StepScoringContext(stepScoringContext->currentStep + 1));
     context->segment              = stepScoringContext->segment;
@@ -116,9 +116,9 @@ void NoContextOnnxLabelScorer::resetStatisticsInternal() {
     onnxSessionTime_.reset();
 }
 
-std::vector<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> NoContextOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     if (scoringContexts.empty()) {
-        return {};
+        return std::vector<std::optional<ScoreAccessorRef>>();
     }
 
     std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
@@ -135,12 +135,12 @@ std::vector<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeSc
                 contextBatch.push_back(stepScoringContext);
                 ++numComputed;
                 if (contextBatch.size() == maxBatchSize_) {
-                    forwardBatch(contextBatch);
+                    TRY(forwardBatch(contextBatch));
                     contextBatch.clear();
                 }
             }
         }
-        forwardBatch(contextBatch);
+        TRY(forwardBatch(contextBatch));
     }
 
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
@@ -150,7 +150,7 @@ std::vector<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeSc
             continue;
         }
         if (scoreCache_.find(stepScoringContext) == scoreCache_.end()) {
-            forwardContext(stepScoringContext);
+            TRY(forwardContext(stepScoringContext));
             ++numComputed;
         }
 
@@ -162,8 +162,9 @@ std::vector<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeSc
     return scoreAccessors;
 }
 
-std::optional<ScoreAccessorRef> NoContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
-    return computeScoreAccessors({scoringContext})[0];
+Core::Expected<std::optional<ScoreAccessorRef>> NoContextOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
 size_t NoContextOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {
@@ -180,7 +181,7 @@ void NoContextOnnxLabelScorer::logScoringBreakdown() const {
     statisticsChannel_ << Core::XmlFull("onnx-session-time", onnxSessionTime_.elapsedMilliseconds());
 }
 
-void NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef const& scoringContext) {
+Core::Status NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef const& scoringContext) {
     /*
      * Create session inputs
      */
@@ -194,10 +195,10 @@ void NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef const& scori
     /*
      * Run session
      */
-    std::vector<Onnx::Value> sessionOutputs;
     onnxSessionTime_.start();
-    onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), {scoresName_});
     onnxSessionTime_.stop();
+    std::vector<Onnx::Value> sessionOutputs = TRY(std::move(runResult));
 
     /*
      * Put resulting scores into cache map
@@ -205,11 +206,12 @@ void NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef const& scori
     auto scoreVec = std::make_shared<std::vector<Score>>();
     sessionOutputs.front().get(0, *scoreVec);
     scoreCache_.emplace(scoringContext, scoreVec);
+    return Core::Status();
 }
 
-void NoContextOnnxLabelScorer::forwardBatch(std::vector<StepScoringContextRef> const& scoringContextBatch) {
+Core::Status NoContextOnnxLabelScorer::forwardBatch(std::vector<StepScoringContextRef> const& scoringContextBatch) {
     if (scoringContextBatch.empty()) {
-        return;
+        return Core::Status();
     }
 
     /*
@@ -229,10 +231,10 @@ void NoContextOnnxLabelScorer::forwardBatch(std::vector<StepScoringContextRef> c
     /*
      * Run session
      */
-    std::vector<Onnx::Value> sessionOutputs;
     onnxSessionTime_.start();
-    onnxModel_->session.run(std::move(sessionInputs), {scoresName_}, sessionOutputs);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), {scoresName_});
     onnxSessionTime_.stop();
+    std::vector<Onnx::Value> sessionOutputs = TRY(std::move(runResult));
 
     /*
      * Put resulting scores into cache map
@@ -242,6 +244,7 @@ void NoContextOnnxLabelScorer::forwardBatch(std::vector<StepScoringContextRef> c
         sessionOutputs.front().get(b, *scoreVec);
         scoreCache_.emplace(scoringContextBatch[b], scoreVec);
     }
+    return Core::Status();
 }
 
 }  // namespace Nn

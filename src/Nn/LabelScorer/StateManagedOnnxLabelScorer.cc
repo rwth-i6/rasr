@@ -33,14 +33,16 @@ namespace Nn {
 StateManagedOnnxScoringContext::StateManagedOnnxScoringContext(HistoryState&& initialState)
         : labelSeq(),
           parent(),
-          state(std::make_shared<HistoryState>(std::move(initialState))) {
+          state(std::make_shared<HistoryState>(std::move(initialState))),
+          scores() {
 }
 
 StateManagedOnnxScoringContext::StateManagedOnnxScoringContext(std::vector<LabelIndex>&&                       labelSeq,
                                                                Core::Ref<StateManagedOnnxScoringContext const> parent)
         : labelSeq(std::move(labelSeq)),
           parent(parent),
-          state() {
+          state(),
+          scores() {
 }
 
 bool StateManagedOnnxScoringContext::isEqual(ScoringContextRef const& other) const {
@@ -223,14 +225,19 @@ void StateManagedOnnxLabelScorer::removeSegment(SegmentId segment) {
     segmentData_.erase(segment);
 }
 
-void StateManagedOnnxLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
-    Precursor::addSegmentInput(segment, input);
+Core::Status StateManagedOnnxLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+    // Without encoder states the inputs are never read
+    Core::Status status;
+    if (usesEncoderStates()) {
+        status = Precursor::addSegmentInput(segment, input);
+    }
     auto& data = segmentData(segment);
     data.encoderStatesValue.clear();
     data.encoderStatesSizeValue = Onnx::Value();
+    return status;
 }
 
-ScoringContextRef StateManagedOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> StateManagedOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     auto rootState = stateManager_->initialState(stateVariables_, *stateVectorFactory_);
     if (rootState.empty()) {
         error("Initial recurrent state is empty.");
@@ -244,12 +251,13 @@ ScoringContextRef StateManagedOnnxLabelScorer::getInitialSegmentScoringContext(S
         labelSeq.push_back(label);
         context          = Core::ref(new StateManagedOnnxScoringContext(std::move(labelSeq), context));
         context->segment = segment;
-        cacheStatesAndScores({context});
+        ResolvedScoreMap resolvedScores;
+        TRY(cacheStatesAndScores({context}, resolvedScores));
     }
     return context;
 }
 
-ScoringContextRef StateManagedOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> StateManagedOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     bool updateState = false;
     switch (transitionType) {
         case TransitionType::BLANK_LOOP:
@@ -305,13 +313,14 @@ void StateManagedOnnxLabelScorer::resetStatisticsInternal() {
     contextPreparationTime_.reset();
 }
 
-std::optional<ScoreAccessorRef> StateManagedOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
-    return computeScoreAccessors({scoringContext})[0];
+Core::Expected<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
-std::vector<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StateManagedOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     if (scoringContexts.empty()) {
-        return {};
+        return std::vector<std::optional<ScoreAccessorRef>>();
     }
 
     std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
@@ -325,6 +334,7 @@ std::vector<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::comput
      * Identify unique scoring contexts that still need session runs
      */
     contextPreparationTime_.start();
+    ResolvedScoreMap                                                                            resolvedScores;
     std::unordered_set<StateManagedOnnxScoringContextRef, ScoringContextHash, ScoringContextEq> uniqueUncachedScoringContexts;
     for (auto const& scoringContext : scoringContexts) {
         StateManagedOnnxScoringContextRef context(dynamic_cast<StateManagedOnnxScoringContext const*>(scoringContext.get()));
@@ -332,15 +342,27 @@ std::vector<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::comput
         if (not segmentReady(context->segment)) {
             continue;
         }
+        if (context->scores) {
+            // Kept on the context because its parent is cut, so it can't be forwarded again
+            continue;
+        }
         auto& data = segmentData(context->segment);
-        if (not context->state and data.stateCache.contains(context)) {
-            context->state = *data.stateCache.get(context);
+        // Take cached scores out now, as later insertions could evict them
+        auto cachedScores = data.scoreCache.get(context);
+        if (not context->state) {
+            auto cachedState = data.stateCache.get(context);
+            if (cachedState and cachedScores) {
+                context->state = cachedState->get();
+                resolvedScores.emplace(context, cachedScores->get());
+                continue;
+            }
         }
-        // A context with a state was already forwarded (e.g. the start labels in `getInitialSegmentScoringContext`) and must not be
-        // forwarded again: its parent may already be released, as for state managers that don't require all parent states
-        if (not context->state or not data.scoreCache.contains(context)) {
-            uniqueUncachedScoringContexts.emplace(context);
+        else if (cachedScores) {
+            resolvedScores.emplace(context, cachedScores->get());
+            continue;
         }
+        // New contexts, and contexts that kept their parent but whose scores were evicted
+        uniqueUncachedScoringContexts.emplace(context);
     }
 
     /*
@@ -371,15 +393,15 @@ std::vector<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::comput
         for (auto const& scoringContext : contextGroup) {
             scoringContextBatch.push_back(scoringContext);
             if (scoringContextBatch.size() == maxBatchSize_) {
-                cacheStatesAndScores(scoringContextBatch);
+                TRY(cacheStatesAndScores(scoringContextBatch, resolvedScores));
                 scoringContextBatch.clear();
             }
         }
-        cacheStatesAndScores(scoringContextBatch);
+        TRY(cacheStatesAndScores(scoringContextBatch, resolvedScores));
     }
 
     /*
-     * Assign scores from cache to result vector
+     * Assign resolved scores to result vector
      */
     contextPreparationTime_.start();
     for (size_t i = 0ul; i < scoringContexts.size(); ++i) {
@@ -387,9 +409,23 @@ std::vector<std::optional<ScoreAccessorRef>> StateManagedOnnxLabelScorer::comput
         if (not segmentReady(context->segment)) {
             continue;
         }
-        auto scores = segmentData(context->segment).scoreCache.get(context);
-        verify(scores);
-        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(scores->get(), context->labelSeq.empty() ? 0ul : context->labelSeq.size() - 1ul));
+        if (not context->state) {
+            // Equal to a context that was forwarded in this call in its place; its children need the state
+            auto forwardedContext = uniqueUncachedScoringContexts.find(context);
+            if (forwardedContext != uniqueUncachedScoringContexts.end()) {
+                context->state = (*forwardedContext)->state;
+            }
+        }
+        auto scores = context->scores;
+        if (not scores) {
+            auto resolved = resolvedScores.find(context);
+            if (resolved == resolvedScores.end()) {
+                contextPreparationTime_.stop();
+                return std::unexpected(Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context"));
+            }
+            scores = resolved->second;
+        }
+        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(scores, 0ul));
     }
     contextPreparationTime_.stop();
 
@@ -427,14 +463,14 @@ void StateManagedOnnxLabelScorer::setupEncoderStatesSizeValue(SegmentId segment)
     data.encoderStatesSizeValue = Onnx::Value::create(std::vector<s32>{static_cast<s32>(bufferSize(segment))});
 }
 
-void StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch) {
+Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedOnnxScoringContextRef> const& scoringContextBatch, ResolvedScoreMap& resolvedScores) {
     if (scoringContextBatch.empty()) {
-        return;
+        return Core::Status();
     }
 
     // Can't score before any encoder features are buffered; defer (mirrors the guard in computeScoreAccessors()).
     if (usesEncoderStates() and std::any_of(scoringContextBatch.begin(), scoringContextBatch.end(), [this](auto const& context) { return bufferSize(context->segment) == 0ul; })) {
-        return;
+        return Core::Status();
     }
 
     std::vector<size_t>              prefixLengths;
@@ -504,15 +540,19 @@ void StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedO
 
     targets.emplace(targets.begin(), scoresName_);
 
-    std::vector<Onnx::Value> outputs;
     onnxSessionTime_.start();
-    onnxModel_->session.run(std::move(inputs), targets, outputs);
+    auto runResult = onnxModel_->session.run(std::move(inputs), targets);
     onnxSessionTime_.stop();
+    std::vector<Onnx::Value> outputs = TRY(std::move(runResult));
 
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         auto scores = std::make_shared<std::vector<Score>>();
         outputs.front().get(b, 0, *scores);
         segmentData(scoringContextBatch[b]->segment).scoreCache.put(scoringContextBatch[b], scores);
+        if (not stateManager_->requiresAllParentStates()) {
+            scoringContextBatch[b]->scores = scores;
+        }
+        resolvedScores.emplace(scoringContextBatch[b], std::move(scores));
     }
 
     std::vector<Onnx::Value> stateOutputs(std::make_move_iterator(outputs.begin() + 1), std::make_move_iterator(outputs.end()));
@@ -528,6 +568,7 @@ void StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<StateManagedO
             scoringContextBatch[i]->parent.reset();
         }
     }
+    return Core::Status();
 }
 
 void StateManagedOnnxLabelScorer::logScoringBreakdown() const {

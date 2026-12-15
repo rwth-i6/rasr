@@ -15,10 +15,11 @@
 #ifndef _CART_CLUSTER_HH
 #define _CART_CLUSTER_HH
 
+#include <memory>
+
 #include <Core/Assertions.hh>
 #include <Core/Component.hh>
 #include <Core/Parameter.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Core/Types.hh>
 #include <Core/XmlStream.hh>
 
@@ -33,7 +34,7 @@ namespace Cart {
  * Clustering induced by the application
  * of a decision tree on a list of examples.
  */
-class Cluster : public Core::ReferenceCounted {
+class Cluster {
 public:
     const DecisionTree::Node* node;
     ConstExampleRefList*      exampleRefs;
@@ -49,8 +50,8 @@ public:
     void write(std::ostream& os) const;
     void writeXml(Core::XmlWriter& xml) const;
 };
-typedef Core::Ref<const Cluster> ClusterRef;
-typedef std::vector<ClusterRef>  ClusterRefList;
+typedef std::shared_ptr<const Cluster> ClusterRef;
+typedef std::vector<ClusterRef>        ClusterRefList;
 
 // ============================================================================
 

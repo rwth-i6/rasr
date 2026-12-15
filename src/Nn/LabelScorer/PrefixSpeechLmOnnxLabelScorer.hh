@@ -27,6 +27,10 @@
 #include "ModelCache.hh"
 #include "ScoringContext.hh"
 
+namespace Tokenizer {
+class AbstractTokenizer;
+}  // namespace Tokenizer
+
 namespace Nn {
 
 /*
@@ -39,9 +43,22 @@ struct PrefixSpeechLmSparseScores {
 };
 
 /*
+ * Scores of one scoring context: the full distribution (initializer model, or step model without top-k outputs) or
+ * only the top-k labels selected by the step model
+ */
+struct PrefixSpeechLmCachedScores {
+    std::shared_ptr<std::vector<Score>>               dense;
+    std::shared_ptr<PrefixSpeechLmSparseScores const> sparse;
+    // With `plausibility-threshold`: the plausible labels of `dense`, provided as sparse scores
+    std::shared_ptr<PrefixSpeechLmSparseScores const> plausible;
+};
+
+/*
  * Scoring context for prefix speech LMs.
  * `labelSeq` contains only labels emitted by search, not from the prompt and speech-embeddings.
  * `historyLength` contains the total LM cache length, including prompt and speech-embedding positions.
+ * `scores` is only set where the scores can't be recomputed: for the initial context, whose prefill inputs are freed
+ * afterwards, and once the parent is cut.
  * Hashing and equality operators are based only on the `labelSeq`.
  */
 struct PrefixSpeechLmScoringContext : public ScoringContext {
@@ -53,6 +70,8 @@ struct PrefixSpeechLmScoringContext : public ScoringContext {
     mutable Core::Ref<PrefixSpeechLmScoringContext const> parent;
 
     mutable std::shared_ptr<HistoryState> state;
+
+    mutable std::optional<PrefixSpeechLmCachedScores> scores;
 
     PrefixSpeechLmScoringContext();
     PrefixSpeechLmScoringContext(std::vector<LabelIndex>&& labelSeq, size_t historyLength, Core::Ref<PrefixSpeechLmScoringContext const> parent, std::shared_ptr<HistoryState> state = {});
@@ -72,6 +91,8 @@ typedef Core::Ref<PrefixSpeechLmScoringContext const> PrefixSpeechLmScoringConte
  * to produce the initial states and score distribution and one which takes a new token and
  * existing states to output updated states and scores after incorporating the token.
  * The states are managed with a StateManager.
+ *
+ * The prompts are given either as text, which is tokenized with the configured tokenizer, or directly as token ids.
  * With `prefill-with-step-model`, a single combined model is used for both (one ONNX session, the LM weights only once):
  * it takes several new positions at once (tokens and/or vectors), and the prefill runs it twice per segment.
  *
@@ -89,6 +110,8 @@ class PrefixSpeechLmOnnxLabelScorer : public BufferedLabelScorer {
     using StateManager = AbstractStateManager<Onnx::Value, Onnx::OnnxStateVariable>;
     using HistoryState = StateManager::HistoryState;
 
+    static const Core::ParameterString    paramInitialPrompt;
+    static const Core::ParameterString    paramSuffixPrompt;
     static const Core::ParameterIntVector paramInitialPromptLabels;
     static const Core::ParameterIntVector paramSuffixPromptLabels;
     static const Core::ParameterBool      paramBlankUpdatesHistory;
@@ -110,9 +133,9 @@ public:
 
     void addSegment(SegmentId segment) override;
     void removeSegment(SegmentId segment) override;
-    void addSegmentInput(SegmentId segment, DataView const& input) override;
+    Core::Status addSegmentInput(SegmentId segment, DataView const& input) override;
 
-    ScoringContextRef getInitialSegmentScoringContext(SegmentId segment) override;
+    Core::Expected<ScoringContextRef> getInitialSegmentScoringContext(SegmentId segment) override;
 
     // Override the initial or suffix prompt of the config for the given segment (default: the segment of single-segment search).
     // Call after the segment was started (`enterSegment` / `addSegment`) and before its features are passed.
@@ -130,27 +153,20 @@ public:
     bool   supportsSteering() const;
     size_t numSteeringLayers() const;
     size_t steeringDim() const;
-    ScoringContextRef  extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
 protected:
     void resetInternal() override;
     void resetStatisticsInternal() override;
 
-    std::optional<ScoreAccessorRef>              computeScoreAccessor(ScoringContextRef scoringContext) override;
-    std::vector<std::optional<ScoreAccessorRef>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
-    size_t                                       getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
+    Core::Expected<std::optional<ScoreAccessorRef>>              computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) override;
+    // All inputs of a segment are needed for its prefill and none afterwards
+    size_t getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const override;
 
 private:
-    /*
-     * Scores of one scoring context: the full distribution (initializer model, or step model without top-k outputs) or
-     * only the top-k labels selected by the step model
-     */
-    struct CachedScores {
-        std::shared_ptr<std::vector<Score>>               dense;
-        std::shared_ptr<PrefixSpeechLmSparseScores const> sparse;
-        // With `plausibility-threshold`: the plausible labels of `dense`, provided as sparse scores
-        std::shared_ptr<PrefixSpeechLmSparseScores const> plausible;
-    };
+    using CachedScores = PrefixSpeechLmCachedScores;
 
     // Cache entry of the dense scores, with their plausible labels if `plausibility-threshold` is set
     CachedScores withPlausibleLabels(std::shared_ptr<std::vector<Score>> dense) const;
@@ -175,6 +191,26 @@ private:
     // Data of the segment, created if it doesn't exist yet
     SegmentData& segmentData(SegmentId segment);
 
+    // Scores and states needed within one `computeScoreAccessors` call. They are held here from when they are looked up
+    // or computed, since `FIFOCache::put` can evict cache entries before they are read back.
+    struct ResolvedEntry {
+        CachedScores                  scores;
+        std::shared_ptr<HistoryState> state;
+    };
+    using ResolvedEntryMap = std::unordered_map<PrefixSpeechLmScoringContextRef, ResolvedEntry, ScoringContextHash, ScoringContextEq>;
+
+    // Get the token ids of a prompt from either its text parameter (tokenized with `tokenizer`) or its label parameter.
+    // `tokenizer` may be null if the text parameter is not set.
+    std::vector<s32> getPromptLabels(Core::ParameterString const&        textParam,
+                                     Core::ParameterIntVector const&     labelsParam,
+                                     Tokenizer::AbstractTokenizer const* tokenizer) const;
+
+    // Replace the escape sequences \n, \t, \r, \\ and \xHH in a text prompt
+    std::string unescapePrompt(std::string const& text) const;
+
+    // Whether the prompt and encoder states have been prefilled for the segment
+    bool isPrefilled(SegmentId segment) const;
+
     // Result of the prefill: scores of the first output token, the states of the prefix positions (one per position if
     // the state manager requires all parent states, else only the last) and the number of prefix positions
     struct PrefillResult {
@@ -183,14 +219,16 @@ private:
         size_t                              length = 0ul;
     };
 
-    void          setupInitialStates(SegmentId segment);
-    PrefillResult prefillWithInitializerModel(SegmentId segment, std::vector<s32> const& initialPrompt, std::vector<s32> const& suffixPrompt);
+    Core::Status                  setupInitialStates(SegmentId segment);
+    Core::Expected<PrefillResult> prefillWithInitializerModel(SegmentId segment, std::vector<s32> const& initialPrompt, std::vector<s32> const& suffixPrompt);
     // Prefill with the (combined) step model: initial prompt + encoder states with an empty cache, then the suffix prompt
-    PrefillResult prefillWithStepModel(SegmentId segment, std::vector<s32> const& initialPrompt, std::vector<s32> const& suffixPrompt);
+    Core::Expected<PrefillResult> prefillWithStepModel(SegmentId segment, std::vector<s32> const& initialPrompt, std::vector<s32> const& suffixPrompt);
     // One call of the step model for one segment: the new positions `tokens` + `embeds` (may be nullptr) against the
     // given prefix states of `prefixLength` positions (0: empty cache)
-    PrefillResult runStepModelChunk(std::vector<s32> const& tokens, Onnx::Value const* embeds, std::vector<HistoryState const*> const& prefixStates, size_t prefixLength, size_t steeringSlot);
-    void          cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch);
+    Core::Expected<PrefillResult> runStepModelChunk(std::vector<s32> const& tokens, Onnx::Value const* embeds, std::vector<HistoryState const*> const& prefixStates, size_t prefixLength, size_t steeringSlot);
+    // Forward a batch of scoringContexts through the step ONNX model and put the resulting states and scores into the caches
+    // and into `resolvedEntries`
+    Core::Status cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch, ResolvedEntryMap& resolvedEntries);
 
     void setupEncoderStatesValue(SegmentId segment);
     void setupEncoderStatesSizeValue(SegmentId segment);

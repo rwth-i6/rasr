@@ -73,20 +73,20 @@ public:
     class Boundary;
 
 private:
-    std::unique_ptr<FilterBuilder> builder_;
-    std::unique_ptr<Boundary>      boundary_;
-    Frequency                      filterWidth_;
-    Frequency                      spacing_;
-    Frequency                      minimumFrequency_;
-    Frequency                      maximumFrequency_;
-    Math::UnaryAnalyticFunctionRef discreteToContinuousFunction_;
-    std::string                    warpingFunctionName_;
-    Math::UnaryAnalyticFunctionRef warpingFunction_;
-    bool                           shouldWarpDifferenctialUnit_;
-    bool                           shouldWarpCenterPositions_;
-    NormalizationType              normalizationType_;
-    std::vector<Core::Ref<Filter>> filters_;
-    bool                           needInit_;
+    std::unique_ptr<FilterBuilder>       builder_;
+    std::unique_ptr<Boundary>            boundary_;
+    Frequency                            filterWidth_;
+    Frequency                            spacing_;
+    Frequency                            minimumFrequency_;
+    Frequency                            maximumFrequency_;
+    Math::UnaryAnalyticFunctionRef       discreteToContinuousFunction_;
+    std::string                          warpingFunctionName_;
+    Math::UnaryAnalyticFunctionRef       warpingFunction_;
+    bool                                 shouldWarpDifferenctialUnit_;
+    bool                                 shouldWarpCenterPositions_;
+    NormalizationType                    normalizationType_;
+    std::vector<std::shared_ptr<Filter>> filters_;
+    bool                                 needInit_;
 
 private:
     bool        init();

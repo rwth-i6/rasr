@@ -57,7 +57,7 @@ public:
     virtual void setFsa(Fsa::ConstAutomatonRef fsa) {
         fsa_ = fsa;
     }
-    void setWordBoundaries(Core::Ref<const WordBoundaries> wordBoundaries) {
+    void setWordBoundaries(std::shared_ptr<const WordBoundaries> wordBoundaries) {
         wordBoundaries_ = wordBoundaries;
     }
     void work() {

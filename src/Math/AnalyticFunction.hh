@@ -15,23 +15,26 @@
 #ifndef _MATH_ANALYTIC_FUNCTION_HH
 #define _MATH_ANALYTIC_FUNCTION_HH
 
+#include <memory>
+
 #include <Core/Assertions.hh>
-#include <Core/ReferenceCounting.hh>
+#include <Core/Types.hh>
 
 namespace Math {
 
 /** Interface class for analytic functions */
-class AnalyticFunction : public Core::ReferenceCounted {
+class AnalyticFunction {
 public:
     typedef f64 Argument;
     typedef f64 Result;
 
 public:
     AnalyticFunction() {}
+    virtual ~AnalyticFunction() = default;
 };
 
 class UnaryAnalyticFunction;
-typedef Core::Ref<const UnaryAnalyticFunction> UnaryAnalyticFunctionRef;
+typedef std::shared_ptr<const UnaryAnalyticFunction> UnaryAnalyticFunctionRef;
 
 /** Interface class for unary analytic functions */
 class UnaryAnalyticFunction : public AnalyticFunction {
@@ -131,7 +134,7 @@ inline UnaryAnalyticFunctionRef nest(UnaryAnalyticFunctionRef f, UnaryAnalyticFu
 }
 
 class BinaryAnalyticFunction;
-typedef Core::Ref<const BinaryAnalyticFunction> BinaryAnalyticFunctionRef;
+typedef std::shared_ptr<const BinaryAnalyticFunction> BinaryAnalyticFunctionRef;
 
 /** Interface class for binary analytic functions */
 class BinaryAnalyticFunction : public AnalyticFunction {

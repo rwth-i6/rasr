@@ -22,12 +22,12 @@ namespace Lattice {
 
 ConstWordLatticeRef resolveMorphism(
         ConstWordLatticeRef,
-        Core::Ref<const WordBoundaries>,
+        std::shared_ptr<const WordBoundaries>,
         Fsa::ConstMappingRef);
 
 ConstWordLatticeRef resolveNaryMorphism(
         ConstWordLatticeRef l,
-        const Core::Vector<Core::Ref<const WordBoundaries>>&,
+        const Core::Vector<std::shared_ptr<const WordBoundaries>>&,
         const Core::Vector<Fsa::ConstMappingRef>&);
 
 }  // namespace Lattice

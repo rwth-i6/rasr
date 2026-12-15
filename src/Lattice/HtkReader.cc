@@ -449,8 +449,8 @@ ConstWordLatticeRef HtkReader::read(std::istream& is) {
             return ConstWordLatticeRef();
     }
 
-    Core::Ref<WordLattice> f(new WordLattice);
-    f->setWordBoundaries(Core::Ref<WordBoundaries>(wordBoundaries_));
+    auto f = std::make_shared<WordLattice>();
+    f->setWordBoundaries(std::shared_ptr<WordBoundaries>(wordBoundaries_));
     f->setFsa(Fsa::ConstAutomatonRef(lattice_), WordLattice::totalFsa);
     ConstWordLatticeRef l           = Lattice::composeMatching(lemmaPronunciationToHtkTransducerRef_, f);
     WordLattice*        wordLattice = new WordLattice;

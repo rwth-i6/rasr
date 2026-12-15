@@ -150,12 +150,12 @@ void StatefulTransducerOnnxLabelScorer::removeSegment(SegmentId segment) {
     segmentData_.erase(segment);
 }
 
-ScoringContextRef StatefulTransducerOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> StatefulTransducerOnnxLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     if (not initialHiddenState_) {
         // Running the state initializer is part of computing scores, so it counts towards the scoring time
         Core::StopWatch::Scope timer(scoringTime_);
 
-        initialHiddenState_ = initUpdateScoreBundle_.initialState();
+        initialHiddenState_ = TRY(initUpdateScoreBundle_.initialState());
     }
 
     auto context     = Core::ref(new StepOnnxHiddenStateScoringContext(0ul, std::vector<LabelIndex>(), initialHiddenState_, false));
@@ -163,7 +163,7 @@ ScoringContextRef StatefulTransducerOnnxLabelScorer::getInitialSegmentScoringCon
     return context;
 }
 
-ScoringContextRef StatefulTransducerOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> StatefulTransducerOnnxLabelScorer::extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) {
     bool   pushToken     = false;
     size_t timeIncrement = 0ul;
     switch (transitionType) {
@@ -244,16 +244,16 @@ void StatefulTransducerOnnxLabelScorer::resetStatisticsInternal() {
     contextPreparationTime_.reset();
 }
 
-std::optional<ScoreAccessorRef> StatefulTransducerOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
-    return computeScoreAccessors({scoringContext})[0];
+Core::Expected<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::computeScoreAccessor(ScoringContextRef scoringContext) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(computeScoreAccessors({scoringContext}));
+    return scoreAccessors.front();
 }
 
-std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
-    if (scoringContexts.empty()) {
-        return {};
-    }
-
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulTransducerOnnxLabelScorer::computeScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
     std::vector<std::optional<ScoreAccessorRef>> scoreAccessors(scoringContexts.size(), std::nullopt);
+    if (scoringContexts.empty()) {
+        return scoreAccessors;
+    }
 
     // Cast scoring contexts to concrete types
     contextPreparationTime_.start();
@@ -278,7 +278,7 @@ std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::
             continue;
         }
 
-        // Create new vector if the input isn't present in map yet
+        // Create new vector if step value isn't present in map yet
         auto [it, inserted] = contextsWithInput.emplace(std::make_pair(context->segment, static_cast<size_t>(step)), std::vector<size_t>());
         it->second.push_back(contextIndex);
     }
@@ -286,10 +286,11 @@ std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::
     contextPreparationTime_.stop();
 
     /*
-     * Iterate over distinct inputs
+     * Iterate over distinct timesteps
      */
     size_t           numComputed = 0ul;
     ResolvedStateMap resolvedStates;
+    ResolvedScoreMap resolvedScores;
     for (auto const& [input, contextIndices] : contextsWithInput) {
         auto& data = segmentData(input.first);
 
@@ -314,7 +315,15 @@ std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::
                 }
             }
 
-            if (stateMissing or not data.scoreCache.contains(scoringContextRef)) {
+            // Take cached scores out now for the same reason
+            if (not stateMissing and resolvedScores.find(scoringContextRef) == resolvedScores.end()) {
+                auto cachedScores = data.scoreCache.get(scoringContextRef);
+                if (cachedScores) {
+                    resolvedScores.emplace(scoringContextRef, *cachedScores);
+                }
+            }
+
+            if (stateMissing or resolvedScores.find(scoringContextRef) == resolvedScores.end()) {
                 // Group by unique scoringContext
                 uniqueUncachedScoringContexts.emplace(scoringContextRef);
             }
@@ -331,21 +340,21 @@ std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::
         for (auto scoringContext : uniqueUncachedScoringContexts) {
             scoringContextBatch.push_back(scoringContext);
             if (scoringContextBatch.size() == maxBatchSize_) {  // Batch is full -> forward now
-                cacheStates(scoringContextBatch, resolvedStates);
-                cacheScores(scoringContextBatch, resolvedStates);
+                TRY(cacheStates(scoringContextBatch, resolvedStates));
+                TRY(cacheScores(scoringContextBatch, resolvedStates, resolvedScores));
                 scoringContextBatch.clear();
             }
         }
 
         // Forward remaining scoring contexts
-        cacheStates(scoringContextBatch, resolvedStates);
-        cacheScores(scoringContextBatch, resolvedStates);
+        TRY(cacheStates(scoringContextBatch, resolvedStates));
+        TRY(cacheScores(scoringContextBatch, resolvedStates, resolvedScores));
     }
 
     countUncomputedAccessors(scoringContexts.size() - numComputed);
 
     /*
-     * Assign resolved states to scoring contexts and scores from cache to result vector
+     * Assign resolved states to scoring contexts and resolved scores to result vector
      */
     contextPreparationTime_.start();
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
@@ -357,15 +366,20 @@ std::vector<std::optional<ScoreAccessorRef>> StatefulTransducerOnnxLabelScorer::
 
         if (scoringContext->requiresFinalize) {
             auto hiddenState = resolvedStates.find(scoringContext);
-            verify(hiddenState != resolvedStates.end());
+            if (hiddenState == resolvedStates.end()) {
+                contextPreparationTime_.stop();
+                return std::unexpected(Core::Status(Core::StatusCode::Internal, "No hidden state computed for scoring context"));
+            }
             scoringContext->hiddenState      = hiddenState->second;
             scoringContext->requiresFinalize = false;
         }
 
-        auto& data = segmentData(scoringContext->segment);
-        verify(data.scoreCache.contains(scoringContext));
-        auto const& scoreVec         = data.scoreCache.get(scoringContext)->get();
-        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, scoringContext->currentStep));
+        auto scoreVec = resolvedScores.find(scoringContext);
+        if (scoreVec == resolvedScores.end()) {
+            contextPreparationTime_.stop();
+            return std::unexpected(Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context"));
+        }
+        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec->second, scoringContext->currentStep));
     }
     contextPreparationTime_.stop();
 
@@ -382,9 +396,9 @@ size_t StatefulTransducerOnnxLabelScorer::getMinActiveInputIndex(Core::Collapsed
     return minTimeIndex;
 }
 
-void StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates) {
+Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates, ResolvedScoreMap& resolvedScores) {
     if (scoringContextBatch.empty()) {
-        return;
+        return Core::Status();
     }
 
     std::vector<Onnx::OnnxNamedValuesRef>          hiddenStates;
@@ -415,18 +429,20 @@ void StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnxHiddenSt
     }
 
     /*
-     * Run scorer and put resulting scores into cache map
+     * Run scorer and put resulting scores into cache map and resolved scores
      */
-    auto scoreVecs = initUpdateScoreBundle_.scores(hiddenStates, std::move(sessionInputs));
+    std::vector<std::shared_ptr<std::vector<Score>>> scoreVecs = TRY(initUpdateScoreBundle_.scores(hiddenStates, std::move(sessionInputs)));
     verify(scoreVecs.size() == scoringContextBatch.size());
 
     Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         segmentData(scoringContextBatch[b]->segment).scoreCache.put(scoringContextBatch[b], scoreVecs[b]);
+        resolvedScores.emplace(scoringContextBatch[b], scoreVecs[b]);
     }
+    return Core::Status();
 }
 
-std::vector<Onnx::OnnxNamedValuesRef> StatefulTransducerOnnxLabelScorer::updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch) {
+Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> StatefulTransducerOnnxLabelScorer::updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch) {
     Onnx::OnnxInitUpdateScoreBundle::SessionInputs sessionInputs;
     {
         Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
@@ -436,7 +452,7 @@ std::vector<Onnx::OnnxNamedValuesRef> StatefulTransducerOnnxLabelScorer::updated
     return initUpdateScoreBundle_.updatedStates(hiddenStatesBatch, std::move(sessionInputs));
 }
 
-void StatefulTransducerOnnxLabelScorer::cacheStates(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap& resolvedStates) {
+Core::Status StatefulTransducerOnnxLabelScorer::cacheStates(std::vector<StepOnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap& resolvedStates) {
     std::vector<StepOnnxHiddenStateScoringContextRef> nonFinalizedContexts;
     std::vector<Onnx::OnnxNamedValuesRef>             hiddenStates;
     std::vector<s32>                                  nextTokens;
@@ -453,16 +469,17 @@ void StatefulTransducerOnnxLabelScorer::cacheStates(std::vector<StepOnnxHiddenSt
 
     // If no scoring contexts need finalization, nothing has to be done
     if (nonFinalizedContexts.empty()) {
-        return;
+        return Core::Status();
     }
 
-    auto newHiddenStates = updatedHiddenStates(hiddenStates, nextTokens);
+    std::vector<Onnx::OnnxNamedValuesRef> newHiddenStates = TRY(updatedHiddenStates(hiddenStates, nextTokens));
     verify(newHiddenStates.size() == nonFinalizedContexts.size());
 
     for (size_t i = 0ul; i < nonFinalizedContexts.size(); ++i) {
         segmentData(nonFinalizedContexts[i]->segment).stateCache.put(nonFinalizedContexts[i], newHiddenStates[i]);
         resolvedStates.emplace(nonFinalizedContexts[i], newHiddenStates[i]);
     }
+    return Core::Status();
 }
 
 void StatefulTransducerOnnxLabelScorer::logScoringBreakdown() const {

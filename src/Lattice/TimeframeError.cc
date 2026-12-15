@@ -270,7 +270,7 @@ ConstWordLatticeRef getSumTimeframeErrors(ConstWordLatticeRef total,
     Core::Ref<TimeframeErrorAutomaton> tfe(
             new SumTimeframeErrorAutomaton(
                     posterior(total), shortPauses, useLemmata, normalization));
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(tfe->wordBoundaries());
     result->setFsa(Fsa::cache(tfe), "timeframe");
     return result;
@@ -282,7 +282,7 @@ ConstWordLatticeRef getMaximumTimeframeErrors(ConstWordLatticeRef total,
     total = changeSemiring(total, Fsa::LogSemiring);
     // remove epsilons before posterior calculation?
     Core::Ref<TimeframeErrorAutomaton> tfe(new MaximumTimeframeErrorAutomaton(posterior(total), shortPauses, useLemmata));
-    Core::Ref<WordLattice>             result(new WordLattice);
+    auto                               result = std::make_shared<WordLattice>();
     result->setWordBoundaries(tfe->wordBoundaries());
     result->setFsa(tfe, "timeframe");
     return result;
@@ -388,7 +388,7 @@ ConstWordLatticeRef getWordTimeframeAccuracy(ConstWordLatticeRef lattice,
     Core::Ref<WordTimeframeAccuracyAutomaton> accuracy(
             new WordTimeframeAccuracyAutomaton(
                     lattice, correct, shortPauses, useLemmata, normalization));
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setFsa(accuracy, accuracy->describe());
     result->setWordBoundaries(accuracy->wordBoundaries());
     return result;

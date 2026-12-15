@@ -15,10 +15,11 @@
 #ifndef _CART_PROPERTIES_HH
 #define _CART_PROPERTIES_HH
 
+#include <memory>
+
 #include <Core/Assertions.hh>
 #include <Core/Choice.hh>
 #include <Core/Component.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Core/Types.hh>
 #include <Core/XmlStream.hh>
 
@@ -39,7 +40,7 @@ namespace Cart {
  *     ...
  * </properties-definition>
  */
-class PropertyMap : public Core::ReferenceCounted {
+class PropertyMap {
 public:
     typedef Core::Choice::Value            Index;
     typedef std::string                    String;
@@ -145,7 +146,7 @@ public:
     void writeXml(Core::XmlWriter& xml) const;
 };
 
-typedef Core::Ref<const PropertyMap> PropertyMapRef;
+typedef std::shared_ptr<const PropertyMap> PropertyMapRef;
 
 // ============================================================================
 /**

@@ -61,16 +61,16 @@ public:
 
     size_t                     maxActiveSegments() const override;
     size_t                     numActiveSegments() const override;
-    SegmentHandle              addSegment(std::string const& name = "") override;
-    void                       signalNoMoreFeatures(SegmentHandle segment) override;
-    void                       putFeature(SegmentHandle segment, Nn::DataView const& feature) override;
-    void                       putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Expected<SegmentHandle> addSegment(std::string const& name = "") override;
+    Core::Status                  signalNoMoreFeatures(SegmentHandle segment) override;
+    Core::Status                  putFeature(SegmentHandle segment, Nn::DataView const& feature) override;
+    Core::Status                  putFeatures(SegmentHandle segment, Nn::DataView const& features, size_t nTimesteps) override;
     bool                       isFinished(SegmentHandle segment) const override;
     void                       removeSegment(SegmentHandle segment) override;
     std::vector<SegmentHandle> segments() const override;
 
     // Performs a search step for the next pipeline group that can make progress (all segments without pipelining)
-    bool decodeStep() override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -95,7 +95,7 @@ protected:
     using ScoreAccessors = std::vector<std::optional<Nn::ScoreAccessorRef>>;
 
     // Create the search state of a new segment. The segment is already registered in the label scorers.
-    virtual std::unique_ptr<SegmentStateBase> createSegmentState(SegmentHandle handle, std::string const& name) = 0;
+    virtual Core::Expected<std::unique_ptr<SegmentStateBase>> createSegmentState(SegmentHandle handle, std::string const& name) = 0;
 
     /*
      * Perform a search step for the segments of the given pipeline group (all segments are in group 0 without
@@ -105,7 +105,7 @@ protected:
      *  - starts the label scorer call of the first label scorer for the next step of the group at the end of the step
      *    (`startScoring`).
      */
-    virtual bool decodeGroupStep(size_t group) = 0;
+    virtual Core::Expected<bool> decodeGroupStep(size_t group) = 0;
 
     // Log the statistics of a segment once its search is finished
     virtual void logSegmentStatistics(SegmentStateBase const& segment) const = 0;
@@ -147,8 +147,8 @@ protected:
     std::unique_lock<std::mutex> lockLabelScorers();
 
     // Synchronous label scorer calls (holding the label scorer lock)
-    ScoreAccessors                      getScoreAccessors(size_t scorerIdx, std::vector<Nn::ScoringContextRef> const& contexts);
-    std::optional<Nn::ScoreAccessorRef> getScoreAccessor(size_t scorerIdx, Nn::ScoringContextRef const& context);
+    Core::Expected<ScoreAccessors>                      getScoreAccessors(size_t scorerIdx, std::vector<Nn::ScoringContextRef> const& contexts);
+    Core::Expected<std::optional<Nn::ScoreAccessorRef>> getScoreAccessor(size_t scorerIdx, Nn::ScoringContextRef const& context);
 
     size_t numPipelineGroups() const;
 
@@ -158,12 +158,12 @@ protected:
 
     struct PendingScoring {
         std::vector<SegmentHandle>  segments;  // Segments whose contexts are scored
-        std::future<ScoreAccessors> scoreAccessors;
+        std::future<Core::Expected<ScoreAccessors>> scoreAccessors;
     };
 
     // Take the pending label scorer call of the group (if any); `waitForScoring` returns its result
-    std::optional<PendingScoring> takePendingScoring(size_t group);
-    ScoreAccessors                waitForScoring(PendingScoring& pending);
+    std::optional<PendingScoring>  takePendingScoring(size_t group);
+    Core::Expected<ScoreAccessors> waitForScoring(PendingScoring& pending);
 
     // Number of threads that run the per-segment search work in parallel (see `parallelForSegments`)
     size_t numSearchThreads() const;
@@ -200,6 +200,24 @@ protected:
             searchThreadPool_->wait();
         }
         parallelSearchTime_ += std::chrono::steady_clock::now() - start;
+    }
+
+    // Same as `parallelForSegments` for an `f` that returns a `Core::Status`. All calls are made; the first error is
+    // returned.
+    template<typename SegmentState, typename Function>
+    Core::Status parallelForSegmentsWithStatus(std::vector<SegmentState*> const& segments, Function&& f) {
+        std::mutex   errorMutex;
+        Core::Status firstError;
+        parallelForSegments(segments, [&](SegmentState& segment, size_t threadIdx) {
+            Core::Status status = f(segment, threadIdx);
+            if (not status.ok()) {
+                std::lock_guard<std::mutex> lock(errorMutex);
+                if (firstError.ok()) {
+                    firstError = std::move(status);
+                }
+            }
+        });
+        return firstError;
     }
 
     // Pass the given contexts (of all segments) to the label scorer for cache cleanup

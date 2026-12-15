@@ -45,7 +45,7 @@ bool ContinuousVectorTransformNode::createF() {
     f_ = factory.createUnaryFunction(fDeclaration_);
     if (!f_)
         error("Failed to create f.");
-    return f_;
+    return static_cast<bool>(f_);
 }
 
 bool ContinuousVectorTransformNode::createOperation() {
@@ -56,7 +56,7 @@ bool ContinuousVectorTransformNode::createOperation() {
     operation_ = factory.createBinaryFunction(operationDeclaration_);
     if (!operation_)
         error("Failed to create f.");
-    return operation_;
+    return static_cast<bool>(operation_);
 }
 
 void ContinuousVectorTransformNode::init(size_t inputSize) {

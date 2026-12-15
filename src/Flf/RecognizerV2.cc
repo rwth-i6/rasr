@@ -13,11 +13,13 @@
  *  limitations under the License.
  */
 #include "RecognizerV2.hh"
+
 #include <Core/XmlStream.hh>
 #include <Fsa/Sort.hh>
 #include <Fsa/Types.hh>
 #include <Speech/ModelCombination.hh>
 #include <chrono>
+#include <unordered_set>
 #include "LatticeHandler.hh"
 #include "Module.hh"
 
@@ -31,6 +33,8 @@ RecognizerNodeV2::RecognizerNodeV2(const std::string& name, const Core::Configur
         : Node(name, config),
           latticeResultBuffer_(),
           segmentResultBuffer_(),
+          status_(),
+          resultValid_(false),
           latticeHandler_(Flf::Module::instance().createLatticeHandler(config)),
           searchAlgorithm_(Search::Module::instance().createSearchAlgorithmV2(select("search-algorithm"))),
           modelCombination_() {
@@ -47,8 +51,14 @@ void RecognizerNodeV2::recognizeSegment(const Bliss::SpeechSegment* segment) {
                << Core::XmlClose("orth");
     }
 
+    segmentResultBuffer_ = SegmentRef(new Flf::Segment(segment));
+
     // Initialize recognizer and feature extractor
-    searchAlgorithm_->enterSegment();
+    status_ = searchAlgorithm_->enterSegment();
+    if (not status_.ok()) {
+        error() << "Recognition of segment " << segment->name() << " failed: " << status_.message();
+        return;
+    }
 
     featureExtractor_->enterSegment(segment);
     DataSourceRef dataSource = featureExtractor_->extractor();
@@ -63,25 +73,33 @@ void RecognizerNodeV2::recognizeSegment(const Bliss::SpeechSegment* segment) {
 
     // Loop over features and perform recognition
     do {
-        searchAlgorithm_->putFeature(feature->mainStream());
+        status_      = searchAlgorithm_->putFeature(feature->mainStream());
         endTimestamp = feature->timestamp().endTime();
-    } while (dataSource->getData(feature));
+    } while (status_.ok() and dataSource->getData(feature));
 
-    searchAlgorithm_->finishSegment();
+    if (status_.ok()) {
+        status_ = searchAlgorithm_->finishSegment();
+    }
     dataSource->finalize();
     featureExtractor_->leaveSegment(segment);
+
+    if (not status_.ok()) {
+        error() << "Recognition of segment " << segment->name() << " failed: " << status_.message();
+        return;
+    }
 
     // Result processing and logging
     auto traceback = searchAlgorithm_->getCurrentBestTraceback();
 
-    auto lattice = convertSearchLatticeToFlf(
+    // Searches without LM (e.g. the lexicon-free ones) have no scale to undo
+    auto const lmScale = modelCombination_->languageModel() ? modelCombination_->languageModel()->scale() : 1.0;
+    auto       lattice = convertSearchLatticeToFlf(
             Lexicon::us(),
             searchAlgorithm_->getCurrentBestWordLattice(),
             latticeHandler_.get(),
             segment->name(),
-            modelCombination_->languageModel()->scale());
+            lmScale);
     latticeResultBuffer_ = lattice;
-    segmentResultBuffer_ = SegmentRef(new Flf::Segment(segment));
 
     Core::XmlWriter& os(clog());
     os << Core::XmlOpen("traceback");
@@ -108,10 +126,18 @@ void RecognizerNodeV2::work() {
     clog() << Core::XmlOpen("layer") + Core::XmlAttribute("name", name);
     recognizeSegment(static_cast<const Bliss::SpeechSegment*>(requestData(0)));
     clog() << Core::XmlClose("layer");
+    resultValid_ = true;
 }
 
 ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Search::LatticeAdaptor> latticeAdaptor, Flf::LatticeHandler const* handler, std::string segmentName, f32 lmScale) {
     verify(handler);
+    // The LM scores of the search lattice are scaled. They are divided by the scale here and the scale is kept in the
+    // semiring instead. Besides the LM scores, the LM part of the search lattice also holds everything else a search
+    // adds at word ends (e.g. word or unknown-word penalties). With a scale of 0 it cannot be divided, and dropping it
+    // would also drop those, so the LM part is kept as it is with a scale of 1 then.
+    if (lmScale == 0.0) {
+        lmScale = 1.0;
+    }
     auto semiring = Semiring::create(Fsa::SemiringTypeTropical, 2);
     semiring->setKey(0, "am");
     semiring->setScale(0, 1.0);
@@ -127,10 +153,10 @@ ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Se
     if (latticeAdaptor->empty()) {
         return ConstLatticeRef();
     }
-    ::Lattice::ConstWordLatticeRef             lattice    = latticeAdaptor->wordLattice(handler);
-    Core::Ref<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
-    Fsa::ConstAutomatonRef                     amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
-    Fsa::ConstAutomatonRef                     lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
+    ::Lattice::ConstWordLatticeRef                   lattice    = latticeAdaptor->wordLattice(handler);
+    std::shared_ptr<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
+    Fsa::ConstAutomatonRef                           amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
+    Fsa::ConstAutomatonRef                           lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
     require_(Fsa::isAcyclic(amFsa) && Fsa::isAcyclic(lmFsa));
 
     StaticBoundariesRef flfBoundaries = StaticBoundariesRef(new StaticBoundaries);
@@ -144,6 +170,30 @@ ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Se
     flfLattice->setInitialStateId(0);
 
     Time timeOffset = (*boundaries)[amFsa->initialStateId()].time();
+
+    // The lattice gets a sentence-end arc into its final state. Searches which hypothesize the sentence end themselves
+    // already have one on every path, so for states entered by a sentence-end arc the arc into the final state stays
+    // epsilon instead of repeating it.
+    std::unordered_set<Fsa::StateId> afterSentenceEnd;
+    if (sentenceEndLabel != Fsa::Epsilon) {
+        std::unordered_set<Fsa::StateId> visited = {amFsa->initialStateId()};
+        Fsa::Stack<Fsa::StateId>         toVisit;
+        toVisit.push_back(amFsa->initialStateId());
+        while (not toVisit.isEmpty()) {
+            Fsa::ConstStateRef state = amFsa->getState(toVisit.pop());
+            for (Fsa::State::const_iterator arc = state->begin(); arc != state->end(); ++arc) {
+                if (arc->input() == sentenceEndLabel) {
+                    afterSentenceEnd.insert(arc->target());
+                }
+                if (visited.insert(arc->target()).second) {
+                    toVisit.push(arc->target());
+                }
+            }
+        }
+    }
+    auto finalArcLabel = [&](Fsa::StateId stateId) {
+        return afterSentenceEnd.count(stateId) ? Fsa::Epsilon : sentenceEndLabel;
+    };
 
     Fsa::Stack<Fsa::StateId>   stateStack;
     Core::Vector<Fsa::StateId> stateIdMap(amFsa->initialStateId() + 1, Fsa::InvalidStateId);
@@ -164,13 +214,8 @@ ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Se
         if (amFsaState->isFinal()) {
             auto scores = semiring->create();
             scores->set(0, amFsaState->weight());
-            if (lmScale) {
-                scores->set(1, static_cast<Score>(lmFsaState->weight()) / lmScale);
-            }
-            else {
-                scores->set(1, 0.0);
-            }
-            flfState->newArc(1, scores, sentenceEndLabel);
+            scores->set(1, static_cast<Score>(lmFsaState->weight()) / lmScale);
+            flfState->newArc(1, scores, finalArcLabel(stateId));
             finalTime = std::max(finalTime, boundary.time() - timeOffset);
         }
         for (Fsa::State::const_iterator amArc = amFsaState->begin(), lmArc = lmFsaState->begin(); (amArc != amFsaState->end()) && (lmArc != lmFsaState->end()); ++amArc, ++lmArc) {
@@ -180,24 +225,16 @@ ConstLatticeRef convertSearchLatticeToFlf(LexiconRef lexicon, Core::Ref<const Se
                 stateStack.push(amArc->target());
             }
             Fsa::ConstStateRef targetAmState = amFsa->getState(amArc->target());
-            Fsa::ConstStateRef targetLmState = amFsa->getState(lmArc->target());
+            Fsa::ConstStateRef targetLmState = lmFsa->getState(lmArc->target());
 
             auto scores = semiring->create();
             scores->set(0, amArc->weight());
-
-            if (lmScale) {
-                scores->set(1, static_cast<Score>(lmArc->weight()) / lmScale);
-            }
-            else {
-                scores->set(1, 0);
-            }
+            scores->set(1, static_cast<Score>(lmArc->weight()) / lmScale);
 
             if (targetAmState->isFinal() and targetLmState->isFinal() and amArc->input() == Fsa::Epsilon) {
                 scores->add(0, Score(targetAmState->weight()));
-                if (lmScale) {
-                    scores->add(1, Score(targetLmState->weight()) / lmScale);
-                }
-                flfState->newArc(1, scores, sentenceEndLabel);
+                scores->add(1, Score(targetLmState->weight()) / lmScale);
+                flfState->newArc(1, scores, finalArcLabel(stateId));
             }
             else {
                 flfState->newArc(stateIdMap[amArc->target()], scores, amArc->input());
@@ -226,23 +263,49 @@ void RecognizerNodeV2::init(std::vector<std::string> const& arguments) {
 void RecognizerNodeV2::sync() {
     latticeResultBuffer_.reset();
     segmentResultBuffer_.reset();
+    status_      = Core::Status();
+    resultValid_ = false;
 }
 
 void RecognizerNodeV2::finalize() {
 }
 
 ConstSegmentRef RecognizerNodeV2::sendSegment(RecognizerNodeV2::Port to) {
-    if (not segmentResultBuffer_) {
+    if (not resultValid_) {
         work();
     }
     return segmentResultBuffer_;
 }
 
 ConstLatticeRef RecognizerNodeV2::sendLattice(RecognizerNodeV2::Port to) {
-    if (not latticeResultBuffer_) {
+    if (not resultValid_) {
         work();
     }
     return latticeResultBuffer_;
+}
+
+bool RecognizerNodeV2::sendBool(RecognizerNodeV2::Port to) {
+    verify(to == 1);
+    if (not resultValid_) {
+        work();
+    }
+    return status_.ok();
+}
+
+s32 RecognizerNodeV2::sendInt(RecognizerNodeV2::Port to) {
+    verify(to == 1);
+    if (not resultValid_) {
+        work();
+    }
+    return static_cast<s32>(status_.code());
+}
+
+std::string RecognizerNodeV2::sendString(RecognizerNodeV2::Port to) {
+    verify(to == 1);
+    if (not resultValid_) {
+        work();
+    }
+    return status_.message();
 }
 
 }  // namespace Flf

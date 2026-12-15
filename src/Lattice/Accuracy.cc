@@ -641,7 +641,7 @@ void ApproximatePhoneAccuracyAutomaton::modifyState(Fsa::State* sp) const {
 }
 
 ConstWordLatticeRef getApproximateAccuracy(Core::Ref<const ApproximateAccuracyAutomaton> a) {
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(a->wordBoundaries());
     result->setFsa(Fsa::cache(a), WordLattice::accuracyFsa);
     return result;
@@ -885,7 +885,7 @@ ConstWordLatticeRef getFrameStateAccuracy(
         Speech::AlignmentGeneratorRef alignmentGenerator) {
     Core::Ref<FrameStateAccuracyAutomaton> a(
             new FrameStateAccuracyAutomaton(lattice, correct, shortPauses, alignmentGenerator));
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(a->wordBoundaries());
     result->setFsa(Fsa::cache(a), WordLattice::accuracyFsa);
     return result;

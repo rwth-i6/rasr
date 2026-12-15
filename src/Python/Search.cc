@@ -31,17 +31,26 @@
 #include <Nn/LabelScorer/PrefixSpeechLmOnnxLabelScorer.hh>
 #endif
 
+
 namespace py = pybind11;
 
 namespace {
 
-Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {
+// Convert a search traceback to a python traceback. If `afterCut` is set, the first trace is the trace where the history was
+// cut, so it is skipped.
+Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback, bool afterCut) {
     std::vector<TracebackItem> result;
     result.reserve(traceback->size());
 
-    u32 prevTime = 0;
+    auto begin    = traceback->begin();
+    u32  prevTime = 0;
+    if (afterCut and begin != traceback->end()) {
+        // After a cut, tracebacks start at the cut trace, whose word was already returned by `getCommonPrefix`
+        prevTime = begin->time;
+        ++begin;
+    }
 
-    for (auto it = traceback->begin(); it != traceback->end(); ++it) {
+    for (auto it = begin; it != traceback->end(); ++it) {
         if (not it->pronunciation or not it->pronunciation->lemma()) {
             continue;
         }
@@ -57,13 +66,17 @@ Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> tr
     return result;
 }
 
+// Convert the search lattice to a n-best list of python tracebacks
 std::vector<Traceback> searchLatticeToNBestList(Core::Ref<Search::LatticeAdaptor const> lattice,
                                                 Flf::LexiconRef                         lexicon,
                                                 Flf::LatticeHandler*                    latticeHandler,
                                                 Speech::ModelCombination const&         modelCombination,
                                                 size_t                                  nBestSize) {
+    // Searches without LM (e.g. the lexicon-free ones) have no scale to undo
+    auto const lmScale = modelCombination.languageModel() ? modelCombination.languageModel()->scale() : 1.0;
+
     // Use Flf functions to convert search lattice to n-best lattice
-    auto flfLattice   = convertSearchLatticeToFlf(lexicon, lattice, latticeHandler, "", modelCombination.languageModel()->scale());
+    auto flfLattice   = convertSearchLatticeToFlf(lexicon, lattice, latticeHandler, "", lmScale);
     auto mapLattice   = Flf::mapInput(flfLattice, Flf::MapToLemma);
     auto nBestLattice = Flf::nbest(mapLattice, nBestSize, true);
 
@@ -73,6 +86,10 @@ std::vector<Traceback> searchLatticeToNBestList(Core::Ref<Search::LatticeAdaptor
 
     auto amId = semiring->id("am");
     auto lmId = semiring->id("lm");
+
+    // The Flf lattice divides the LM part of the search lattice by the scale in its semiring. Multiply it back in to
+    // report the LM scores scaled, exactly as `getCurrentBestTraceback` does.
+    auto const flfLmScale = flfLattice->semiring()->scale(flfLattice->semiring()->id("lm"));
 
     std::vector<Traceback> result;
 
@@ -93,13 +110,13 @@ std::vector<Traceback> searchLatticeToNBestList(Core::Ref<Search::LatticeAdaptor
 
         while (true) {
             auto nextState = nBestLattice->getState(arc->target());
-            auto endTime   = boundaries->time(nextState);
+            auto endTime   = boundaries->time(nextState->id());
 
             if (arc->input() != Fsa::Epsilon) {
                 auto label = alphabet->symbol(arc->input());
 
                 amScore += arc->score(amId);
-                lmScore += arc->score(lmId);
+                lmScore += arc->score(lmId) * flfLmScale;
 
                 tb.push_back({.lemma     = label,
                               .amScore   = amScore,
@@ -340,11 +357,23 @@ SearchAlgorithm::~SearchAlgorithm() {
     closeSegmentLog();
 }
 
+template<typename F>
+auto SearchAlgorithm::interruptible(F&& f) -> decltype(f()) {
+    try {
+        return f();
+    }
+    catch (py::error_already_set&) {
+        status_ = Core::Status(Core::StatusCode::Cancelled, "Segment interrupted by a python exception, start a new one with enter_segment");
+        closeSegmentLog();
+        throw;
+    }
+}
+
 Speech::ModelCombination& SearchAlgorithm::modelCombination() {
     return modelCombination_;
 }
 
-void SearchAlgorithm::enterSegment(std::string const& name) {
+Core::Status SearchAlgorithm::enterSegment(std::string const& name) {
     if (segmentOpen_) {
         warning() << "enter_segment was called while segment " << segmentIndex_ << " is still open; closing it implicitly";
         closeSegmentLog();
@@ -357,62 +386,153 @@ void SearchAlgorithm::enterSegment(std::string const& name) {
     clog() << open;
     segmentOpen_ = true;
 
-    searchAlgorithm_->enterSegment();
+    lastCommonPrefix_.reset();
+    cutTrace_.reset();
+
+    status_ = interruptible([&] { return searchAlgorithm_->enterSegment(); });
+    return status_;
 }
 
-void SearchAlgorithm::finishSegment() {
+Core::Status SearchAlgorithm::finishSegment() {
+    if (not status_.ok()) {
+        // The segment already failed, so don't run the search on it again
+        closeSegmentLog();
+        return status_;
+    }
+
     // Run the search first so that its statistics are logged inside the segment element
-    searchAlgorithm_->finishSegment();
+    status_ = interruptible([&] { return searchAlgorithm_->finishSegment(); });
 
     if (not segmentOpen_) {
         warning() << "finish_segment was called without a matching enter_segment";
-        return;
+        return status_;
     }
     closeSegmentLog();
+    return status_;
 }
 
-void SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
-    searchAlgorithm_->putFeature(featureToDataView(*this, feature));
+Core::Status SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
+    if (not status_.ok()) {
+        return status_;
+    }
+
+    size_t F = 0ul;
+    if (feature.ndim() == 2) {
+        if (feature.shape(0) != 1) {
+            error() << "Received feature tensor with non-trivial batch dimension " << feature.shape(0) << "; should be 1";
+        }
+        F = feature.shape(1);
+    }
+    else if (feature.ndim() == 1) {
+        F = feature.shape(0);
+    }
+    else {
+        error() << "Received feature vector of invalid dim " << feature.ndim() << "; should be 1 or 2";
+    }
+
+    status_ = interruptible([&] { return searchAlgorithm_->putFeature({feature, F}); });
+    return status_;
 }
 
-void SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
-    auto [dataView, T] = featuresToDataView(*this, features);
-    searchAlgorithm_->putFeatures(dataView, T);
+Core::Status SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
+    if (not status_.ok()) {
+        return status_;
+    }
+
+    size_t T = 0ul;
+    size_t F = 0ul;
+    if (features.ndim() == 3) {
+        if (features.shape(0) != 1) {
+            error() << "Received feature tensor with non-trivial batch dimension " << features.shape(0) << "; should be 1";
+        }
+        T = features.shape(1);
+        F = features.shape(2);
+    }
+    else if (features.ndim() == 2) {
+        T = features.shape(0);
+        F = features.shape(1);
+    }
+    else {
+        error() << "Received feature tensor of invalid dim " << features.ndim() << "; should be 2 or 3";
+    }
+
+    status_ = interruptible([&] { return searchAlgorithm_->putFeatures({features, T * F}, T); });
+    return status_;
 }
 
-Traceback SearchAlgorithm::getCurrentBestTraceback() {
-    searchAlgorithm_->decodeManySteps();
+Core::Expected<Traceback> SearchAlgorithm::getCurrentBestTraceback() {
+    TRY(decode());
     return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback());
 }
 
-Traceback SearchAlgorithm::getCommonPrefix() {
-    searchAlgorithm_->decodeManySteps();
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix()->performTraceback());
+Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
+    TRY(decode());
+    lastCommonPrefix_ = searchAlgorithm_->getCommonPrefix();
+    if (not lastCommonPrefix_) {
+        return Traceback{};
+    }
+    return searchTracebackToPythonTraceback(lastCommonPrefix_->performTraceback());
 }
 
-std::vector<Traceback> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
-    searchAlgorithm_->decodeManySteps();
+Core::Status SearchAlgorithm::cutTracesBeforeCommonPrefix() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    if (lastCommonPrefix_) {
+        searchAlgorithm_->cutTracesBefore(lastCommonPrefix_);
+        cutTrace_ = lastCommonPrefix_;
+    }
+    return Core::Status();
+}
+
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size_t nBestSize) {
+    TRY(decode());
     return searchLatticeToNBestList(searchAlgorithm_->getCurrentBestWordLattice(), lexicon_, latticeHandler_.get(), modelCombination_, nBestSize);
 }
 
-Traceback SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, std::optional<SteeringVectors> const& steering) {
-    enterSegment(name);
-    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
-    setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
-    setSteeringVectors(*this, modelCombination_, steering, Nn::defaultSegmentId);
-    putFeatures(features);
-    finishSegment();
+Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, std::optional<SteeringVectors> const& steering) {
+    bool ok = enterSegment(name).ok();
+    if (ok) {
+        setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
+        setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
+        setSteeringVectors(*this, modelCombination_, steering, Nn::defaultSegmentId);
+        ok = putFeatures(features).ok() and finishSegment().ok();
+    }
+    if (not ok) {
+        closeSegmentLog();
+        return std::unexpected(status_);
+    }
     return getCurrentBestTraceback();
 }
 
-std::vector<Traceback> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, std::optional<SteeringVectors> const& steering) {
-    enterSegment(name);
-    setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
-    setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
-    setSteeringVectors(*this, modelCombination_, steering, Nn::defaultSegmentId);
-    putFeatures(features);
-    finishSegment();
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name, std::optional<std::vector<s32>> const& initialPrompt, std::optional<std::vector<s32>> const& suffixPrompt, std::optional<std::vector<s32>> const& targetSequence, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, std::optional<SteeringVectors> const& steering) {
+    bool ok = enterSegment(name).ok();
+    if (ok) {
+        setPrompts(*this, modelCombination_, initialPrompt, suffixPrompt, Nn::defaultSegmentId, groupInitialPrompts, groupSuffixPrompts);
+        setTargetSequence(*this, modelCombination_, targetSequence, Nn::defaultSegmentId);
+        setSteeringVectors(*this, modelCombination_, steering, Nn::defaultSegmentId);
+        ok = putFeatures(features).ok() and finishSegment().ok();
+    }
+    if (not ok) {
+        closeSegmentLog();
+        return std::unexpected(status_);
+    }
     return getCurrentNBestList(nBestSize);
+}
+
+Core::Status SearchAlgorithm::decode() {
+    if (not status_.ok()) {
+        return status_;
+    }
+    Core::Expected<unsigned> numSteps = interruptible([&] { return searchAlgorithm_->decodeManySteps(); });
+    if (not numSteps) {
+        status_ = numSteps.error();
+    }
+    return status_;
+}
+
+Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {
+    return ::searchTracebackToPythonTraceback(traceback, static_cast<bool>(cutTrace_));
 }
 
 void SearchAlgorithm::closeSegmentLog() {
@@ -446,28 +566,28 @@ size_t BatchedSearchAlgorithm::numActiveSegments() const {
     return searchAlgorithm_->numActiveSegments();
 }
 
-BatchedSearchAlgorithm::SegmentHandle BatchedSearchAlgorithm::addSegment(std::string const& name) {
+Core::Expected<BatchedSearchAlgorithm::SegmentHandle> BatchedSearchAlgorithm::addSegment(std::string const& name) {
     return searchAlgorithm_->addSegment(name);
 }
 
-void BatchedSearchAlgorithm::signalNoMoreFeatures(SegmentHandle segment) {
-    searchAlgorithm_->signalNoMoreFeatures(segment);
+Core::Status BatchedSearchAlgorithm::signalNoMoreFeatures(SegmentHandle segment) {
+    return searchAlgorithm_->signalNoMoreFeatures(segment);
 }
 
-void BatchedSearchAlgorithm::putFeature(SegmentHandle segment, py::array_t<f32> const& feature) {
-    searchAlgorithm_->putFeature(segment, featureToDataView(*this, feature));
+Core::Status BatchedSearchAlgorithm::putFeature(SegmentHandle segment, py::array_t<f32> const& feature) {
+    return searchAlgorithm_->putFeature(segment, featureToDataView(*this, feature));
 }
 
-void BatchedSearchAlgorithm::putFeatures(SegmentHandle segment, py::array_t<f32> const& features) {
+Core::Status BatchedSearchAlgorithm::putFeatures(SegmentHandle segment, py::array_t<f32> const& features) {
     auto [dataView, T] = featuresToDataView(*this, features);
-    searchAlgorithm_->putFeatures(segment, dataView, T);
+    return searchAlgorithm_->putFeatures(segment, dataView, T);
 }
 
-bool BatchedSearchAlgorithm::decodeStep() {
+Core::Expected<bool> BatchedSearchAlgorithm::decodeStep() {
     return searchAlgorithm_->decodeStep();
 }
 
-unsigned BatchedSearchAlgorithm::decodeManySteps() {
+Core::Expected<unsigned> BatchedSearchAlgorithm::decodeManySteps() {
     return searchAlgorithm_->decodeManySteps();
 }
 
@@ -484,42 +604,46 @@ std::vector<BatchedSearchAlgorithm::SegmentHandle> BatchedSearchAlgorithm::segme
 }
 
 Traceback BatchedSearchAlgorithm::getCurrentBestTraceback(SegmentHandle segment) {
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback(segment));
+    return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback(segment), false);
 }
 
 Traceback BatchedSearchAlgorithm::getCommonPrefix(SegmentHandle segment) {
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCommonPrefix(segment)->performTraceback());
+    auto commonPrefix = searchAlgorithm_->getCommonPrefix(segment);
+    if (not commonPrefix) {
+        return Traceback{};
+    }
+    return searchTracebackToPythonTraceback(commonPrefix->performTraceback(), false);
 }
 
 std::vector<Traceback> BatchedSearchAlgorithm::getCurrentNBestList(SegmentHandle segment, size_t nBestSize) {
     return searchLatticeToNBestList(searchAlgorithm_->getCurrentBestWordLattice(segment), lexicon_, latticeHandler_.get(), modelCombination_, nBestSize);
 }
 
-std::vector<Traceback> BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const& features, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, Steering const& steering) {
+Core::Expected<std::vector<Traceback>> BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const& features, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, Steering const& steering) {
     std::vector<Traceback> results(features.size());
-    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering, [this, &results](size_t index, SegmentHandle segment) {
+    TRY(recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering, [this, &results](size_t index, SegmentHandle segment) {
         results[index] = getCurrentBestTraceback(segment);
-    });
+    }));
     return results;
 }
 
-std::vector<std::vector<Traceback>> BatchedSearchAlgorithm::recognizeSegmentsNBest(std::vector<py::array_t<f32>> const& features, size_t nBestSize, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, Steering const& steering) {
+Core::Expected<std::vector<std::vector<Traceback>>> BatchedSearchAlgorithm::recognizeSegmentsNBest(std::vector<py::array_t<f32>> const& features, size_t nBestSize, std::vector<std::string> const& names, Prompts const& initialPrompts, Prompts const& suffixPrompts, Prompts const& targetSequences, GroupPrompts const& groupInitialPrompts, GroupPrompts const& groupSuffixPrompts, Steering const& steering) {
     std::vector<std::vector<Traceback>> results(features.size());
-    recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering, [this, &results, nBestSize](size_t index, SegmentHandle segment) {
+    TRY(recognizeSegments(features, names, initialPrompts, suffixPrompts, targetSequences, groupInitialPrompts, groupSuffixPrompts, steering, [this, &results, nBestSize](size_t index, SegmentHandle segment) {
         results[index] = getCurrentNBestList(segment, nBestSize);
-    });
+    }));
     return results;
 }
 
-void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const&              features,
-                                               std::vector<std::string> const&                   names,
-                                               Prompts const&                                    initialPrompts,
-                                               Prompts const&                                    suffixPrompts,
-                                               Prompts const&                                    targetSequences,
-                                               GroupPrompts const&                               groupInitialPrompts,
-                                               GroupPrompts const&                               groupSuffixPrompts,
-                                               Steering const&                                   steering,
-                                               std::function<void(size_t, SegmentHandle)> const& storeResult) {
+Core::Status BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> const&              features,
+                                                       std::vector<std::string> const&                   names,
+                                                       Prompts const&                                    initialPrompts,
+                                                       Prompts const&                                    suffixPrompts,
+                                                       Prompts const&                                    targetSequences,
+                                                       GroupPrompts const&                               groupInitialPrompts,
+                                                       GroupPrompts const&                               groupSuffixPrompts,
+                                                       Steering const&                                   steering,
+                                                       std::function<void(size_t, SegmentHandle)> const& storeResult) {
     if (not searchAlgorithm_->segments().empty()) {
         error() << "recognize_segments can only be used if no other segments are present in the search";
     }
@@ -549,10 +673,24 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
 
     std::vector<std::pair<SegmentHandle, size_t>> activeSegments;  // Handle and input index of all segments in the search
     size_t                                        nextInput = 0ul;
+
+    // Remove all segments from the search after an error, so that it can be used again
+    auto failed = [this, &activeSegments](Core::Status const& status) {
+        for (auto const& [segment, index] : activeSegments) {
+            searchAlgorithm_->removeSegment(segment);
+        }
+        return status;
+    };
+
     while (nextInput < features.size() or not activeSegments.empty()) {
         // Fill up the batch with new segments
         while (nextInput < features.size() and activeSegments.size() < batchSize) {
-            auto segment = addSegment(names.empty() ? std::string() : names[nextInput]);
+            auto addResult = addSegment(names.empty() ? std::string() : names[nextInput]);
+            if (not addResult) {
+                return failed(addResult.error());
+            }
+            auto segment = *addResult;
+            activeSegments.emplace_back(segment, nextInput);
             setPrompts(*this,
                        modelCombination_,
                        initialPrompts ? std::optional((*initialPrompts)[nextInput]) : std::nullopt,
@@ -562,13 +700,20 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
                        promptsOfSegment(groupSuffixPrompts, nextInput));
             setTargetSequence(*this, modelCombination_, targetSequences ? std::optional((*targetSequences)[nextInput]) : std::nullopt, segment);
             setSteeringVectors(*this, modelCombination_, steering ? (*steering)[nextInput] : std::nullopt, segment);
-            putFeatures(segment, features[nextInput]);
-            searchAlgorithm_->signalNoMoreFeatures(segment);
-            activeSegments.emplace_back(segment, nextInput);
+            auto status = putFeatures(segment, features[nextInput]);
+            if (status.ok()) {
+                status = searchAlgorithm_->signalNoMoreFeatures(segment);
+            }
+            if (not status.ok()) {
+                return failed(status);
+            }
             ++nextInput;
         }
 
-        bool anythingChanged = searchAlgorithm_->decodeStep();
+        auto anythingChanged = searchAlgorithm_->decodeStep();
+        if (not anythingChanged) {
+            return failed(anythingChanged.error());
+        }
 
         // Collect the results of finished segments and remove them from the search
         for (auto it = activeSegments.begin(); it != activeSegments.end();) {
@@ -582,9 +727,9 @@ void BatchedSearchAlgorithm::recognizeSegments(std::vector<py::array_t<f32>> con
             }
         }
 
-        if (not anythingChanged) {
-            error() << "Search made no progress although all features of the active segments were passed";
-            break;
+        if (not *anythingChanged) {
+            return failed(Core::Status(Core::StatusCode::Internal, "Search made no progress although all features of the active segments were passed"));
         }
     }
+    return Core::Status();
 }

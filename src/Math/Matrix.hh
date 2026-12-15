@@ -788,7 +788,7 @@ inline bool operator==(const Matrix<T1, P1>& m1, const Matrix<T2, P2>& m2) {
 
 /** Refernce Counted Matrix */
 template<class T, class P = VectorRangeCheckOffPolicy>
-class RefernceCountedMatrix : public Core::ReferenceCounted, public Matrix<T, P> {
+class RefernceCountedMatrix : public Matrix<T, P> {
 public:
     RefernceCountedMatrix()
             : Matrix<T, P>() {}

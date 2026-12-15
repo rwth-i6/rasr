@@ -141,21 +141,21 @@ protected:
     virtual A* createDenAcc() = 0;
     virtual A* createMleAcc() = 0;
 
-    void accumulateNumerator(Fsa::ConstAutomatonRef fsa, Core::Ref<const Lattice::WordBoundaries> wb) {
+    void accumulateNumerator(Fsa::ConstAutomatonRef fsa, std::shared_ptr<const Lattice::WordBoundaries> wb) {
         A* acc = createNumAcc();
         acc->setWordBoundaries(wb);
         acc->setFsa(fsa);
         acc->work();
         delete acc;
     }
-    void accumulateDenominator(Fsa::ConstAutomatonRef fsa, Core::Ref<const Lattice::WordBoundaries> wb) {
+    void accumulateDenominator(Fsa::ConstAutomatonRef fsa, std::shared_ptr<const Lattice::WordBoundaries> wb) {
         A* acc = createDenAcc();
         acc->setWordBoundaries(wb);
         acc->setFsa(fsa);
         acc->work();
         delete acc;
     }
-    void accumulateMle(Fsa::ConstAutomatonRef fsa, Core::Ref<const Lattice::WordBoundaries> wb) {
+    void accumulateMle(Fsa::ConstAutomatonRef fsa, std::shared_ptr<const Lattice::WordBoundaries> wb) {
         A* acc = createMleAcc();
         acc->setWordBoundaries(wb);
         acc->setFsa(fsa);

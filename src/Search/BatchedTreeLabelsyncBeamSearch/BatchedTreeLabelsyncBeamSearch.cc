@@ -480,13 +480,13 @@ bool BatchedTreeLabelsyncBeamSearch::setModelCombination(Speech::ModelCombinatio
     return true;
 }
 
-std::unique_ptr<BatchedSearchBase::SegmentStateBase> BatchedTreeLabelsyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
+Core::Expected<std::unique_ptr<BatchedSearchBase::SegmentStateBase>> BatchedTreeLabelsyncBeamSearch::createSegmentState(SegmentHandle handle, std::string const& name) {
     auto state = std::make_unique<SegmentState>(handle, name, labelScorers_.size());
 
     // Initialize beam with a single empty hypothesis
     state->beam.push_back(LabelHypothesis());
     for (auto& labelScorer : labelScorers_) {
-        state->beam.front().scoringContexts.push_back(labelScorer->getInitialSegmentScoringContext(handle));
+        state->beam.front().scoringContexts.push_back(TRY(labelScorer->getInitialSegmentScoringContext(handle)));
     }
     state->beam.front().currentState = network_->rootState;
     state->beam.front().lmHistory    = languageModel_->startHistory();
@@ -534,7 +534,7 @@ Core::Ref<const LatticeTrace> BatchedTreeLabelsyncBeamSearch::getCommonPrefix(Se
     return Core::Ref<const LatticeTrace>(searcher.rootTrace());
 }
 
-bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
+Core::Expected<bool> BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
     searchStepTime_.start();
 
     /*
@@ -542,8 +542,9 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
      */
     bool anythingChanged = false;
     stepSegments_.clear();
+    Core::Status finalizeStatus;
     forEachSegment<SegmentState>([&](SegmentState& segment) {
-        if (segment.finished or segment.group != group) {
+        if (not finalizeStatus.ok() or segment.finished or segment.group != group) {
             return;
         }
         size_t const outputLengthLimit = maxOutputLength(segment);
@@ -555,7 +556,7 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
                           << outputLengthLimit << " labels (" << maxLabelsPerTimestep_ << " labels per timestep * " << numInputs
                           << " inputs = " << static_cast<size_t>(std::ceil(std::max(maxLabelsPerTimestep_ * numInputs, 0.0f))) << " rounded up, lower bound " << maxLabelsLowerBound_ << ", upper bound "
                           << (maxLabelsUpperBound_ == static_cast<size_t>(std::numeric_limits<int>::max()) ? std::string("none") : std::to_string(maxLabelsUpperBound_)) << ")";
-                finalizeAndFinishSegment(segment);
+                finalizeStatus  = finalizeAndFinishSegment(segment);
                 anythingChanged = true;
             }
             // Otherwise wait for more features
@@ -563,12 +564,13 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
         }
         if (std::all_of(segment.beam.begin(), segment.beam.end(), [](LabelHypothesis const& hyp) { return not hyp.isActive; })) {
             log() << "Terminated search of segment " << segment.name << " because all hypotheses reached sentence-end";
-            finalizeAndFinishSegment(segment);
+            finalizeStatus = finalizeAndFinishSegment(segment);
             anythingChanged = true;
             return;
         }
         stepSegments_.push_back(&segment);
     });
+    TRY(finalizeStatus);
 
     /*
      * Scores of the first label scorer: with pipelining, they were requested at the end of the previous step of the
@@ -582,11 +584,11 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
         std::unordered_set<SegmentHandle> scoredSegments(pending->segments.begin(), pending->segments.end());
         stepSegments_.erase(std::remove_if(stepSegments_.begin(), stepSegments_.end(), [&](SegmentState* segment) { return not scoredSegments.contains(segment->handle); }),
                             stepSegments_.end());
-        firstScoreAccessors = waitForScoring(*pending);
+        firstScoreAccessors = TRY(waitForScoring(*pending));
     }
     else if (not stepSegments_.empty()) {
         collectScoringContexts(stepSegments_, scoringContexts_);
-        firstScoreAccessors = getScoreAccessors(0ul, scoringContexts_);
+        firstScoreAccessors = TRY(getScoreAccessors(0ul, scoringContexts_));
     }
     scoringTimes_.front().stop();
 
@@ -617,16 +619,16 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
         }
         else {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+            scoreAccessors = TRY(getScoreAccessors(scorerIdx, scoringContexts_));
         }
 
         scoreReadoutTimes_[scorerIdx].start();
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-        std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+        std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
         for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
             if (scoreAccessors[accessorIdx]) {
-                denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
             }
         }
         scoreReadoutTimes_[scorerIdx].stop();
@@ -647,7 +649,7 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
             {
                 // Lazily computing label scorers do their work here
                 Core::StopWatch::Scope readoutTimer(buffers.scoreReadoutTimes[scorerIdx]);
-                scoreExtensions(segment, scorerIdx, scoreAccessors, denseScoreSpans, scoreTimes);
+                scoreExtensions(segment, scorerIdx, scoreAccessors, scoreSpans, scoreTimes);
             }
             if (segment.withinWordExtensions.empty()) {
                 segment.stepFailed = true;
@@ -709,17 +711,18 @@ bool BatchedTreeLabelsyncBeamSearch::decodeGroupStep(size_t group) {
     /*
      * Create new beams from surviving extensions. Segments that can't make progress anymore are finalized.
      */
-    parallelForSegments(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
-        if (not segment.stepFailed) {
-            createNewBeam(segment, threadBuffers_[threadIdx]);
+    TRY(parallelForSegmentsWithStatus(stepSegments_, [&](SegmentState& segment, size_t threadIdx) {
+        if (segment.stepFailed) {
+            return Core::Status();
         }
-    });
+        return createNewBeam(segment, threadBuffers_[threadIdx]);
+    }));
     for (auto* segment : stepSegments_) {
         if (segment->stepFailed) {
             // The segment can't make progress in this step. If no more features were expected when its contexts were
             // scored, this won't change anymore.
             if (segment->noMoreFeaturesWhenScored) {
-                finalizeAndFinishSegment(*segment);
+                TRY(finalizeAndFinishSegment(*segment));
                 anythingChanged = true;
             }
             continue;
@@ -823,7 +826,7 @@ void BatchedTreeLabelsyncBeamSearch::startNextScoring(size_t group) {
 void BatchedTreeLabelsyncBeamSearch::scoreExtensions(SegmentState&                                           segment,
                                                      size_t                                                  scorerIdx,
                                                      std::vector<std::optional<Nn::ScoreAccessorRef>> const& scoreAccessors,
-                                                     std::vector<std::optional<Nn::DenseScoreSpan>> const&   denseScoreSpans,
+                                                     std::vector<std::optional<Nn::ScoreSpan>> const&        scoreSpans,
                                                      std::vector<Nn::TimeframeIndex> const&                  scoreTimes) {
     auto const& labelScorer = labelScorers_[scorerIdx];
     auto const& beam        = segment.beam;
@@ -842,7 +845,7 @@ void BatchedTreeLabelsyncBeamSearch::scoreExtensions(SegmentState&              
             }
 
             auto const& scoreAccessor = scoreAccessors[contextMap[hypIndex]];
-            auto const& denseScores   = denseScoreSpans[contextMap[hypIndex]];
+            auto const& scoreSpan     = scoreSpans[contextMap[hypIndex]];
             auto        scoreTime     = scoreTimes[contextMap[hypIndex]];
 
             if (not scoreAccessor) {
@@ -866,9 +869,7 @@ void BatchedTreeLabelsyncBeamSearch::scoreExtensions(SegmentState&              
                 auto extScore = hyp.score;
                 auto extTime  = hyp.trace->time;
                 if (labelScorer->scoresTransition(transitionType)) {
-                    extScore += (denseScores and tokenIdx < denseScores->size())
-                                        ? (*denseScores)[tokenIdx]
-                                        : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                    extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
                     extTime = std::max(extTime, scoreTime);
                 }
 
@@ -897,10 +898,8 @@ void BatchedTreeLabelsyncBeamSearch::scoreExtensions(SegmentState&              
             auto const& scoreAccessor = scoreAccessors[contextMap[ext.baseHypIndex]];
 
             if (scoreAccessor) {
-                auto const& denseScores = denseScoreSpans[contextMap[ext.baseHypIndex]];
-                ext.score += (denseScores and ext.nextToken < denseScores->size())
-                                     ? (*denseScores)[ext.nextToken]
-                                     : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+                auto const& scoreSpan = scoreSpans[contextMap[ext.baseHypIndex]];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextMap[ext.baseHypIndex]]);
             }
             else {
@@ -911,7 +910,7 @@ void BatchedTreeLabelsyncBeamSearch::scoreExtensions(SegmentState&              
     }
 }
 
-void BatchedTreeLabelsyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
+Core::Status BatchedTreeLabelsyncBeamSearch::createNewBeam(SegmentState& segment, ThreadBuffers& buffers) {
     auto& beam              = segment.beam;
     auto& newBeam           = segment.newBeam;
     auto& wordEndExtensions = segment.wordEndExtensions;
@@ -935,10 +934,10 @@ void BatchedTreeLabelsyncBeamSearch::createNewBeam(SegmentState& segment, Thread
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         newScoringContexts.reserve(labelScorers_.size());
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(
                     baseHyp.scoringContexts[scorerIdx],
                     extension.nextToken,
-                    extension.transitionType));
+                    extension.transitionType)));
         }
         newBeam.push_back({baseHyp, extension, newScoringContexts, lengthNormScale_});
     }
@@ -1011,7 +1010,7 @@ void BatchedTreeLabelsyncBeamSearch::createNewBeam(SegmentState& segment, Thread
                 }
                 auto& scoreAccessor = wordEndScoreAccessors[scorerIdx];
                 if (not scoreAccessor) {
-                    auto fetched = getScoreAccessor(scorerIdx, hyp.scoringContexts[scorerIdx]);
+                    auto fetched = TRY(getScoreAccessor(scorerIdx, hyp.scoringContexts[scorerIdx]));
                     if (not fetched) {
                         continue;
                     }
@@ -1292,14 +1291,16 @@ void BatchedTreeLabelsyncBeamSearch::createNewBeam(SegmentState& segment, Thread
             stepwiseStatisticsChannel_ << Core::XmlFull("worst-active-hyp-normalized-score", worstActiveHyp->scaledScore) + Core::XmlAttribute("segment", segment.name);
         }
     }
+    return Core::Status();
 }
 
-void BatchedTreeLabelsyncBeamSearch::finalizeAndFinishSegment(SegmentState& segment) {
+Core::Status BatchedTreeLabelsyncBeamSearch::finalizeAndFinishSegment(SegmentState& segment) {
     {
         Core::StopWatch::Scope finalizeTimer(finalizeTime_);
-        finalizeHypotheses(segment);
+        TRY(finalizeHypotheses(segment));
     }
     finishSegmentSearch(segment);
+    return Core::Status();
 }
 
 void BatchedTreeLabelsyncBeamSearch::releaseSegmentState(SegmentStateBase& segmentBase) {
@@ -1464,9 +1465,12 @@ void BatchedTreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     }
 
     if (not histogramPruningEnabled_ and hypotheses.size() > pruningParams.maxBeamSize) {
-        // Plain max beam size pruning: keep exactly the maxBeamSize best hypotheses
-        std::nth_element(hypotheses.begin(), hypotheses.begin() + pruningParams.maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); });
-        hypotheses.resize(pruningParams.maxBeamSize);
+        // Plain max beam size pruning: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        hypotheses.erase(std::remove_if(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) { return isInfinite(hyp.score); }), hypotheses.end());
+        if (hypotheses.size() > pruningParams.maxBeamSize) {
+            std::nth_element(hypotheses.begin(), hypotheses.begin() + pruningParams.maxBeamSize, hypotheses.end(), [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); });
+            hypotheses.resize(pruningParams.maxBeamSize);
+        }
     }
 
     // Find ranges for score histogram and setting absolute threshold
@@ -1475,7 +1479,7 @@ void BatchedTreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
     size_t numFiniteScoreHyps = 0ul;
 
     for (auto const& hyp : hypotheses) {
-        if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+        if (isInfinite(hyp.score)) {
             continue;
         }
         ++numFiniteScoreHyps;
@@ -1505,9 +1509,8 @@ void BatchedTreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         if (hypotheses.size() > pruningParams.maxBeamSize) {
             if (numFiniteScoreHyps < hypotheses.size()) {
                 // Move the hyps with finite score to the front so that only hyps with non-finite score are cut off
-                // (the order among the equal finite scores does not matter)
-                std::partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
-                    return not(Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max);
+                std::stable_partition(hypotheses.begin(), hypotheses.end(), [](auto const& hyp) {
+                    return not isInfinite(hyp.score);
                 });
             }
             hypotheses.resize(std::min(pruningParams.maxBeamSize, numFiniteScoreHyps));
@@ -1528,7 +1531,7 @@ void BatchedTreeLabelsyncBeamSearch::scorePruning(std::vector<Element>& hypothes
         scoreHistogram.setLimits(lowerScore, upperScore);
 
         for (auto const& hyp : hypotheses) {
-            if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+            if (isInfinite(hyp.score)) {
                 continue;
             }
             scoreHistogram += hyp.pruningScore();
@@ -1561,20 +1564,24 @@ void BatchedTreeLabelsyncBeamSearch::separateScorePruning(
         return;
     }
 
-    if (not histogramPruningEnabled_) {
-        // Plain max beam size pruning: keep exactly the maxBeamSize best elements of each pool
-        auto   byScore   = [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); };
-        size_t numActive = std::partition(hypotheses.begin(), hypotheses.end(), [](auto const& element) { return element.isActive; }) - hypotheses.begin();
-        if (hypotheses.size() - numActive > terminatedPruningParams.maxBeamSize) {
-            auto keepEnd = hypotheses.begin() + numActive + terminatedPruningParams.maxBeamSize;
-            std::nth_element(hypotheses.begin() + numActive, keepEnd, hypotheses.end(), byScore);
-            hypotheses.erase(keepEnd, hypotheses.end());
-        }
-        if (numActive > activePruningParams.maxBeamSize) {
-            auto keepEnd = hypotheses.begin() + activePruningParams.maxBeamSize;
-            std::nth_element(hypotheses.begin(), keepEnd, hypotheses.begin() + numActive, byScore);
-            hypotheses.erase(keepEnd, hypotheses.begin() + numActive);
-        }
+    if (not histogramPruningEnabled_ and hypotheses.size() > std::min(activePruningParams.maxBeamSize, terminatedPruningParams.maxBeamSize)) {
+        // Plain max beam size pruning per pool: drop non-finite scores (as histogram pruning does), then keep exactly the maxBeamSize best
+        auto byScore = [](auto const& a, auto const& b) { return a.pruningScore() < b.pruningScore(); };
+        auto cut     = [&byScore](auto begin, auto end, size_t maxBeamSize) {
+            if (static_cast<size_t>(end - begin) <= maxBeamSize) {
+                return end;
+            }
+            end = std::remove_if(begin, end, [](auto const& element) { return isInfinite(element.score); });
+            if (static_cast<size_t>(end - begin) > maxBeamSize) {
+                std::nth_element(begin, begin + maxBeamSize, end, byScore);
+                end = begin + maxBeamSize;
+            }
+            return end;
+        };
+        auto activeEnd = std::partition(hypotheses.begin(), hypotheses.end(), [](auto const& element) { return element.isActive; });
+        // Terminated pool first, so that activeEnd stays valid
+        hypotheses.erase(cut(activeEnd, hypotheses.end(), terminatedPruningParams.maxBeamSize), hypotheses.end());
+        hypotheses.erase(cut(hypotheses.begin(), activeEnd, activePruningParams.maxBeamSize), activeEnd);
     }
 
     static constexpr size_t activeIdx     = 0ul;
@@ -1597,7 +1604,7 @@ void BatchedTreeLabelsyncBeamSearch::separateScorePruning(
         size_t const poolIdx = hyp.isActive ? activeIdx : terminatedIdx;
         ++numElements[poolIdx];
 
-        if (Math::isinf(hyp.score) or hyp.score >= Core::Type<Score>::max) {
+        if (isInfinite(hyp.score)) {
             continue;
         }
 
@@ -1651,8 +1658,7 @@ void BatchedTreeLabelsyncBeamSearch::separateScorePruning(
 
                 for (auto const& hyp : hypotheses) {
                     if (hyp.isActive == active and
-                        not Math::isinf(hyp.score) and
-                        hyp.score < Core::Type<Score>::max) {
+                        not isInfinite(hyp.score)) {
                         *histograms[poolIdx] += hyp.pruningScore();
                     }
                 }
@@ -1829,7 +1835,7 @@ void BatchedTreeLabelsyncBeamSearch::createSuccessorLookups() {
     stateExitsOffset_[numStates]      = stateExits_.size();
 }
 
-void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
+Core::Status BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
     auto& beam                 = segment.beam;
     auto& newBeam              = segment.newBeam;
     auto& withinWordExtensions = segment.withinWordExtensions;
@@ -1846,7 +1852,7 @@ void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
 
     if (not newBeam.empty()) {
         beam.swap(newBeam);
-        return;
+        return Core::Status();
     }
     warning() << "No terminated hypothesis at the end of segment " << segment.name;
 
@@ -1873,7 +1879,7 @@ void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
             newBeam.front().trace->pronunciation = nullptr;
             newBeam.front().trace->predecessor   = Core::ref(new LatticeTrace(0, {0, 0}, {}));
             beam.swap(newBeam);
-            return;
+            return Core::Status();
         }
     }
 
@@ -1902,14 +1908,15 @@ void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
         }
 
         finalizeScoringTime_.start();
-        auto scoreAccessors = getScoreAccessors(scorerIdx, scoringContexts_);
+        auto scoreAccessorsResult = getScoreAccessors(scorerIdx, scoringContexts_);
         finalizeScoringTime_.stop();
-        std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-        std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+        ScoreAccessors scoreAccessors = TRY(std::move(scoreAccessorsResult));
+        std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+        std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
         for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
             if (scoreAccessors[accessorIdx]) {
-                denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
             }
         }
 
@@ -1918,12 +1925,7 @@ void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
                 continue;
             }
             auto& ext = withinWordExtensions[extensionIdx];
-            if (denseScoreSpans[extensionIdx] and sentenceEndLabelIndex_ < denseScoreSpans[extensionIdx]->size()) {
-                ext.score += (*denseScoreSpans[extensionIdx])[sentenceEndLabelIndex_];
-            }
-            else {
-                ext.score += (*scoreAccessors[extensionIdx])->getScore(ext.transitionType, sentenceEndLabelIndex_);
-            }
+            ext.score += Nn::lookupScore(scoreSpans[extensionIdx], *scoreAccessors[extensionIdx], ext.transitionType, sentenceEndLabelIndex_);
             ext.timeframe = std::max(ext.timeframe, scoreTimes[extensionIdx]);
         }
     }
@@ -1960,6 +1962,7 @@ void BatchedTreeLabelsyncBeamSearch::finalizeHypotheses(SegmentState& segment) {
     }
 
     beam.swap(tempHypotheses);
+    return Core::Status();
 }
 
 }  // namespace Search

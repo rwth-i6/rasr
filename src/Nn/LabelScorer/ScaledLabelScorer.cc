@@ -32,24 +32,14 @@ public:
         return base_->getScore(transitionType, labelIndex) * scale_;
     }
 
-    std::optional<DenseScoreSpan> getDenseScores() const override {
-        auto denseScores = base_->getDenseScores();
-        if (scale_ == 1.0 or not denseScores) {
-            return denseScores;
+    std::optional<ScoreSpan> getScores() const override {
+        auto scoreSpan = base_->getScores();
+        if (scale_ == 1.0 or not scoreSpan) {
+            return scoreSpan;
         }
 
-        for (auto& term : denseScores->terms) {
-            term.scale *= scale_;
-        }
-        return denseScores;
-    }
-
-    std::optional<SparseScoreSpan> getSparseScores() const override {
-        auto sparseScores = base_->getSparseScores();
-        if (sparseScores) {
-            sparseScores->scale *= scale_;
-        }
-        return sparseScores;
+        scoreSpan->scale(scale_);
+        return scoreSpan;
     }
 
     TimeframeIndex getTime() const override {
@@ -98,15 +88,15 @@ void ScaledLabelScorer::resetStatistics() {
     scorer_->resetStatistics();
 }
 
-void ScaledLabelScorer::signalNoMoreFeatures() {
-    scorer_->signalNoMoreFeatures();
+Core::Status ScaledLabelScorer::signalNoMoreFeatures() {
+    return scorer_->signalNoMoreFeatures();
 }
 
-ScoringContextRef ScaledLabelScorer::getInitialScoringContext() {
+Core::Expected<ScoringContextRef> ScaledLabelScorer::getInitialScoringContext() {
     return scorer_->getInitialScoringContext();
 }
 
-ScoringContextRef ScaledLabelScorer::extendedScoringContext(ScoringContextRef context, LabelIndex nextToken, TransitionType transitionType) {
+Core::Expected<ScoringContextRef> ScaledLabelScorer::extendedScoringContext(ScoringContextRef context, LabelIndex nextToken, TransitionType transitionType) {
     return scorer_->extendedScoringContext(context, nextToken, transitionType);
 }
 
@@ -114,35 +104,34 @@ void ScaledLabelScorer::cleanupCaches(Core::CollapsedVector<ScoringContextRef> c
     scorer_->cleanupCaches(activeContexts);
 }
 
-void ScaledLabelScorer::addInput(DataView const& input) {
-    scorer_->addInput(input);
+Core::Status ScaledLabelScorer::addInput(DataView const& input) {
+    return scorer_->addInput(input);
 }
 
-void ScaledLabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
-    scorer_->addInputs(input, nTimesteps);
+Core::Status ScaledLabelScorer::addInputs(DataView const& input, size_t nTimesteps) {
+    return scorer_->addInputs(input, nTimesteps);
 }
 
 void ScaledLabelScorer::reset() {
     scorer_->reset();
 }
 
-std::optional<ScoreAccessorRef> ScaledLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
-    auto subAccessor = scorer_->getScoreAccessor(scoringContext);
-    if (subAccessor) {
-        return Core::ref(new ScaledScoreAccessor(*subAccessor, scale_));
+Core::Expected<std::optional<ScoreAccessorRef>> ScaledLabelScorer::getScoreAccessor(ScoringContextRef scoringContext) {
+    std::optional<ScoreAccessorRef> scoreAccessor = TRY(scorer_->getScoreAccessor(scoringContext));
+    if (scoreAccessor) {
+        scoreAccessor = Core::ref(new ScaledScoreAccessor(*scoreAccessor, scale_));
     }
-    return {};
+    return scoreAccessor;
 }
 
-std::vector<std::optional<ScoreAccessorRef>> ScaledLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
-    auto                                         subAccessors = scorer_->getScoreAccessors(scoringContexts);
-    std::vector<std::optional<ScoreAccessorRef>> result(subAccessors.size(), std::nullopt);
-    for (size_t i = 0ul; i < subAccessors.size(); ++i) {
-        if (subAccessors[i]) {
-            result[i] = Core::ref(new ScaledScoreAccessor(*subAccessors[i], scale_));
+Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> ScaledLabelScorer::getScoreAccessors(std::vector<ScoringContextRef> const& scoringContexts) {
+    std::vector<std::optional<ScoreAccessorRef>> scoreAccessors = TRY(scorer_->getScoreAccessors(scoringContexts));
+    for (auto& scoreAccessor : scoreAccessors) {
+        if (scoreAccessor) {
+            scoreAccessor = Core::ref(new ScaledScoreAccessor(*scoreAccessor, scale_));
         }
     }
-    return result;
+    return scoreAccessors;
 }
 
 bool ScaledLabelScorer::supportsMultipleSegments() const {
@@ -157,20 +146,20 @@ void ScaledLabelScorer::removeSegment(SegmentId segment) {
     scorer_->removeSegment(segment);
 }
 
-void ScaledLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
-    scorer_->signalNoMoreSegmentFeatures(segment);
+Core::Status ScaledLabelScorer::signalNoMoreSegmentFeatures(SegmentId segment) {
+    return scorer_->signalNoMoreSegmentFeatures(segment);
 }
 
-ScoringContextRef ScaledLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
+Core::Expected<ScoringContextRef> ScaledLabelScorer::getInitialSegmentScoringContext(SegmentId segment) {
     return scorer_->getInitialSegmentScoringContext(segment);
 }
 
-void ScaledLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
-    scorer_->addSegmentInput(segment, input);
+Core::Status ScaledLabelScorer::addSegmentInput(SegmentId segment, DataView const& input) {
+    return scorer_->addSegmentInput(segment, input);
 }
 
-void ScaledLabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
-    scorer_->addSegmentInputs(segment, input, nTimesteps);
+Core::Status ScaledLabelScorer::addSegmentInputs(SegmentId segment, DataView const& input, size_t nTimesteps) {
+    return scorer_->addSegmentInputs(segment, input, nTimesteps);
 }
 
 }  // namespace Nn

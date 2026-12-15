@@ -16,6 +16,7 @@
 #ifndef PREFIX_SPEECH_LM_ONNX_LABEL_SCORER_HH
 #define PREFIX_SPEECH_LM_ONNX_LABEL_SCORER_HH
 
+#include <optional>
 #include <unordered_map>
 
 #include <Core/FIFOCache.hh>
@@ -67,6 +68,8 @@ typedef Core::Ref<PrefixSpeechLmScoringContext const> PrefixSpeechLmScoringConte
  * before scoring hypothesis tokens one-by-one as usual.
  *
  * The prompts are given either as text, which is tokenized with the configured tokenizer, or directly as token ids.
+ * They can be overridden at runtime with `setInitialPrompt` / `setSuffixPrompt`, e.g. to use a different prompt for
+ * each segment.
  *
  * The LabelScorer requires two ONNX models, one which takes the prompts and encoder states
  * to produce the initial states and score distribution and one which takes a new token and
@@ -82,6 +85,12 @@ public:
 
     Core::Expected<ScoringContextRef> getInitialScoringContext() override;
     Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+
+    // Override the configured initial / suffix prompt (token ids); `std::nullopt` restores the configured one.
+    // The override is used from the next prefill on, i.e. from the next segment, or for the current one if its
+    // features haven't been scored yet, and is kept until it is replaced.
+    Core::Status setInitialPrompt(std::optional<std::vector<s32>> const& prompt);
+    Core::Status setSuffixPrompt(std::optional<std::vector<s32>> const& prompt);
 
 protected:
     void resetInternal() override;
@@ -111,6 +120,10 @@ private:
     bool             silenceUpdatesHistory_;
     bool             loopUpdatesHistory_;
     size_t           maxBatchSize_;
+
+    // Prompts that override the configured ones, if set
+    std::optional<std::vector<s32>> initialPromptOverride_;
+    std::optional<std::vector<s32>> suffixPromptOverride_;
 
     std::shared_ptr<Onnx::Model> initializerOnnxModel_;
     std::shared_ptr<Onnx::Model> stepOnnxModel_;

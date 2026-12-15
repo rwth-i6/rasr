@@ -1289,6 +1289,19 @@ The prompts are given either as text or directly as token ids:
 * ``tokenizer.*`` : configuration of the tokenizer, only needed if a text prompt is set. Note that special tokens
   added by the tokenizer itself (e.g. ``add-special-tokens-on-encode`` of the ``huggingface`` tokenizer) are
   inserted into each prompt separately.
+
+The configured prompts can be overridden from Python, e.g. to use a different instruction for each segment:
+
+.. code-block:: python
+
+    lm = search.model_combination().label_scorer().label_scorer()  # the scorer inside the ScaledLabelScorer
+    lm.set_suffix_prompt([3167, 3114, 279, ...])  # token ids; set_initial_prompt for the initial prompt
+    traceback = search.recognize_segment(features)
+    lm.set_suffix_prompt(None)  # back to the configured prompt
+
+Call ``set_initial_prompt`` / ``set_suffix_prompt`` before passing the features of a segment. The override is kept
+for the following segments until it is replaced.
+
 * ``state-manager.type`` : as for ``state-managed-onnx``, typically one of the ``transformer*`` variants. ``lstm``
   works for recurrent decoders whose states have no time axis; the step model then can't take ``prefix-length``.
 * ``blank-updates-history`` / ``silence-updates-history`` / ``loop-updates-history`` (bool): as above. Default ``false``.

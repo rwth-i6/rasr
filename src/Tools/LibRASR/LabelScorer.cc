@@ -26,6 +26,9 @@
 #include <Nn/LabelScorer/ScaledLabelScorer.hh>
 #include <Nn/Module.hh>
 #include <Python/LabelScorer.hh>
+#ifdef MODULE_ONNX
+#include <Nn/LabelScorer/PrefixSpeechLmOnnxLabelScorer.hh>
+#endif
 
 #include "Errors.hh"
 
@@ -220,4 +223,32 @@ void bindLabelScorer(py::module_& module) {
             py::arg("index") = 0ul,
             py::return_value_policy::reference_internal,
             "Return the wrapped sub-scorer.");
+
+    pyScaledLabelScorer.def(
+            "label_scorer",
+            &Nn::ScaledLabelScorer::labelScorer,
+            "Return the label scorer that is scaled, e.g. to access functions of a specific label scorer type.");
+
+#ifdef MODULE_ONNX
+    py::class_<Nn::PrefixSpeechLmOnnxLabelScorer, Nn::LabelScorer, Core::Ref<Nn::PrefixSpeechLmOnnxLabelScorer>> pyPrefixSpeechLmOnnxLabelScorer(
+            module,
+            "PrefixSpeechLmOnnxLabelScorer",
+            "Label scorer for prefix speech LMs (`prefix-speech-lm-onnx`).");
+
+    pyPrefixSpeechLmOnnxLabelScorer.def(
+            "set_initial_prompt",
+            [](Nn::PrefixSpeechLmOnnxLabelScorer& self, std::optional<std::vector<s32>> const& prompt) { throwOnError(self.setInitialPrompt(prompt)); },
+            py::arg("prompt"),
+            "Override the configured initial prompt (list of token ids before the speech embeddings); `None` restores the\n"
+            "configured one. Call it before passing the features of a segment, e.g. before `recognize_segment`; the override is\n"
+            "kept for the following segments until it is replaced.");
+
+    pyPrefixSpeechLmOnnxLabelScorer.def(
+            "set_suffix_prompt",
+            [](Nn::PrefixSpeechLmOnnxLabelScorer& self, std::optional<std::vector<s32>> const& prompt) { throwOnError(self.setSuffixPrompt(prompt)); },
+            py::arg("prompt"),
+            "Override the configured suffix prompt (list of token ids after the speech embeddings); `None` restores the\n"
+            "configured one. Call it before passing the features of a segment, e.g. before `recognize_segment`; the override is\n"
+            "kept for the following segments until it is replaced.");
+#endif
 }

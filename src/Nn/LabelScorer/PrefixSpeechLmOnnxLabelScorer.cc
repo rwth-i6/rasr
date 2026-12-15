@@ -321,6 +321,22 @@ Core::Expected<ScoringContextRef> PrefixSpeechLmOnnxLabelScorer::extendedScoring
     return Core::ref(new PrefixSpeechLmScoringContext(std::move(labelSeq), context));
 }
 
+Core::Status PrefixSpeechLmOnnxLabelScorer::setInitialPrompt(std::optional<std::vector<s32>> const& prompt) {
+    if (prompt and not prompt->empty() and initializerInitialPromptName_.empty()) {
+        return Core::Status(Core::StatusCode::InvalidArgument, "An initial prompt was given but the initializer model has no `initial-prompt` input");
+    }
+    initialPromptOverride_ = prompt;
+    return Core::Status();
+}
+
+Core::Status PrefixSpeechLmOnnxLabelScorer::setSuffixPrompt(std::optional<std::vector<s32>> const& prompt) {
+    if (prompt and not prompt->empty() and initializerSuffixPromptName_.empty()) {
+        return Core::Status(Core::StatusCode::InvalidArgument, "A suffix prompt was given but the initializer model has no `suffix-prompt` input");
+    }
+    suffixPromptOverride_ = prompt;
+    return Core::Status();
+}
+
 void PrefixSpeechLmOnnxLabelScorer::resetInternal() {
     Precursor::resetInternal();
     initializerSessionTime_.reset();
@@ -537,19 +553,22 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         return Core::Status();
     }
 
+    std::vector<s32> const& initialPrompt = initialPromptOverride_ ? *initialPromptOverride_ : initialPromptLabels_;
+    std::vector<s32> const& suffixPrompt  = suffixPromptOverride_ ? *suffixPromptOverride_ : suffixPromptLabels_;
+
     std::vector<std::pair<std::string, Onnx::Value>> inputs;
 
     if (initializerInitialPromptName_ != "") {
         inputs.emplace_back(
                 initializerInitialPromptName_,
                 Onnx::Value::create(
-                        initialPromptLabels_.data(),
-                        std::vector<s64>{1l, static_cast<s64>(initialPromptLabels_.size())}));
+                        initialPrompt.data(),
+                        std::vector<s64>{1l, static_cast<s64>(initialPrompt.size())}));
         if (initializerInitialPromptLengthName_ != "") {
             inputs.emplace_back(
                     initializerInitialPromptLengthName_,
                     Onnx::Value::create(
-                            std::vector<s32>{static_cast<s32>(initialPromptLabels_.size())}));
+                            std::vector<s32>{static_cast<s32>(initialPrompt.size())}));
         }
     }
 
@@ -562,13 +581,13 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         inputs.emplace_back(
                 initializerSuffixPromptName_,
                 Onnx::Value::create(
-                        suffixPromptLabels_.data(),
-                        std::vector<s64>{1l, static_cast<s64>(suffixPromptLabels_.size())}));
+                        suffixPrompt.data(),
+                        std::vector<s64>{1l, static_cast<s64>(suffixPrompt.size())}));
         if (initializerSuffixPromptLengthName_ != "") {
             inputs.emplace_back(
                     initializerSuffixPromptLengthName_,
                     Onnx::Value::create(
-                            std::vector<s32>{static_cast<s32>(suffixPromptLabels_.size())}));
+                            std::vector<s32>{static_cast<s32>(suffixPrompt.size())}));
         }
     }
 

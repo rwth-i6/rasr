@@ -4,11 +4,13 @@ Tests for the corpus bindings of librasr. Requires librasr to be importable, e.g
 Run with: python3 src/Test/LibRASR_Corpus.py
 """
 
+import gc
 import os
 import subprocess
 import sys
 import textwrap
 import unittest
+import weakref
 from pathlib import Path
 
 import librasr
@@ -293,6 +295,23 @@ class CorpusTest(unittest.TestCase):
         processor.sign_on(visitor)
         run_corpus(visitor)
         self.assertEqual(calls, ["enter_corpus", "process_speech_segment"])
+
+    def test_accept_does_not_keep_the_visitor_alive(self):
+        # the traversal runs inside accept(): the description must not hold the visitor afterwards
+        config = make_config()
+        config.set_selection("lib-rasr.corpus")
+        corpus = librasr.CorpusDescription(config)
+        visitor = OrderTrackingVisitor(make_config())
+        visitor_ref = weakref.ref(visitor)
+        corpus.accept(visitor)
+        corpus.accept(visitor)
+        self.assertEqual(len(visitor.events), 10)  # both traversals reached the visitor
+        del visitor
+        gc.collect()
+        self.assertIsNone(visitor_ref())
+        second = OrderTrackingVisitor(make_config())
+        corpus.accept(second)  # the description still works with a new visitor
+        self.assertEqual(len(second.events), 5)
 
 
 if __name__ == "__main__":

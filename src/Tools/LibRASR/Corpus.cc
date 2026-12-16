@@ -231,7 +231,7 @@ void bindCorpus(py::module_& m) {
     corpusDescription
             .def(py::init<const Core::Configuration&>(), py::arg("config"))
             .def("file", &Bliss::CorpusDescription::file, py::return_value_policy::reference_internal)
-            .def("accept", &Bliss::CorpusDescription::accept, py::keep_alive<1, 2>(), py::arg("visitor"))
+            .def("accept", &Bliss::CorpusDescription::accept, py::arg("visitor"))
             .def("total_segment_count", &Bliss::CorpusDescription::totalSegmentCount)
             .def_readonly_static("param_filename", &Bliss::CorpusDescription::paramFilename)
             .def_readonly_static("param_allow_empty_whitelist", &Bliss::CorpusDescription::paramAllowEmptyWhitelist)
@@ -310,7 +310,7 @@ void bindCorpus(py::module_& m) {
 
     corpusDescriptionParser
             .def(py::init<const Core::Configuration&>(), py::arg("config"))
-            .def("accept", &Bliss::CorpusDescriptionParser::accept, py::keep_alive<1, 3>(), py::arg("filename"), py::arg("visitor"))
+            .def("accept", &Bliss::CorpusDescriptionParser::accept, py::arg("filename"), py::arg("visitor"))
             .def_readonly_static("param_audio_dir", &Bliss::CorpusDescriptionParser::paramAudioDir)
             .def_readonly_static("param_video_dir", &Bliss::CorpusDescriptionParser::paramVideoDir)
             .def_readonly_static("param_remove_corpus_name_prefix", &Bliss::CorpusDescriptionParser::paramRemoveCorpusNamePrefix)

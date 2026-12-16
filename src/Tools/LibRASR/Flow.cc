@@ -473,6 +473,8 @@ void bindFlow(py::module_& m) {
             .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
             .def("get_data", &getData<Flow::DataSource>, py::arg("port"), getDataDoc);
 
+    // DataSource::convert is not bound: Feature(data) does the same conversion (nothing overrides convert) and raises
+    // TypeError for other data, where convert logs an error and fails.
     py::class_<Speech::DataSource, Flow::DataSource>(m, "DataSource")
             .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
             .def("initialize", &Speech::DataSource::initialize, py::arg("segment"))
@@ -482,11 +484,6 @@ void bindFlow(py::module_& m) {
                     "get_feature", [](Speech::DataSource& self) { return getFeature(self, self.mainPortId()); },
                     "get_feature on the main port.")
             .def("consume_data", static_cast<bool (Speech::DataSource::*)()>(&Speech::DataSource::getData))
-            .def("convert", [](Speech::DataSource& self, Flow::DataPtr<Flow::Timestamp> data) -> py::object {
-                Core::Ref<Speech::Feature> feature;
-                if (!self.convert(data, feature))
-                    return py::none();
-                return py::cast(feature); }, py::arg("data").none(false))
             .def("main_port_id", &Speech::DataSource::mainPortId)
             .def("num_frames", &Speech::DataSource::nFrames, py::return_value_policy::reference_internal)
             .def("real_time", &Speech::DataSource::realTime)

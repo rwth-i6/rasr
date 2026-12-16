@@ -537,6 +537,12 @@ class FlowTest(unittest.TestCase):
                 feature.take(data)
         self.assertEqual([list(stream) for stream in feature], [[1.0]])  # unchanged
 
+    def test_data_source_convert_is_not_bound(self):
+        # Feature(data) covers it; see the comment in Flow.cc
+        self.assertFalse(hasattr(librasr.DataSource, "convert"))
+        with self.assertRaises(TypeError):
+            librasr.Feature(librasr.Timestamp(0.0, 1.0))  # where DataSource::convert would log an error and fail
+
     def test_feature_from_aggregate_has_one_stream_per_vector(self):
         aggregate = librasr.AggregateVectorF32([librasr.VectorF32([1.0, 2.0]), librasr.VectorF32([3.0])], 0.5, 0.6)
         taken = librasr.Feature()

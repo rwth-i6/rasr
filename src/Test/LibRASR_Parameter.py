@@ -104,6 +104,15 @@ class ParameterTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid value "f64" for parameter "sample-type"'):
             parameter(config)
 
+    def test_choice_lookup_raises_for_unknown_keys(self):
+        # Core::Choice::operator[] returns IllegalValue (-1) or an empty identifier on a miss
+        choice = InputNode.choice_sample_type
+        self.assertEqual(choice.identifier(choice.value("f32")), "f32")
+        with self.assertRaisesRegex(ValueError, 'invalid identifier "f64"'):
+            choice.value("f64")  # also rejected by param_sample_type, see test_choice
+        with self.assertRaisesRegex(ValueError, "invalid value -1"):
+            choice.identifier(-1)  # Choice::IllegalValue is never a valid value
+
     def test_value_is_read_relative_to_the_selection(self):
         config = librasr.Configuration()
         config.set("*.log.channel", "nil")

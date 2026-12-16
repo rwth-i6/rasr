@@ -120,8 +120,20 @@ void bindParameters(py::module_& m) {
                 self.getValues(values);
                 return values;
             })
-            .def("value", py::overload_cast<const std::string&>(&Core::Choice::operator[], py::const_), py::arg("identifier"))
-            .def("identifier", py::overload_cast<const Core::Choice::Value&>(&Core::Choice::operator[], py::const_), py::return_value_policy::reference_internal, py::arg("value"));
+            .def("value", [](const Core::Choice& self, const std::string& identifier) {
+                        // Choice::operator[] returns IllegalValue for an unknown identifier
+                        Core::Choice::Value value = self[identifier];
+                        if (value == Core::Choice::IllegalValue) {
+                            throw py::value_error("invalid identifier \"" + identifier + "\" for this choice");
+                        }
+                        return value; }, py::arg("identifier"), "The value of `identifier`. Raises ValueError if it is not an identifier of this choice.")
+            .def("identifier", [](const Core::Choice& self, Core::Choice::Value value) {
+                        // Choice::operator[] returns an empty identifier for an unknown value
+                        const std::string& identifier = self[value];
+                        if (identifier == Core::Choice::IllegalIdentifier) {
+                            throw py::value_error("invalid value " + std::to_string(value) + " for this choice");
+                        }
+                        return identifier; }, py::arg("value"), "The identifier of `value`. Raises ValueError if it is not a value of this choice.");
 
     bindScalarParameter<Core::ParameterBool>(m, "ParameterBool", identity<Core::ParameterBool>);
     bindScalarParameter<Core::ParameterInt>(m, "ParameterInt", identity<Core::ParameterInt>);

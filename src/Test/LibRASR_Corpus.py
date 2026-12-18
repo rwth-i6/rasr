@@ -149,6 +149,21 @@ class CorpusTest(unittest.TestCase):
         self.assertEqual(recording.level(), 1)
         self.assertEqual(corpus.level(), 0)
 
+    def test_invalid_entity_arguments_raise(self):
+        corpus = librasr.Corpus(None)
+        for name in ("a/", "/a", "ANONYMOUS"):
+            with self.assertRaises(ValueError, msg=name):
+                corpus.set_name(name)
+        corpus.reserve_name("r")
+        with self.assertRaises(ValueError):
+            corpus.reserve_name("r")
+        with self.assertRaises(TypeError):
+            librasr.Recording(None)
+        with self.assertRaises(TypeError):
+            librasr.Segment(librasr.Segment.Type.type_speech, None)
+        with self.assertRaises(TypeError):
+            librasr.SpeechSegment(None)
+
     def test_set_orth_accepts_unnormalized_text(self):
         # Aborted the interpreter at d0bf57fe: the setters required pre-normalized whitespace.
         result = run_isolated(

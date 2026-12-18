@@ -175,7 +175,20 @@ void bindCorpus(py::module_& m) {
             .def("set_parent", &Bliss::NamedCorpusEntity::setParent, py::keep_alive<1, 2>(), py::arg("parent"))
             .def("name", &Bliss::NamedCorpusEntity::name, py::return_value_policy::reference_internal)
             .def("full_name", &Bliss::NamedCorpusEntity::fullName)
-            .def("set_name", &Bliss::NamedCorpusEntity::setName, py::arg("name"))
+            .def(
+                    "set_name",
+                    [](Bliss::NamedCorpusEntity& self, const std::string& name) {
+                        // NamedCorpusEntity::setName requires both and aborts otherwise. "ANONYMOUS" is the value of the
+                        // private NamedCorpusEntity::anonymous, the name of an unnamed entity.
+                        if (name == "ANONYMOUS") {
+                            throw py::value_error("set_name: ANONYMOUS is reserved for unnamed entities");
+                        }
+                        if (!name.empty() && (name.front() == '/' || name.back() == '/')) {
+                            throw py::value_error("set_name: a name must not start or end with '/'");
+                        }
+                        self.setName(name);
+                    },
+                    py::arg("name"), "Raises ValueError for \"ANONYMOUS\" or a name that starts or ends with '/'.")
             .def("set_remove_prefix", &Bliss::NamedCorpusEntity::setRemovePrefix, py::arg("prefix"))
             .def("is_anonymous", &Bliss::NamedCorpusEntity::isAnonymous);
 
@@ -190,7 +203,15 @@ void bindCorpus(py::module_& m) {
 
     parentEntity
             .def("is_name_reserved", &Bliss::ParentEntity::isNameReserved, py::arg("name"))
-            .def("reserve_name", &Bliss::ParentEntity::reserveName, py::arg("name"));
+            .def(
+                    "reserve_name",
+                    [](Bliss::ParentEntity& self, const std::string& name) {
+                        if (self.isNameReserved(name)) {
+                            throw py::value_error("reserve_name: the name '" + name + "' is already reserved");
+                        }
+                        self.reserveName(name);
+                    },
+                    py::arg("name"), "Raises ValueError if the name is already reserved.");
 
     corpusSection
             .def(py::init<Bliss::CorpusSection*>(), py::keep_alive<1, 2>(), py::arg("parent"))
@@ -205,7 +226,7 @@ void bindCorpus(py::module_& m) {
             .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>(), py::arg("parent"));
 
     recording
-            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>(), py::arg("corpus"))
+            .def(py::init<Bliss::Corpus*>(), py::keep_alive<1, 2>(), py::arg("corpus").none(false))
             .def("audio", &Bliss::Recording::audio, py::return_value_policy::reference_internal)
             .def("set_audio", &Bliss::Recording::setAudio, py::arg("audio"))
             .def("video", &Bliss::Recording::video, py::return_value_policy::reference_internal)
@@ -214,7 +235,7 @@ void bindCorpus(py::module_& m) {
             .def("set_duration", &Bliss::Recording::setDuration, py::arg("duration"));
 
     segment
-            .def(py::init<Bliss::Segment::Type, Bliss::Recording*>(), py::keep_alive<1, 3>(), py::arg("type"), py::arg("recording"))
+            .def(py::init<Bliss::Segment::Type, Bliss::Recording*>(), py::keep_alive<1, 3>(), py::arg("type"), py::arg("recording").none(false))
             .def("recording", &Bliss::Segment::recording, py::return_value_policy::reference_internal)
             .def("set_recording", &Bliss::Segment::setRecording, py::keep_alive<1, 2>(), py::arg("recording"))
             .def("parent", &Bliss::Segment::parent, py::return_value_policy::reference_internal)
@@ -231,7 +252,7 @@ void bindCorpus(py::module_& m) {
             .def("accept", &Bliss::Segment::accept, py::arg("visitor"));
 
     speechSegment
-            .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>(), py::arg("recording"))
+            .def(py::init<Bliss::Recording*>(), py::keep_alive<1, 2>(), py::arg("recording").none(false))
             .def("orth", &Bliss::SpeechSegment::orth, py::return_value_policy::reference_internal)
             .def("set_orth", [](Bliss::SpeechSegment& self, const std::string& o) { self.setOrth(Bliss::Orthography::fromRaw(o).str()); }, py::arg("orth"))
             .def("left_context_orth", &Bliss::SpeechSegment::leftContextOrth, py::return_value_policy::reference_internal)

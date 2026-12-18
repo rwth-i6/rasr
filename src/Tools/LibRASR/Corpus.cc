@@ -314,7 +314,7 @@ void bindCorpus(py::module_& m) {
             .def_readonly_static("param_audio_dir", &Bliss::CorpusDescriptionParser::paramAudioDir)
             .def_readonly_static("param_video_dir", &Bliss::CorpusDescriptionParser::paramVideoDir)
             .def_readonly_static("param_remove_corpus_name_prefix", &Bliss::CorpusDescriptionParser::paramRemoveCorpusNamePrefix)
-            .def_readonly_static("param_captialize_transcriptions", &Bliss::CorpusDescriptionParser::paramCaptializeTranscriptions)
+            .def_readonly_static("param_capitalize_transcriptions", &Bliss::CorpusDescriptionParser::paramCaptializeTranscriptions)
             .def_readonly_static("param_gemenize_transcriptions", &Bliss::CorpusDescriptionParser::paramGemenizeTranscriptions)
             .def_readonly_static("param_progress", &Bliss::CorpusDescriptionParser::paramProgress);
 

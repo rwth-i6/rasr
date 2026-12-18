@@ -264,13 +264,36 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulOnnxLabelSc
      * Identify unique scoring contexts that still need session runs
      */
     contextPreparationTime_.start();
+    ResolvedStateMap                                                                           resolvedStates;
+    ResolvedScoreMap                                                                           resolvedScores;
     std::unordered_set<OnnxHiddenStateScoringContextRef, ScoringContextHash, ScoringContextEq> uniqueUncachedScoringContexts;
 
     for (auto const& scoringContext : scoringContexts) {
         // We need to finalize all scoring contexts before using them for scoring again.
 
         OnnxHiddenStateScoringContextRef onnxHiddenStateScoringContext(dynamic_cast<OnnxHiddenStateScoringContext const*>(scoringContext.get()));
-        if (not scoreCache_.contains(onnxHiddenStateScoringContext)) {
+
+        // Take states of non-finalized contexts out of the state cache now, as later insertions could evict them
+        bool stateMissing = false;
+        if (onnxHiddenStateScoringContext->requiresFinalize and resolvedStates.find(onnxHiddenStateScoringContext) == resolvedStates.end()) {
+            auto cachedHiddenState = stateCache_.get(onnxHiddenStateScoringContext);
+            if (cachedHiddenState) {
+                resolvedStates.emplace(onnxHiddenStateScoringContext, *cachedHiddenState);
+            }
+            else {
+                stateMissing = true;
+            }
+        }
+
+        // Take cached scores out now for the same reason
+        if (not stateMissing and resolvedScores.find(onnxHiddenStateScoringContext) == resolvedScores.end()) {
+            auto cachedScores = scoreCache_.get(onnxHiddenStateScoringContext);
+            if (cachedScores) {
+                resolvedScores.emplace(onnxHiddenStateScoringContext, *cachedScores);
+            }
+        }
+
+        if (stateMissing or resolvedScores.find(onnxHiddenStateScoringContext) == resolvedScores.end()) {
             // Group by unique scoring context
             uniqueUncachedScoringContexts.emplace(onnxHiddenStateScoringContext);
         }
@@ -287,33 +310,39 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> StatefulOnnxLabelSc
     for (auto scoringContext : uniqueUncachedScoringContexts) {
         scoringContextBatch.push_back(scoringContext);
         if (scoringContextBatch.size() == maxBatchSize_) {  // Batch is full -> forward now
-            TRY(cacheStates(scoringContextBatch));
-            TRY(cacheScores(scoringContextBatch));
+            TRY(cacheStates(scoringContextBatch, resolvedStates));
+            TRY(cacheScores(scoringContextBatch, resolvedStates, resolvedScores));
             scoringContextBatch.clear();
         }
     }
 
     // Forward remaining scoring contexts
-    TRY(cacheStates(scoringContextBatch));
-    TRY(cacheScores(scoringContextBatch));
+    TRY(cacheStates(scoringContextBatch, resolvedStates));
+    TRY(cacheScores(scoringContextBatch, resolvedStates, resolvedScores));
 
     /*
-     * Assign states from cache to scoring contexts and scores from cache to result vector
+     * Assign resolved states to scoring contexts and resolved scores to result vector
      */
     contextPreparationTime_.start();
     for (size_t contextIndex = 0ul; contextIndex < scoringContexts.size(); ++contextIndex) {
         OnnxHiddenStateScoringContextRef onnxHiddenStateScoringContext(dynamic_cast<OnnxHiddenStateScoringContext const*>(scoringContexts[contextIndex].get()));
 
         if (onnxHiddenStateScoringContext->requiresFinalize) {
-            auto hiddenState = stateCache_.get(onnxHiddenStateScoringContext);
-            verify(hiddenState);
-            onnxHiddenStateScoringContext->hiddenState      = *hiddenState;
+            auto hiddenState = resolvedStates.find(onnxHiddenStateScoringContext);
+            if (hiddenState == resolvedStates.end()) {
+                contextPreparationTime_.stop();
+                return std::unexpected(Core::Status(Core::StatusCode::Internal, "No hidden state computed for scoring context"));
+            }
+            onnxHiddenStateScoringContext->hiddenState      = hiddenState->second;
             onnxHiddenStateScoringContext->requiresFinalize = false;
         }
 
-        verify(scoreCache_.contains(onnxHiddenStateScoringContext));
-        auto const& scoreVec         = scoreCache_.get(onnxHiddenStateScoringContext)->get();
-        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec, 0ul));
+        auto scoreVec = resolvedScores.find(onnxHiddenStateScoringContext);
+        if (scoreVec == resolvedScores.end()) {
+            contextPreparationTime_.stop();
+            return std::unexpected(Core::Status(Core::StatusCode::Internal, "No scores computed for scoring context"));
+        }
+        scoreAccessors[contextIndex] = Core::ref(new VectorScoreAccessor(scoreVec->second, 0ul));
     }
     contextPreparationTime_.stop();
 
@@ -324,7 +353,7 @@ size_t StatefulOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<Sco
     return 0u;
 }
 
-Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch) {
+Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates, ResolvedScoreMap& resolvedScores) {
     if (scoringContextBatch.empty()) {
         return Core::Status();
     }
@@ -346,14 +375,20 @@ Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateSco
         Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
         hiddenStates.reserve(scoringContextBatch.size());
         for (auto const& scoringContext : scoringContextBatch) {
-            hiddenStates.push_back(scoringContext->labelHistory.empty()
-                                           ? initialHiddenState
-                                           : (*stateCache_.get(scoringContext)).get());
+            if (scoringContext->labelHistory.empty()) {
+                hiddenStates.push_back(initialHiddenState);
+            }
+            else if (scoringContext->requiresFinalize) {
+                hiddenStates.push_back(resolvedStates.at(scoringContext));
+            }
+            else {
+                hiddenStates.push_back(scoringContext->hiddenState);
+            }
         }
     }
 
     /*
-     * Run scorer and put resulting scores into cache map
+     * Run scorer and put resulting scores into cache map and resolved scores
      */
     std::vector<std::shared_ptr<std::vector<Score>>> scoreVecs = TRY(initUpdateScoreBundle_.scores(hiddenStates));
     verify(scoreVecs.size() == scoringContextBatch.size());
@@ -361,6 +396,7 @@ Core::Status StatefulOnnxLabelScorer::cacheScores(std::vector<OnnxHiddenStateSco
     Core::StopWatch::Scope marshallingTimer(stateMarshallingTime_);
     for (size_t b = 0ul; b < scoringContextBatch.size(); ++b) {
         scoreCache_.put(scoringContextBatch[b], scoreVecs[b]);
+        resolvedScores.emplace(scoringContextBatch[b], scoreVecs[b]);
     }
     return Core::Status();
 }
@@ -386,12 +422,12 @@ Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> StatefulOnnxLabelScorer::u
     return initUpdateScoreBundle_.updatedStates(hiddenStatesBatch, std::move(sessionInputs));
 }
 
-Core::Status StatefulOnnxLabelScorer::cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch) {
+Core::Status StatefulOnnxLabelScorer::cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap& resolvedStates) {
     std::vector<OnnxHiddenStateScoringContextRef> nonFinalizedContexts;
     std::vector<Onnx::OnnxNamedValuesRef>         hiddenStates;
     std::vector<s32>                              nextTokens;
     for (auto const& scoringContext : scoringContextBatch) {
-        if (not scoringContext->requiresFinalize) {
+        if (not scoringContext->requiresFinalize or resolvedStates.find(scoringContext) != resolvedStates.end()) {
             continue;
         }
         nonFinalizedContexts.push_back(scoringContext);
@@ -415,6 +451,7 @@ Core::Status StatefulOnnxLabelScorer::cacheStates(std::vector<OnnxHiddenStateSco
 
     for (size_t i = 0ul; i < nonFinalizedContexts.size(); ++i) {
         stateCache_.put(nonFinalizedContexts[i], newHiddenStates[i]);
+        resolvedStates.emplace(nonFinalizedContexts[i], newHiddenStates[i]);
     }
     return Core::Status();
 }

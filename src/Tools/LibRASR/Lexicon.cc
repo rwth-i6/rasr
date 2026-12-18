@@ -33,7 +33,7 @@ void bindLexicon(py::module_& m) {
             .def("__len__", &Bliss::Symbol::length)
             .def("__str__", [](Bliss::Symbol const& self) { return std::string("Symbol(\"") + self.str() + "\")"; })
             .def("__repr__", [](Bliss::Symbol const& self) { return std::string("Symbol(\"") + self.str() + "\")"; })
-            .def_static("cast", &Bliss::Symbol::cast);
+            .def_static("cast", &Bliss::Symbol::cast, py::arg("pointer"));
 
     py::class_<Bliss::Symbol::Hash>(symbol, "Hash")
             .def("__call__", &Bliss::Symbol::Hash::operator(), py::is_operator(), py::arg("symbol"));

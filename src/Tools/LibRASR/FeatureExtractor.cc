@@ -38,8 +38,8 @@ public:
 // and its network into the visitor and is not a callback.
 class PyFeatureExtractor : public Speech::FeatureExtractor {
 public:
-    PyFeatureExtractor(const Core::Configuration& c, bool loadFromFile = true)
-            : Core::Component(c), Speech::FeatureExtractor(c, loadFromFile) {}
+    PyFeatureExtractor(const Core::Configuration& c)
+            : Core::Component(c), Speech::FeatureExtractor(c) {}
     void enterCorpus(Bliss::Corpus* c) override {
         PYBIND11_OVERRIDE_NAME(void, Speech::FeatureExtractor, "enter_corpus", enterCorpus, c);
     }
@@ -100,7 +100,9 @@ void bindFeatureExtractor(py::module_& m) {
             "data_source() with get_data/get_feature. The Segment passed to the callbacks is owned by the corpus parser "
             "and is only valid during the call; the Feature objects passed to process_feature are reference counted and "
             "may be kept.")
-            .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
+            // no load_from_file: Speech::DataSource looks up its main output in its constructor, so an empty network
+            // ends the process
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
             .def(
                     "sign_on", [](Speech::FeatureExtractor& self, Speech::CorpusVisitor& visitor) { signOnProcessor(visitor, self); },
                     py::keep_alive<2, 1>(), py::arg("visitor"),

@@ -49,7 +49,7 @@ class CollectingFeatureExtractor(librasr.FeatureExtractor):
     """Copy every feature value and timestamp out of the callback."""
 
     def __init__(self, config):
-        super().__init__(config, True)
+        super().__init__(config)
         self.descriptions = 0
         self.values = []
         self.timestamps = []
@@ -78,7 +78,7 @@ class FeatureExtractorTest(unittest.TestCase):
 
         class Extractor(librasr.FeatureExtractor):
             def __init__(self, config):
-                super().__init__(config, True)
+                super().__init__(config)
                 self.description_num_streams = None
                 self.num_features = 0
                 self.first_feature_size = None
@@ -126,7 +126,7 @@ class FeatureExtractorTest(unittest.TestCase):
 
         class Keeping(librasr.FeatureExtractor):
             def __init__(self, config):
-                super().__init__(config, True)
+                super().__init__(config)
                 self.snapshots = []
 
             def process_feature(self, feature):
@@ -154,7 +154,7 @@ class FeatureExtractorTest(unittest.TestCase):
     def test_exception_in_callback_propagates_and_extractor_is_reusable(self):
         class Raising(librasr.FeatureExtractor):
             def __init__(self, config):
-                super().__init__(config, True)
+                super().__init__(config)
                 self.count = 0
                 self.raise_at = 3
 
@@ -178,10 +178,20 @@ class FeatureExtractorTest(unittest.TestCase):
         _, samples = read_wav_samples()
         self.assertEqual(extractor.count, len(samples))  # the whole segment again, nothing left over from the first run
 
+    def test_no_load_from_file_argument(self):
+        # Ended the process at 5619ced9: with load_from_file=False, the empty network has no main output.
+        config = make_config()
+        config.set_selection("lib-rasr.feature-extractor")
+        with self.assertRaises(TypeError):
+            librasr.FeatureExtractor(config, False)
+        config.set_selection("lib-rasr.feature-extractor.feature-extraction")
+        with self.assertRaises(TypeError):
+            librasr.DataSource(config, False)
+
     def test_data_source_get_feature_ends_with_eos(self):
         config = make_config()
         config.set_selection("lib-rasr.feature-extractor.feature-extraction")
-        source = librasr.DataSource(config, True)
+        source = librasr.DataSource(config)
         source.set_parameter("input-file", str(AUDIO_FILE))
         source.set_parameter("start-time", "0.0")
         source.set_parameter("end-time", "0.01")
@@ -282,7 +292,7 @@ class FeatureExtractorTest(unittest.TestCase):
                 counts.append(1)
 
         visitor = librasr.SpeechCorpusVisitor(make_config())
-        Counting(config, True).sign_on(visitor)  # only the visitor keeps it alive
+        Counting(config).sign_on(visitor)  # only the visitor keeps it alive
         run_corpus(visitor)
         self.assertGreater(len(counts), 0)
 
@@ -292,7 +302,7 @@ class FeatureExtractorTest(unittest.TestCase):
 
         class Streams(librasr.FeatureExtractor):
             def __init__(self, config):
-                super().__init__(config, True)
+                super().__init__(config)
                 self.streams = []
 
             def process_feature(self, feature):
@@ -308,7 +318,7 @@ class FeatureExtractorTest(unittest.TestCase):
     def test_data_source_get_data_returns_the_aggregate(self):
         config = make_config(MULTISTREAM_FLOW_FILE)
         config.set_selection("lib-rasr.feature-extractor.feature-extraction")
-        source = librasr.DataSource(config, True)
+        source = librasr.DataSource(config)
         for key, value in (("input-file", str(AUDIO_FILE)), ("start-time", "0.0"), ("end-time", "0.01"), ("track", "0")):
             source.set_parameter(key, value)
         source.configure_all()
@@ -324,7 +334,7 @@ class FeatureExtractorTest(unittest.TestCase):
     def test_process_segment_pulls_a_second_port_through_data_source(self):
         class TwoPorts(librasr.FeatureExtractor):
             def __init__(self, config):
-                super().__init__(config, True)
+                super().__init__(config)
                 self.main = []
                 self.doubled = []
 

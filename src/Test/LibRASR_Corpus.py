@@ -82,7 +82,7 @@ class CountingFeatureExtractor(librasr.FeatureExtractor):
     """Count the features a signed-on extractor receives."""
 
     def __init__(self, config):
-        super().__init__(config, True)
+        super().__init__(config)
         self.num_features = 0
 
     def process_feature(self, feature):

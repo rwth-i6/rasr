@@ -476,7 +476,9 @@ void bindFlow(py::module_& m) {
     // DataSource::convert is not bound: Feature(data) does the same conversion (nothing overrides convert) and raises
     // TypeError for other data, where convert logs an error and fails.
     py::class_<Speech::DataSource, Flow::DataSource>(m, "DataSource")
-            .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
+            // no load_from_file, unlike Network and FlowDataSource: the constructor looks up the main output, so an empty
+            // network ends the process
+            .def(py::init<const Core::Configuration&>(), py::arg("config"))
             .def("initialize", &Speech::DataSource::initialize, py::arg("segment"))
             .def("finalize", &Speech::DataSource::finalize)
             .def("get_feature", &getFeature, py::arg("port"), "Pull the next data object from `port` and convert it to a Feature. At the end, returns the EOS or OOD sentinel, as get_data does.")

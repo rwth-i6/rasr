@@ -51,6 +51,7 @@ public:
     static const Core::ParameterFloat       paramWordEndScoreThreshold;
     static const Core::ParameterInt         paramNumHistogramBins;
     static const Core::ParameterBool        paramCollapseRepeatedLabels;
+    static const Core::ParameterBool        paramHmmTransitions;
     static const Core::ParameterBool        paramSentenceEndFallBack;
     static const Core::ParameterBool        paramLogStepwiseStatistics;
     static const Core::ParameterInt         paramCacheCleanupInterval;
@@ -154,6 +155,7 @@ private:
     bool useBlank_;
     bool useSilence_;
     bool collapseRepeatedLabels_;
+    bool hmmTransitions_;
     bool sentenceEndFallback_;
     bool recombinationEnabled_;
     bool logStepwiseStatistics_;

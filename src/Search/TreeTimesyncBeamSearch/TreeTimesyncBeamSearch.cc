@@ -148,6 +148,13 @@ const Core::ParameterBool TreeTimesyncBeamSearch::paramCollapseRepeatedLabels(
         "Collapse repeated emission of the same label into one output. If false, every emission is treated like a new output.",
         false);
 
+const Core::ParameterBool TreeTimesyncBeamSearch::paramHmmTransitions(
+        "hmm-transitions",
+        "Word boundaries and transitions of an HMM search tree (tree-builder-type hmm) with silence as the blank lemma: "
+        "a label may directly follow itself across a word boundary, blank may not, and moving between two different "
+        "blank states is scored as blank-to-blank instead of a blank loop. Needs collapse-repeated-labels for the label loops.",
+        false);
+
 const Core::ParameterBool TreeTimesyncBeamSearch::paramSentenceEndFallBack(
         "sentence-end-fall-back",
         "Allow for fallback solution if no active word-end hypothesis exists at the end of a segment.",
@@ -204,6 +211,7 @@ TreeTimesyncBeamSearch::TreeTimesyncBeamSearch(Core::Configuration const& config
           useBlank_(),
           useSilence_(),
           collapseRepeatedLabels_(paramCollapseRepeatedLabels(config)),
+          hmmTransitions_(paramHmmTransitions(config)),
           sentenceEndFallback_(paramSentenceEndFallBack(config)),
           recombinationEnabled_(paramRecombinationMode(config) == RecombinationModeOn),
           logStepwiseStatistics_(paramLogStepwiseStatistics(config)),
@@ -525,13 +533,18 @@ bool TreeTimesyncBeamSearch::decodeStep() {
                 for (size_t i = stateSuccessorsOffset_[hyp.currentState]; i < stateSuccessorsOffset_[hyp.currentState + 1]; ++i) {
                     const StateId  successorState = stateSuccessors_[i];
                     Nn::LabelIndex tokenIdx       = network_->structure.state(successorState).stateDesc.acousticModel;
-                    // If we collapse repeated labels, a new word should not start with the same token as the previous word ended (except for blank or silence)
-                    if (collapseRepeatedLabels_ and
-                        network_->isRoot(hyp.currentState) and
-                        tokenIdx == hyp.currentToken and
-                        (not useBlank_ or tokenIdx != blankLabelIndex_) and
-                        (not useSilence_ or tokenIdx != silenceLabelIndex_)) {
-                        continue;
+                    if (network_->isRoot(hyp.currentState) and tokenIdx == hyp.currentToken) {
+                        bool const isBlankOrSilence = (useBlank_ and tokenIdx == blankLabelIndex_) or (useSilence_ and tokenIdx == silenceLabelIndex_);
+                        if (hmmTransitions_) {
+                            // In an HMM, silence does not directly follow itself, while a label can
+                            if (isBlankOrSilence) {
+                                continue;
+                            }
+                        }
+                        else if (collapseRepeatedLabels_ and not isBlankOrSilence) {
+                            // If we collapse repeated labels, a new word should not start with the same token as the previous word ended (except for blank or silence)
+                            continue;
+                        }
                     }
                     auto transitionType = inferTransitionType(hyp.currentToken, tokenIdx, hyp.currentState == successorState);
                     auto extScore       = hyp.score;
@@ -871,7 +884,8 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
 
     if (prevIsBlank) {
         if (nextIsBlank) {
-            return Nn::TransitionType::BLANK_LOOP;
+            // Different states (the same state is handled above): in an HMM tree the next state of blank
+            return hmmTransitions_ ? Nn::TransitionType::BLANK_TO_BLANK : Nn::TransitionType::BLANK_LOOP;
         }
         else {
             return Nn::TransitionType::BLANK_TO_LABEL;

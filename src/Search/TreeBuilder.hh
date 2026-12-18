@@ -327,6 +327,8 @@ class HmmTreeBuilder : public SharedBaseClassTreeBuilder {
     // Does not support skip-transitions
 public:
     static const Core::ParameterBool paramAddCiTransitions;
+    static const Core::ParameterInt  paramNumHmmStates;
+    static const Core::ParameterInt  paramNumSilenceHmmStates;
 
     HmmTreeBuilder(Core::Configuration config, Bliss::Lexicon const& lexicon, Am::AcousticModel const& acousticModel, Search::PersistentStateTree& network, bool initialize = true);
     virtual ~HmmTreeBuilder() = default;
@@ -354,6 +356,11 @@ protected:
 
 private:
     bool addCiTransitions_;
+
+    // Fixed numbers of tied left-to-right states per phoneme / for silence (0: the acoustic model's topology)
+    u32                numHmmStates_;
+    u32                numSilenceHmmStates_;
+    Bliss::Phoneme::Id silencePhoneme_;  // phoneme of the silence or blank lemma
 
     std::map<Bliss::Phoneme::Id, StateId>           rootPhonemeMap_;
     std::map<Search::StateTree::StateDesc, StateId> secondGenPhonemes_;

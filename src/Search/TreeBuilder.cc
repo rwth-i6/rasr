@@ -1606,14 +1606,45 @@ const Core::ParameterBool HmmTreeBuilder::paramAddCiTransitions(
         "Whether context-independent acoustic transitions should be inserted between words. Useful for non-fluid speech, specifically when the training data consists of fluid speech",
         false);
 
+const Core::ParameterInt HmmTreeBuilder::paramNumHmmStates(
+        "num-hmm-states",
+        "Number of left-to-right HMM states per phoneme, all tied (emitting the phoneme's label). "
+        "0: the states of the acoustic model's HMM topology.",
+        0, 0, HMMSequence::MaxLength);
+
+const Core::ParameterInt HmmTreeBuilder::paramNumSilenceHmmStates(
+        "num-silence-hmm-states",
+        "Number of left-to-right HMM states of silence (the phoneme of the silence lemma or, without one, of the blank lemma), "
+        "all tied. 0: the states of the acoustic model's HMM topology.",
+        0, 0, HMMSequence::MaxLength);
+
 HmmTreeBuilder::HmmTreeBuilder(Core::Configuration config, Bliss::Lexicon const& lexicon, Am::AcousticModel const& acousticModel, Search::PersistentStateTree& network, bool initialize)
         : SharedBaseClassTreeBuilder(config, lexicon, acousticModel, network),
-          addCiTransitions_(paramAddCiTransitions(config)) {
+          addCiTransitions_(paramAddCiTransitions(config)),
+          numHmmStates_(paramNumHmmStates(config)),
+          numSilenceHmmStates_(paramNumSilenceHmmStates(config)),
+          silencePhoneme_(Bliss::Phoneme::term) {
     const auto iters = lexicon.phonemeInventory()->phonemes();
+
+    // Silence is the silence lemma or, as in lexicons for CTC-like label scorers, the blank lemma
+    Bliss::Lemma const* silenceLemma = lexicon.specialLemma("silence");
+    if (silenceLemma == nullptr) {
+        silenceLemma = lexicon.specialLemma("blank");
+    }
+    if (silenceLemma != nullptr and silenceLemma->nPronunciations() > 0) {
+        Bliss::Pronunciation const* silencePron = silenceLemma->pronunciations().first->pronunciation();
+        if (silencePron->length() > 0) {
+            silencePhoneme_ = (*silencePron)[0];
+        }
+    }
 
     if (initialize) {
         warning() << "The HmmTreeBuilder is currently experimental and has not been fully tested. Some edge cases or input configurations may not be handled correctly yet.";
-        verify(lexicon.specialLemma("silence") != nullptr);
+        verify(silenceLemma != nullptr);
+        if (numHmmStates_ > 0 or numSilenceHmmStates_ > 0) {
+            log() << "Use " << numHmmStates_ << " tied HMM state(s) per phoneme and " << numSilenceHmmStates_
+                  << " for silence (0: from the acoustic model)";
+        }
         verify(!network_.rootState);
         network_.ciRootState = network_.rootState = createRoot();  // context-independent root
 
@@ -1643,8 +1674,22 @@ std::unique_ptr<AbstractTreeBuilder> HmmTreeBuilder::newInstance(Core::Configura
 void HmmTreeBuilder::build() {
     const auto iters = lexicon_.lemmaPronunciations();
 
+    // Sentence begin and end are handled by the search, and lemmas without phonemes (e.g. an empty
+    // sentence-boundary pronunciation) cannot be part of the tree
+    Bliss::Lemma const* sentenceBeginLemma = lexicon_.specialLemma("sentence-begin");
+    Bliss::Lemma const* sentenceEndLemma   = lexicon_.specialLemma("sentence-end");
+    if (sentenceEndLemma == nullptr) {
+        sentenceEndLemma = lexicon_.specialLemma("sentence-boundary");
+    }
+    auto skip = [&](Bliss::LemmaPronunciation const* lemmaPron) {
+        return lemmaPron->lemma() == sentenceBeginLemma or lemmaPron->lemma() == sentenceEndLemma or lemmaPron->pronunciation()->length() == 0;
+    };
+
     // Pass 1: Iterate over lemmas and add them to the tree starting from the global root
     for (auto it = iters.first; it != iters.second; ++it) {
+        if (skip(*it)) {
+            continue;
+        }
         auto const*   pron      = (*it)->pronunciation();
         const StateId lastState = extendPronunciation(network_.rootState, Bliss::Phoneme::term, pron);
 
@@ -1664,6 +1709,9 @@ void HmmTreeBuilder::build() {
     // Pass 2: Append lemmas to context-dependent root states
     // Only create the first phoneme generation, the second generation connects to the already existing states
     for (auto it = iters.first; it != iters.second; ++it) {
+        if (skip(*it)) {
+            continue;
+        }
         auto const*              pron        = (*it)->pronunciation();
         const Bliss::Phoneme::Id lastPhoneme = (*pron)[pron->length() - 1];
 
@@ -1770,6 +1818,23 @@ void HmmTreeBuilder::hmmFromAllophone(HMMSequence&                          ret,
 
     Am::Allophone const*          allophone   = acousticModel_.allophoneAlphabet()->allophone(Am::Allophone(contextPhoneme, boundary));
     Am::ClassicHmmTopology const* hmmTopology = acousticModel_.hmmTopology(central);
+
+    // A fixed number of tied states: all emit the allophone's first state
+    u32 const numTiedStates = central == silencePhoneme_ ? numSilenceHmmStates_ : numHmmStates_;
+    if (numTiedStates > 0u) {
+        const Am::AllophoneState alloState = acousticModel_.allophoneStateAlphabet()->allophoneState(allophone, 0);
+
+        StateTree::StateDesc desc;
+        desc.acousticModel        = acousticModel_.emissionIndex(alloState);
+        desc.transitionModelIndex = acousticModel_.stateTransitionIndex(alloState, 0);
+        verify(desc.transitionModelIndex < Core::Type<StateTree::StateDesc::TransitionModelIndex>::max);
+
+        for (u32 state = 0u; state < numTiedStates; ++state) {
+            ret.hmm[ret.length] = desc;
+            ++ret.length;
+        }
+        return;
+    }
 
     for (u32 phoneState = 0; phoneState < hmmTopology->nPhoneStates(); ++phoneState) {
         const Am::AllophoneState alloState = acousticModel_.allophoneStateAlphabet()->allophoneState(allophone, phoneState);

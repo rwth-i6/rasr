@@ -93,7 +93,7 @@ void bindFeatureExtractor(py::module_& m) {
             m, "FeatureExtractor",
             "Corpus processor that runs the feature-extraction flow network on each segment and passes every feature to "
             "process_feature. Subclass it and override process_feature, set_feature_description, process_segment or the "
-            "enter_*/leave_* callbacks. Overrides of enter_segment, leave_segment, enter_corpus and leave_corpus must call "
+            "enter_*/leave_* callbacks. Overrides of the enter_*/leave_* callbacks and of process_speech_segment must call "
             "super(): the base methods initialize and finalize the network for each segment and log statistics. To work "
             "on raw Flow data or on other output ports than the main one, override process_segment and pull from "
             "data_source() with get_data/get_feature. The Segment passed to the callbacks is owned by the corpus parser "

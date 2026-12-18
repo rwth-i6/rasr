@@ -486,6 +486,20 @@ class FlowTest(unittest.TestCase):
         self.assertFalse(hasattr(unlinked, "work"))
         self.assertFalse(hasattr(unlinked, "get_remaining_data_len"))
 
+        # reset() skips an unlinked input or output
+        attributes = librasr.Attributes()
+        attributes.set("datatype", librasr.VectorF32.datatype_name)
+        unlinked_output = librasr.Network(config, False)
+        unlinked_output.build_from_string(MULTIPLY_NETWORK.replace('<out name="out"/>', '<out name="out"/>\n  <out name="unused"/>'))
+        for net in (unlinked, unlinked_output):
+            net_in, net_out = net.get_input("in"), net.get_output("out")
+            net.put_attributes(net_in, attributes)
+            net.configure()
+            net.reset()
+            net.put_attributes(net_in, attributes)
+            net.put_data(net_in, librasr.VectorF32([3.0]))
+            self.assertEqual(net.get_data(net_out).to_list(), [6.0])
+
         unknown = librasr.Attributes()
         unknown.set("datatype", "vector-f23")
         with self.assertRaises(ValueError):

@@ -91,6 +91,7 @@ public:
     static const Core::ParameterString      paramEntryScores;
     static const Core::ParameterString      paramExitScores;
     static const Core::ParameterString      paramTransitionScores;
+    static const Core::ParameterBool        paramApplySentenceEndScore;
     static const Core::ParameterBool        paramLogStatistics;
     static const Core::ParameterBool        paramLogStepwiseStatistics;
 
@@ -187,6 +188,7 @@ private:
 
     bool logStatistics_;
     bool logStepwiseStatistics_;
+    bool applySentenceEndScore_;
 
     Bliss::LexiconRef                       lexicon_;
     Core::Ref<Am::AcousticModel>            acousticModel_;

@@ -189,6 +189,11 @@ const Core::ParameterString NgramLinearSearch::paramTransitionScores(
         "(j' >= j only; the diagonal holds the loops, values above it the forward and skip arcs, inf = absent).",
         "");
 
+const Core::ParameterBool NgramLinearSearch::paramApplySentenceEndScore(
+        "apply-sentence-end-score",
+        "Add the LM sentence-end score to every final hypothesis at the segment end (as the tree search does).",
+        false);
+
 const Core::ParameterBool NgramLinearSearch::paramLogStatistics(
         "log-statistics",
         "Log statistics about the beam and the timing at the end of every search step.",
@@ -214,6 +219,7 @@ NgramLinearSearch::NgramLinearSearch(Core::Configuration const& config)
           expectedScoreDimension_(0ul),
           logStatistics_(paramLogStatistics(config)),
           logStepwiseStatistics_(paramLogStepwiseStatistics(config)),
+          applySentenceEndScore_(paramApplySentenceEndScore(config)),
           lexicon_(),
           acousticModel_(),
           languageModel_(),
@@ -341,6 +347,14 @@ void NgramLinearSearch::finishSegment() {
                 hyp.acousticScore += cost;
                 hyp.trace->score.acoustic += cost;
             }
+        }
+    }
+
+    if (applySentenceEndScore_) {
+        for (auto& hyp : beam_) {
+            Score const cost = languageModel_->sentenceEndScore(hyp.lmHistory);
+            hyp.score += cost;
+            hyp.trace->score.lm += cost;
         }
     }
 

@@ -17,6 +17,7 @@
 #define STATEFUL_ONNX_LABEL_SCORER_HH
 
 #include <optional>
+#include <unordered_map>
 
 #include <Core/Component.hh>
 #include <Core/Configuration.hh>
@@ -133,14 +134,22 @@ private:
     Core::FIFOCache<OnnxHiddenStateScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
     Core::FIFOCache<OnnxHiddenStateScoringContextRef, Onnx::OnnxNamedValuesRef, ScoringContextHash, ScoringContextEq>            stateCache_;
 
+    // Hidden states that have been looked up or computed during one `computeScoreAccessors` call.
+    // Unlike the state cache, entries can't be evicted while the call still needs them.
+    using ResolvedStateMap = std::unordered_map<OnnxHiddenStateScoringContextRef, Onnx::OnnxNamedValuesRef, ScoringContextHash, ScoringContextEq>;
+    // Same for the score vectors and the score cache
+    using ResolvedScoreMap = std::unordered_map<OnnxHiddenStateScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq>;
+
     // Forward a batch of scoringContexts through the ONNX scorer model and put the resulting scores into the score cache
-    Core::Status cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
+    // and into `resolvedScores`
+    Core::Status cacheScores(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap const& resolvedStates, ResolvedScoreMap& resolvedScores);
 
     // Computes new hidden state based on previous hidden state and next token with batched state-updater call
     Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> updatedHiddenStates(std::vector<Onnx::OnnxNamedValuesRef> const& hiddenStatesBatch, std::vector<s32> nextTokensBatch);
 
-    // Compute updated states for all non-finalized scoring contexts and put them into the state cache
-    Core::Status cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch);
+    // Compute updated states for all non-finalized scoring contexts whose state isn't resolved yet and put them into the
+    // state cache and into `resolvedStates`
+    Core::Status cacheStates(std::vector<OnnxHiddenStateScoringContextRef> const& scoringContextBatch, ResolvedStateMap& resolvedStates);
 
     // Since the hidden-state matrix depends on the encoder time axis, we cannot create properly create hidden-states until all encoder states have been passed.
     // So getInitialScoringContext sets the initial hidden-state to a sentinel value (empty Ref) and when other functions such as `extendedScoringContext` and `getScoresWithTime`

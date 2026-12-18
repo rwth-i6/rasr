@@ -177,8 +177,9 @@ void bindFlow(py::module_& m) {
             .def("name", &Flow::Datatype::name, py::return_value_policy::reference_internal);
 
     py::class_<Flow::Data, Flow::DataPtr<Flow::Data>>(m, "Data")
+            // No copy constructor: Data(VectorF32(...)) would slice to a plain Data that still reports the datatype
+            // vector-f32 and so passes the put_data type check. copy() keeps the concrete class.
             .def(py::init<>())
-            .def(py::init<const Flow::Data&>(), py::arg("other"))
             .def_static("eos", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::eos()); }, "The end-of-stream sentinel. Falsy.")
             .def_static("ood", []() { return Flow::DataPtr<Flow::Data>(Flow::Data::ood()); }, "The out-of-data sentinel: no input for now, more may follow. Falsy.")
             .def("__bool__", [](const Flow::Data& self) { return Flow::Data::isNotSentinel(&self); }, "False for the EOS and OOD sentinels, true for data.")

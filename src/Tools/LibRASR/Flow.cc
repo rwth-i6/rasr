@@ -498,7 +498,11 @@ void bindFlow(py::module_& m) {
                     "sign_on",
                     [](Speech::CorpusVisitor& self, Speech::DataSource& dataSource) {
                         // the visitor holds a shared_ptr; keep_alive ties the Python-owned DataSource to the visitor
-                        self.signOn(std::shared_ptr<Speech::DataSource>(&dataSource, [](Speech::DataSource*) {}));
+                        std::shared_ptr<Speech::DataSource> shared(&dataSource, [](Speech::DataSource*) {});
+                        if (self.isSignedOn(shared)) {
+                            throw py::value_error("sign_on: the data source is already signed on to this visitor");
+                        }
+                        self.signOn(shared);
                     },
-                    py::arg("data_source"), py::keep_alive<1, 2>());
+                    py::arg("data_source"), py::keep_alive<1, 2>(), "Raises ValueError if the data source is already signed on.");
 }

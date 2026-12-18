@@ -341,6 +341,80 @@ class CorpusTest(unittest.TestCase):
         run_corpus(visitor)
         self.assertEqual(calls, ["enter_corpus", "process_speech_segment"])
 
+    def test_visitor_sign_on_extractor_signs_on_its_data_source(self):
+        # Failed at d47456d6: visitor.sign_on(extractor) signed on only the processor, so its network got no input.
+        result = run_isolated(
+            f"""
+            import sys
+            sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+            from LibRASR_Corpus import OrderTrackingVisitor, make_config, make_feature_extractor, run_corpus
+
+            extractor = make_feature_extractor()
+            visitor = OrderTrackingVisitor(make_config())
+            visitor.sign_on(extractor)
+            run_corpus(visitor)
+            print("features", extractor.num_features)
+            """
+        )
+        self.assertEqual(result.returncode, 0, result.stdout[-500:] + result.stderr[-500:])
+        counts = [int(line.split()[1]) for line in result.stdout.splitlines() if line.startswith("features ")]
+        self.assertEqual(len(counts), 1, result.stdout[-500:])
+        self.assertGreater(counts[0], 0)
+
+    def test_sign_on_none_raises(self):
+        visitor = librasr.SpeechCorpusVisitor(make_config())
+        with self.assertRaises(TypeError):
+            visitor.sign_on(None)
+
+    def test_signing_on_twice_raises(self):
+        # Aborted the interpreter at d47456d6: Speech::CorpusVisitor::signOn requires that nothing is signed on twice.
+        result = run_isolated(
+            f"""
+            import sys
+            sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+            import librasr
+            from LibRASR_Corpus import make_config, make_feature_extractor
+
+            failed = []
+
+            def expect_value_error(label, sign_on):
+                try:
+                    sign_on()
+                except ValueError:
+                    return
+                failed.append(label)
+
+            config = make_config()
+            processor = librasr.CorpusProcessor(config)
+            visitor = librasr.SpeechCorpusVisitor(config)
+            visitor.sign_on(processor)
+            expect_value_error("visitor.sign_on(processor) twice", lambda: visitor.sign_on(processor))
+            expect_value_error("processor.sign_on(visitor) after visitor.sign_on", lambda: processor.sign_on(visitor))
+
+            extractor = make_feature_extractor()
+            visitor = librasr.SpeechCorpusVisitor(config)
+            extractor.sign_on(visitor)
+            expect_value_error("extractor.sign_on(visitor) twice", lambda: extractor.sign_on(visitor))
+            expect_value_error("visitor.sign_on(extractor) after extractor.sign_on", lambda: visitor.sign_on(extractor))
+            expect_value_error("visitor.sign_on(its data source)", lambda: visitor.sign_on(extractor.data_source()))
+
+            extractor = make_feature_extractor()
+            visitor = librasr.SpeechCorpusVisitor(config)
+            visitor.sign_on(extractor.data_source())
+            expect_value_error("extractor.sign_on after its data source", lambda: extractor.sign_on(visitor))
+
+            key_config = make_config()
+            key_config.set("corpus-key.template", "<speaker>")
+            key = librasr.CorpusKey(librasr.Configuration(key_config, "corpus-key"))
+            visitor.sign_on(key)
+            expect_value_error("visitor.sign_on(corpus_key) twice", lambda: visitor.sign_on(key))
+
+            print("failed:", failed)
+            """
+        )
+        self.assertEqual(result.returncode, 0, result.stdout[-500:] + result.stderr[-500:])
+        self.assertIn("failed: []", result.stdout.splitlines(), result.stdout[-500:])
+
     def test_accept_does_not_keep_the_visitor_alive(self):
         # the traversal runs inside accept(): the description must not hold the visitor afterwards
         config = make_config()

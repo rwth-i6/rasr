@@ -80,8 +80,14 @@ public:
 
     void clearRegistrations();
 
+    bool isSignedOn(CorpusProcessor* p) const {
+        return this->isSignedOn(corpusProcessors_, p);
+    }
     bool isSignedOn(std::shared_ptr<DataSource> d) const {
         return this->isSignedOn(dataSources_, d);
+    }
+    bool isSignedOn(Core::Ref<Bliss::CorpusKey> k) const {
+        return this->isSignedOn(corpusKeys_, k);
     }
 };
 

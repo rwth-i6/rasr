@@ -14,6 +14,7 @@
  */
 
 #include "FeatureExtractor.hh"
+#include "Corpus.hh"
 
 #include <Speech/Module.hh>
 
@@ -100,7 +101,10 @@ void bindFeatureExtractor(py::module_& m) {
             "and is only valid during the call; the Feature objects passed to process_feature are reference counted and "
             "may be kept.")
             .def(py::init<const Core::Configuration&, bool>(), py::arg("config"), py::arg("load_from_file") = true)
-            .def("sign_on", &Speech::FeatureExtractor::signOn, py::keep_alive<2, 1>(), py::arg("visitor"))
+            .def(
+                    "sign_on", [](Speech::FeatureExtractor& self, Speech::CorpusVisitor& visitor) { signOnProcessor(visitor, self); },
+                    py::keep_alive<2, 1>(), py::arg("visitor"),
+                    "Sign the extractor and its data source on. Raises ValueError if either is already signed on.")
             .def("enter_corpus", &Speech::FeatureExtractor::enterCorpus, py::arg("corpus"))
             .def("leave_corpus", &Speech::FeatureExtractor::leaveCorpus, py::arg("corpus"))
             .def("enter_recording", &Speech::FeatureExtractor::enterRecording, py::arg("recording"))

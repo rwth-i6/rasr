@@ -21,9 +21,21 @@
 
 namespace py = pybind11;
 
+namespace Speech {
+class CorpusProcessor;
+class CorpusVisitor;
+}  // namespace Speech
+
 /*
  * Create bindings for Bliss::Corpus and related classes
  */
 void bindCorpus(py::module_& module);
+
+/*
+ * Sign the processor on to the visitor through the processor's own signOn, which also signs on what it needs, e.g. the
+ * data source of a DataExtractor. Raises ValueError if the processor or that data source is already signed on, where
+ * CorpusVisitor::signOn would abort.
+ */
+void signOnProcessor(Speech::CorpusVisitor& visitor, Speech::CorpusProcessor& processor);
 
 #endif  // _LIBRASR_CORPUS_HH

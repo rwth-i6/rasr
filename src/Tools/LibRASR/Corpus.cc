@@ -21,6 +21,8 @@
 #include <Bliss/CorpusDescription.hh>
 #include <Bliss/CorpusKey.hh>
 #include <Bliss/CorpusParser.hh>
+#include <Speech/CorpusVisitor.hh>
+#include <Speech/DataExtractor.hh>
 #include <Speech/Module.hh>
 
 PYBIND11_DECLARE_HOLDER_TYPE(T, Core::Ref<T>, true);
@@ -97,6 +99,28 @@ public:
         PYBIND11_OVERRIDE_NAME(void, Speech::CorpusProcessor, "leave_speech_segment", leaveSpeechSegment, s);
     }
 };
+
+namespace {
+
+// Publicist class that exposes the protected DataExtractor::dataSource.
+class DataSourceOfExtractor : public Speech::DataExtractor {
+public:
+    using Speech::DataExtractor::dataSource;
+};
+
+}  // namespace
+
+void signOnProcessor(Speech::CorpusVisitor& visitor, Speech::CorpusProcessor& processor) {
+    if (visitor.isSignedOn(&processor)) {
+        throw py::value_error("sign_on: the processor is already signed on to this visitor");
+    }
+    if (auto* extractor = dynamic_cast<Speech::DataExtractor*>(&processor)) {
+        if (visitor.isSignedOn((extractor->*(&DataSourceOfExtractor::dataSource))())) {
+            throw py::value_error("sign_on: the data source of this extractor is already signed on to this visitor");
+        }
+    }
+    processor.signOn(visitor);
+}
 
 void bindCorpus(py::module_& m) {
     // Register every class and enum before defining any method: pybind11 writes a signature when .def() runs, and
@@ -328,16 +352,25 @@ void bindCorpus(py::module_& m) {
             .def("visit_speech_segment", &PublicCorpusVisitor::visitSpeechSegment, py::arg("segment"))
             .def(
                     "sign_on",
-                    static_cast<void (Speech::CorpusVisitor::*)(Speech::CorpusProcessor*)>(&Speech::CorpusVisitor::signOn),
-                    py::arg("processor"), py::keep_alive<1, 2>())
+                    [](Speech::CorpusVisitor& self, Speech::CorpusProcessor& processor) { signOnProcessor(self, processor); },
+                    py::arg("processor"), py::keep_alive<1, 2>(),
+                    "Same as processor.sign_on(visitor). Raises ValueError if the processor is already signed on.")
             .def(
                     "sign_on",
-                    static_cast<void (Speech::CorpusVisitor::*)(Core::Ref<Bliss::CorpusKey>)>(&Speech::CorpusVisitor::signOn),
-                    py::arg("corpus_key"), py::keep_alive<1, 2>());
+                    [](Speech::CorpusVisitor& self, Core::Ref<Bliss::CorpusKey> corpusKey) {
+                        if (self.isSignedOn(corpusKey)) {
+                            throw py::value_error("sign_on: the corpus key is already signed on to this visitor");
+                        }
+                        self.signOn(corpusKey);
+                    },
+                    py::arg("corpus_key").none(false), py::keep_alive<1, 2>(),
+                    "Raises ValueError if the corpus key is already signed on.");
 
     corpusProcessor
             .def(py::init<const Core::Configuration&>(), py::arg("config"))
-            .def("sign_on", &Speech::CorpusProcessor::signOn, py::keep_alive<2, 1>(), py::arg("visitor"))
+            .def(
+                    "sign_on", [](Speech::CorpusProcessor& self, Speech::CorpusVisitor& visitor) { signOnProcessor(visitor, self); },
+                    py::keep_alive<2, 1>(), py::arg("visitor"), "Raises ValueError if the processor is already signed on.")
             .def("enter_corpus", &Speech::CorpusProcessor::enterCorpus, py::arg("corpus"))
             .def("leave_corpus", &Speech::CorpusProcessor::leaveCorpus, py::arg("corpus"))
             .def("enter_recording", &Speech::CorpusProcessor::enterRecording, py::arg("recording"))

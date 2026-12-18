@@ -192,8 +192,8 @@ void PythonSegmentOrderingVisitor::leaveCorpus(Bliss::Corpus* corpus) {
 
     prepareSegmentLoop();
 
+    CustomCorpusGuide corpusGuide(this, /* root */ corpus);
     {
-        CustomCorpusGuide corpusGuide(this, /* root */ corpus);
         Python::ScopedGIL gil;
 
         Python::ObjRef pySegmentList;
@@ -234,6 +234,8 @@ void PythonSegmentOrderingVisitor::leaveCorpus(Bliss::Corpus* corpus) {
 
         iterator.clear();
     }
+    // without the GIL, like the other calls into the visitor chain
+    corpusGuide.finish();
 
     finishSegmentLoop();
 }

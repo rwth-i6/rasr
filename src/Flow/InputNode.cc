@@ -38,7 +38,8 @@ InputNode::InputNode(const Core::Configuration& c)
           queue_(),
           sampleCount_(0u),
           eos_(true),
-          eosReceived_(false) {
+          eosReceived_(false),
+          resetSampleCount_(false) {
 }
 
 bool InputNode::setParameter(const std::string& name, const std::string& value) {

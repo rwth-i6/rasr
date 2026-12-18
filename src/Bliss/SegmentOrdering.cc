@@ -259,6 +259,7 @@ void SegmentOrderingVisitor::leaveCorpus(Corpus* corpus) {
     CustomCorpusGuide corpusGuide(this, /* root */ corpus);
     for (std::vector<std::string>::const_iterator name = segmentList_.begin(); name != segmentList_.end(); ++name)
         corpusGuide.showSegmentByName(*name);
+    corpusGuide.finish();
 
     finishSegmentLoop();
 }
@@ -272,7 +273,7 @@ SegmentOrderingVisitor::CustomCorpusGuide::CustomCorpusGuide(SegmentOrderingVisi
     parent_->visitor_->enterCorpus(rootCorpus_);
 }
 
-SegmentOrderingVisitor::CustomCorpusGuide::~CustomCorpusGuide() {
+void SegmentOrderingVisitor::CustomCorpusGuide::finish() {
     if (curRecording_)
         parent_->visitor_->leaveRecording(curRecording_);
     if (curCorpus_ != rootCorpus_)

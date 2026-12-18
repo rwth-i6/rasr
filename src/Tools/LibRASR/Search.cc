@@ -76,6 +76,13 @@ void bindSearchAlgorithm(py::module_& module) {
      * =========================
      */
 
+    // Registered before ModelCombination.language_model, which returns it: pybind11 names a type in a signature by its
+    // Python class only if that class is registered when .def() runs.
+    py::class_<Lm::ScaledLanguageModel> pyScaledLanguageModel(
+            module,
+            "ScaledLanguageModel",
+            "Language model with configurable scale.");
+
     py::class_<Speech::ModelCombination> pyModelCombination(
             module,
             "ModelCombination",
@@ -93,11 +100,6 @@ void bindSearchAlgorithm(py::module_& module) {
             &getLanguageModel,
             py::return_value_policy::reference_internal,
             "Return the language model.");
-
-    py::class_<Lm::ScaledLanguageModel> pyScaledLanguageModel(
-            module,
-            "ScaledLanguageModel",
-            "Language model with configurable scale.");
 
     pyScaledLanguageModel.def(
             "set_scale",

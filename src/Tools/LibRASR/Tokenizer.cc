@@ -75,14 +75,6 @@ void bindTokenizer(py::module_& module) {
             "    tokenizer_cls: A class that inherits from `librasr.Tokenizer` and implements the abstract methods, or a function that\n"
             "                   creates an instance of such a class from the config.");
 
-    module.def(
-            "create_tokenizer",
-            [](Core::Configuration const& config) {
-                return valueOrThrow(Tokenizer::Module::instance().tokenizerFactory().createTokenizer(Core::Configuration(config, "tokenizer")));
-            },
-            py::arg("config"),
-            "Create the tokenizer configured via `*.tokenizer.*`, e.g. `*.tokenizer.type`. Works for native as well as registered python tokenizer types.");
-
     // Specify `Python::PythonTokenizer` as trampoline class and `py::smart_holder` as holder type, which allows passing
     // python implementations to RASR as `std::shared_ptr`
     py::class_<AbstractTokenizer, Python::PythonTokenizer, py::smart_holder> pyTokenizer(
@@ -98,6 +90,15 @@ void bindTokenizer(py::module_& module) {
             " - `word_boundary_marks`\n"
             "`tokenize` and `detokenize` can optionally be overridden.\n"
             "Errors raise a `RuntimeError`.");
+
+    // Defined after Tokenizer is registered, so that its signature names the Python class.
+    module.def(
+            "create_tokenizer",
+            [](Core::Configuration const& config) {
+                return valueOrThrow(Tokenizer::Module::instance().tokenizerFactory().createTokenizer(Core::Configuration(config, "tokenizer")));
+            },
+            py::arg("config"),
+            "Create the tokenizer configured via `*.tokenizer.*`, e.g. `*.tokenizer.type`. Works for native as well as registered python tokenizer types.");
 
     // Registered before `word_boundary_marks`, which returns it
     using WordBoundaryMarks = AbstractTokenizer::WordBoundaryMarks;

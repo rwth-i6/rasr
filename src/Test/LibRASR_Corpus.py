@@ -260,6 +260,51 @@ class CorpusTest(unittest.TestCase):
             ],
         )
 
+    def test_callback_order_with_segment_order(self):
+        config = make_config()
+        config.set("corpus.segment-order-shuffle", "true")
+        config.set_selection("lib-rasr.corpus")
+        visitor = OrderTrackingVisitor(make_config())
+        librasr.CorpusDescription(config).accept(visitor)
+        self.assertEqual(
+            visitor.events,
+            [
+                ("enter_corpus", "dev-other"),
+                ("enter_recording", SEGMENT_NAME),
+                ("visit_speech_segment", SEGMENT_NAME),
+                ("leave_recording", SEGMENT_NAME),
+                ("leave_corpus", "dev-other"),
+            ],
+        )
+
+    def test_exception_in_leave_callback_with_segment_order_raises(self):
+        # Aborted the interpreter at 5bb1044d: with segment ordering, the final leave calls ran in a destructor.
+        for callback in ("leave_recording", "leave_corpus"):
+            with self.subTest(callback=callback):
+                result = run_isolated(
+                    f"""
+                    import sys
+                    sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+                    import librasr
+                    from LibRASR_Corpus import make_config
+
+                    class Raising(librasr.SpeechCorpusVisitor):
+                        def {callback}(self, entity):
+                            raise ValueError("raised in {callback}")
+
+                    config = make_config()
+                    config.set("corpus.segment-order-shuffle", "true")
+                    config.set_selection("lib-rasr.corpus")
+                    corpus = librasr.CorpusDescription(config)
+                    try:
+                        corpus.accept(Raising(make_config()))
+                    except ValueError as e:
+                        print(e)
+                    """
+                )
+                self.assertEqual(result.returncode, 0, result.stdout[-500:] + result.stderr[-500:])
+                self.assertIn(f"raised in {callback}", result.stdout.splitlines())  # RASR also logs to stdout
+
     def test_python_override_that_calls_super_still_drives_processors(self):
         extractor = make_feature_extractor()
         visitor = OrderTrackingVisitor(make_config())

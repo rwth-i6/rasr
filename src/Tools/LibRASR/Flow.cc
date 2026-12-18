@@ -55,8 +55,12 @@ namespace {
 const char* const getDataDoc =
         "Pull the next data object from `port`. When the network has no data, returns the end-of-stream "
         "(Data.eos()) or out-of-data (Data.ood()) sentinel. Both are falsy, so `while data := source.get_data(port):` "
-        "stops at either; then `data.is_ood()` tells whether more input may follow. Raises RuntimeError if nothing "
-        "was produced (a node failed; see the RASR log), and IndexError for an invalid port.\n\n"
+        "stops at either; then `data.is_ood()` tells whether more input may follow. Raises IndexError for an invalid "
+        "port.\n\n"
+        "A failing node, e.g. one that cannot open its input file, reports through RASR's error handling. With the "
+        "defaults *.on-error = *.on-critical-error = immediate-exit, that ends the process, as do other RASR errors such "
+        "as a missing corpus or flow file. To get a RuntimeError here instead, set both to ignore in the configuration "
+        "the network is created with; the failure is still logged.\n\n"
         "The data is shared with every other consumer of the node that produced it, as in C++: call copy() before "
         "changing it, e.g. with set_start_time().";
 

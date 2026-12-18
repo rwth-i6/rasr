@@ -5,6 +5,10 @@ Run with: python3 src/Test/LibRASR_FeatureExtractor.py
 """
 
 import gc
+import os
+import subprocess
+import sys
+import textwrap
 import unittest
 import wave
 import weakref
@@ -205,6 +209,39 @@ class FeatureExtractorTest(unittest.TestCase):
         self.assertTrue(feature.is_eos())
         self.assertEqual(len(features), round(0.01 * rate))
         self.assertAlmostEqual(list(features[1].main_stream())[0], samples[1] * SAMPLE_SCALE, places=7)
+
+    def test_failed_node_raises_runtime_error_when_errors_are_ignored(self):
+        # As get_data's docstring says. A fresh interpreter, because the default on-error ends the process.
+        code = f"""
+            import sys
+            sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+            import librasr
+            from LibRASR_FeatureExtractor import make_config
+
+            config = make_config()
+            config.set("*.on-error", "ignore")
+            config.set("*.on-critical-error", "ignore")
+            config.set_selection("lib-rasr.feature-extractor.feature-extraction")
+            source = librasr.DataSource(config)
+            source.set_parameter("input-file", {str(DATA_DIR / "does-not-exist.wav")!r})
+            source.set_parameter("start-time", "0.0")
+            source.set_parameter("end-time", "0.01")
+            source.set_parameter("track", "0")
+            source.configure_all()
+            try:
+                source.get_data()
+            except RuntimeError:
+                print("raised")
+            """
+        result = subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(code)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout[-500:] + result.stderr[-500:])
+        self.assertIn("raised", result.stdout.splitlines())
 
     def test_all_corpus_callbacks_reach_python_overrides(self):
         """Every overridable callback is forwarded, in the order the visitor calls them (not only the feature ones)."""

@@ -27,7 +27,7 @@ void bindLexicon(py::module_& m) {
             .def(py::init<const Bliss::Symbol&>(), py::arg("other"))
             .def("__eq__", &Bliss::Symbol::operator==, py::is_operator(), py::arg("other"))
             .def("__ne__", &Bliss::Symbol::operator!=, py::is_operator(), py::arg("other"))
-            .def("_bool_", &Bliss::Symbol::operator bool, py::is_operator())
+            .def("__bool__", &Bliss::Symbol::operator bool, py::is_operator())
             .def("to_string", &Bliss::Symbol::operator Bliss::Symbol::String)
             .def("to_cstring", &Bliss::Symbol::str)
             .def("__len__", &Bliss::Symbol::length)

@@ -70,7 +70,7 @@ private:
  * sentence end enforces the complete target sequence, so a sentence end must be configured.
  *
  * The target sequence must be set via `setTargetSequence` (e.g. from Python) before scoring the segment, it is kept
- * until it is replaced. The scoring context is the number of target labels emitted so far.
+ * until it is replaced. The scoring context is the number of labels emitted so far.
  */
 class ForcedSequenceLabelScorer : public StatTrackingLabelScorer {
 public:

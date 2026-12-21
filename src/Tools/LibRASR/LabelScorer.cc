@@ -254,5 +254,5 @@ void bindLabelScorer(py::module_& module) {
             [](Nn::ForcedSequenceLabelScorer& self, std::string const& text) { throwOnError(self.setTargetText(text)); },
             py::arg("text"),
             "Like `set_target_sequence`, but tokenizes the text with the tokenizer of the label scorer's `tokenizer` sub-component.\n"
-            "Raises a `RuntimeError` if no tokenizer is configured or the text can't be tokenized."),
+            "Raises a `RuntimeError` if no tokenizer is configured or the text can't be tokenized.");
 }

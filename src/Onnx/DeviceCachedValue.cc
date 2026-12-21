@@ -36,7 +36,7 @@ bool DeviceCachedValue::empty() const {
 }
 
 void DeviceCachedValue::set(Value&& value) {
-    require(not value.isOnDevice());
+    verify(not value.isOnDevice());
     host_     = std::move(value);
     uploaded_ = false;
 }
@@ -47,7 +47,7 @@ void DeviceCachedValue::clear() {
 }
 
 Core::Expected<Value> DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
-    require(not empty());
+    verify(not empty());
     if (deviceType == DeviceType::CPU) {
         return host_.view();
     }
@@ -62,7 +62,7 @@ Core::Expected<Value> DeviceCachedValue::view(DeviceType deviceType, int deviceI
 
 Core::Status DeviceCachedValue::upload(DeviceType deviceType, int deviceIndex) {
     size_t bytes = host_.value_.GetTensorSizeInBytes();
-    require_gt(bytes, 0ul);
+    verify_gt(bytes, 0ul);
     uploaded_ = false;  // until the copy below succeeded
     if (bytes > deviceCapacity_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {
         // Waits for pending work on the old memory

@@ -18,12 +18,12 @@
 #include <cstring>
 #include <string>
 
-#include <Core/Application.hh>
-#include <Core/Assertions.hh>
-
 #ifdef MODULE_CUDA
 #include <cuda_runtime.h>
 #endif
+
+#include <Core/Application.hh>
+#include <Core/Assertions.hh>
 
 namespace Onnx {
 

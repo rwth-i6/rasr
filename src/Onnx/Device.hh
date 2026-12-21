@@ -27,7 +27,8 @@ namespace Onnx {
 /*
  * Kind of memory a tensor lives in. This is the device, not the execution provider: e.g. the CUDA and the
  * TensorRT execution providers both run on CUDA devices.
- * The functions below are the only place that calls the API of a device, so code elsewhere stays device independent.
+ * Besides the execution provider setup in `Session`, the functions below are the only place that calls the API of a
+ * device, so code elsewhere stays device independent.
  * A device is identified by its type and its index among the devices of that type (always 0 for CPU).
  * Failures are returned, except in `deviceTypeOf` (unsupported memory) and `freeDeviceMemory` (called from destructors),
  * where they are critical errors.

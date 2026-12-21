@@ -1479,8 +1479,8 @@ Value Value::toHost() const {
 }
 
 Value Value::view() const {
-    require(not empty());
-    require(value_.IsTensor());
+    verify(not empty());
+    verify(value_.IsTensor());
     auto info  = value_.GetTensorTypeAndShapeInfo();
     auto shape = info.GetShape();
     // The view shares the data, i.e. writing through it would change this value

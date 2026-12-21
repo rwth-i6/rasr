@@ -132,7 +132,7 @@ Session::Session(Core::Configuration const& config)
                 char const*       keys[]    = {"device_id", "use_tf32"};
                 char const*       values[]  = {device_id.c_str(), cudaUseTf32_ ? "1" : "0"};
                 Ort::ThrowOnError(Ort::GetApi().UpdateCUDAProviderOptions(cuda_opts, keys, values, 2));
-                // The session computes on its own stream, which code writing device memory for its inputs uses as well
+                // The session computes on its own stream, so sessions on the same device don't serialize each other
                 Ort::ThrowOnError(Ort::GetApi().UpdateCUDAProviderOptionsWithValue(cuda_opts, "user_compute_stream", cudaStream_));
                 session_opts.AppendExecutionProvider_CUDA_V2(*cuda_opts);
             }
@@ -295,6 +295,11 @@ Core::Expected<std::vector<Value>> Session::run(std::vector<std::pair<std::strin
     std::unordered_set<std::string> deviceInputs;
     for (auto const& input : inputs) {
         if (input.second.isOnDevice()) {
+            // Configuration error: onnxruntime would copy between devices or fail
+            if (not input.second.isOnDevice(deviceType(), deviceIndex())) {
+                criticalError() << "ONNX session input " << input.first << " is in memory of another device than the session's ("
+                                << deviceTypeName(deviceType()) << " " << deviceIndex() << ")";
+            }
             deviceInputs.insert(input.first);
         }
     }
@@ -318,8 +323,17 @@ Core::Expected<std::vector<Value>> Session::run(std::vector<std::pair<std::strin
     return runPlain(std::move(inputs), output_names);
 }
 
-void* Session::cudaStream() const {
-    return cudaStream_;
+DeviceType Session::deviceType() const {
+#ifdef MODULE_CUDA
+    if (executionProviderType_ == ExecutionProviderType::cuda) {
+        return DeviceType::CUDA;
+    }
+#endif
+    return DeviceType::CPU;
+}
+
+int Session::deviceIndex() const {
+    return deviceType() == DeviceType::CUDA ? cudaDevice_ : 0;
 }
 
 std::string Session::getCustomMetadata(std::string const& key) const {
@@ -403,14 +417,14 @@ Core::Expected<std::vector<Value>> Session::runPlain(std::vector<std::pair<std::
 Core::Expected<std::vector<Value>> Session::runWithBinding(std::vector<std::pair<std::string, Value>>& inputs,
                                                            std::vector<std::string> const&             output_names,
                                                            std::vector<MemoryLocation> const&          output_locations) {
-#ifdef MODULE_CUDA
-    // Configuration errors: the callers can't continue without the outputs
-    if (executionProviderType_ != ExecutionProviderType::cuda) {
-        criticalError() << "ONNX session inputs/outputs in device memory require the CUDA execution provider";
+    // Configuration error: the callers can't continue without the outputs
+    if (deviceType() == DeviceType::CPU) {
+        criticalError() << "ONNX session inputs/outputs in device memory require a session on a device, e.g. with the CUDA execution provider";
+        return std::unexpected(Core::Status(Core::StatusCode::FailedPrecondition, "ONNX session inputs/outputs in device memory require a session on a device"));
     }
 
-    Ort::MemoryInfo hostMemoryInfo   = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
-    Ort::MemoryInfo deviceMemoryInfo = Ort::MemoryInfo("Cuda", OrtDeviceAllocator, cudaDevice_, OrtMemTypeDefault);
+    Ort::MemoryInfo hostInfo   = deviceMemoryInfo(DeviceType::CPU);
+    Ort::MemoryInfo deviceInfo = deviceMemoryInfo(deviceType(), deviceIndex());
 
     std::vector<Value> results;
     try {
@@ -419,7 +433,7 @@ Core::Expected<std::vector<Value>> Session::runWithBinding(std::vector<std::pair
             binding.BindInput(input.first.c_str(), input.second.value_);
         }
         for (size_t i = 0ul; i < output_names.size(); ++i) {
-            binding.BindOutput(output_names[i].c_str(), output_locations[i] == MemoryLocation::DEVICE ? deviceMemoryInfo : hostMemoryInfo);
+            binding.BindOutput(output_names[i].c_str(), output_locations[i] == MemoryLocation::DEVICE ? deviceInfo : hostInfo);
         }
 
         Ort::RunOptions run_options;
@@ -440,10 +454,6 @@ Core::Expected<std::vector<Value>> Session::runWithBinding(std::vector<std::pair
     // Free the inputs as early as the run without binding does
     inputs.clear();
     return results;
-#else
-    criticalError() << "ONNX session inputs/outputs in device memory require RASR compiled with MODULE_CUDA";
-    return std::unexpected(Core::Status(Core::StatusCode::FailedPrecondition, "ONNX session inputs/outputs in device memory require RASR compiled with MODULE_CUDA"));
-#endif
 }
 
 }  // namespace Onnx

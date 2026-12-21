@@ -46,13 +46,13 @@ void DeviceCachedValue::clear() {
     uploaded_ = false;
 }
 
-Value DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
+Core::Expected<Value> DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
     require(not empty());
     if (deviceType == DeviceType::CPU) {
         return host_.view();
     }
     if (not uploaded_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {
-        upload(deviceType, deviceIndex);
+        TRY(upload(deviceType, deviceIndex));
     }
     auto info  = host_.value_.GetTensorTypeAndShapeInfo();
     auto shape = info.GetShape();
@@ -60,9 +60,10 @@ Value DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
                                           shape.data(), shape.size(), info.GetElementType()));
 }
 
-void DeviceCachedValue::upload(DeviceType deviceType, int deviceIndex) {
+Core::Status DeviceCachedValue::upload(DeviceType deviceType, int deviceIndex) {
     size_t bytes = host_.value_.GetTensorSizeInBytes();
     require_gt(bytes, 0ul);
+    uploaded_ = false;  // until the copy below succeeded
     if (bytes > deviceCapacity_ or deviceType != deviceType_ or deviceIndex != deviceIndex_) {
         // Waits for pending work on the old memory
         freeDeviceMemory(deviceType_, device_);
@@ -70,13 +71,14 @@ void DeviceCachedValue::upload(DeviceType deviceType, int deviceIndex) {
         deviceCapacity_ = 0ul;
         deviceType_     = deviceType;
         deviceIndex_    = deviceIndex;
-        device_         = allocateDeviceMemory(deviceType_, deviceIndex_, bytes);
+        device_         = TRY(allocateDeviceMemory(deviceType_, deviceIndex_, bytes));
         deviceCapacity_ = bytes;
     }
     // Synchronous: runs that read the old data have finished (session runs synchronize their outputs), and the host
     // tensor may be released or changed right afterwards
-    copyHostToDevice(deviceType_, device_, host_.value_.GetTensorRawData(), bytes);
+    TRY(copyHostToDevice(deviceType_, device_, host_.value_.GetTensorRawData(), bytes));
     uploaded_ = true;
+    return Core::Status();
 }
 
 }  // namespace Onnx

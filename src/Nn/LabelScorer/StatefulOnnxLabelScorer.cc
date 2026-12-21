@@ -366,7 +366,7 @@ Core::Expected<std::vector<Onnx::OnnxNamedValuesRef>> StatefulOnnxLabelScorer::u
         if (updaterEncoderStatesName_ != "") {
             setupEncoderStatesValue();
             auto const& updaterSession = initUpdateScoreBundle_.stateUpdaterSession();
-            sessionInputs.emplace_back(updaterEncoderStatesName_, encoderStatesValue_.view(updaterSession.deviceType(), updaterSession.deviceIndex()));
+            sessionInputs.emplace_back(updaterEncoderStatesName_, TRY(encoderStatesValue_.view(updaterSession.deviceType(), updaterSession.deviceIndex())));
         }
         if (updaterEncoderStatesSizeName_ != "") {
             setupEncoderStatesSizeValue();
@@ -424,7 +424,7 @@ Core::Expected<Onnx::OnnxNamedValuesRef> StatefulOnnxLabelScorer::computeInitial
             if (initializerEncoderStatesName_ != "") {
                 setupEncoderStatesValue();
                 auto const& initializerSession = initUpdateScoreBundle_.stateInitializerSession();
-                sessionInputs.emplace_back(initializerEncoderStatesName_, encoderStatesValue_.view(initializerSession.deviceType(), initializerSession.deviceIndex()));
+                sessionInputs.emplace_back(initializerEncoderStatesName_, TRY(encoderStatesValue_.view(initializerSession.deviceType(), initializerSession.deviceIndex())));
             }
             if (initializerEncoderStatesSizeName_ != "") {
                 setupEncoderStatesSizeValue();

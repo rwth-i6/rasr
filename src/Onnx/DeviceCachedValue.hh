@@ -15,6 +15,9 @@
 #ifndef _ONNX_DEVICE_CACHED_VALUE_HH
 #define _ONNX_DEVICE_CACHED_VALUE_HH
 
+#include <Core/Expected.hh>
+#include <Core/Status.hh>
+
 #include "Device.hh"
 #include "Value.hh"
 
@@ -46,8 +49,9 @@ public:
      * Non-owning view as input for a session run on the given device (`Session::deviceType()` and `Session::deviceIndex()`),
      * valid until the next `set` or `clear`. For CPU this is the host tensor itself.
      * One device copy is kept: views alternating between different devices copy the tensor every time.
+     * Fails if the copy to the device fails, e.g. when the device is out of memory.
      */
-    Value view(DeviceType deviceType, int deviceIndex = 0);
+    Core::Expected<Value> view(DeviceType deviceType, int deviceIndex = 0);
 
 private:
     Value      host_;
@@ -57,7 +61,7 @@ private:
     int        deviceIndex_;
     bool       uploaded_;
 
-    void upload(DeviceType deviceType, int deviceIndex);
+    Core::Status upload(DeviceType deviceType, int deviceIndex);
 };
 
 }  // namespace Onnx

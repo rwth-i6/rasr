@@ -19,6 +19,9 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <Core/Expected.hh>
+#include <Core/Status.hh>
+
 namespace Onnx {
 
 /*
@@ -26,7 +29,8 @@ namespace Onnx {
  * TensorRT execution providers both run on CUDA devices.
  * The functions below are the only place that calls the API of a device, so code elsewhere stays device independent.
  * A device is identified by its type and its index among the devices of that type (always 0 for CPU).
- * Every failure is a critical error.
+ * Failures are returned, except in `deviceTypeOf` (unsupported memory) and `freeDeviceMemory` (called from destructors),
+ * where they are critical errors.
  */
 enum class DeviceType {
     CPU,
@@ -43,7 +47,7 @@ DeviceType deviceTypeOf(Ort::ConstMemoryInfo const& info);
 int        deviceIndexOf(Ort::ConstMemoryInfo const& info);
 
 // Allocate `bytes` on the given device (the current device of the calling thread is left unchanged)
-void* allocateDeviceMemory(DeviceType type, int deviceIndex, size_t bytes);
+Core::Expected<void*> allocateDeviceMemory(DeviceType type, int deviceIndex, size_t bytes);
 
 // Free memory from `allocateDeviceMemory` (nullptr is ignored), also safe at program exit after the device API shut down
 void freeDeviceMemory(DeviceType type, void* data);
@@ -55,11 +59,11 @@ void freeDeviceMemory(DeviceType type, void* data);
  * against work still queued on a session's stream: session runs synchronize their outputs before they return, but
  * device data written asynchronously elsewhere needs `synchronizeDevice` first (as `Value::toHost` does).
  */
-void copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, size_t bytes);
-void copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, size_t bytes);
+Core::Status copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, size_t bytes);
+Core::Status copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, size_t bytes);
 
 // Wait for all work on the given device
-void synchronizeDevice(DeviceType type, int deviceIndex);
+Core::Status synchronizeDevice(DeviceType type, int deviceIndex);
 
 }  // namespace Onnx
 

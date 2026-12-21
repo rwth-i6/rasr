@@ -32,28 +32,35 @@ namespace {
 // onnxruntime's name of the CUDA device allocator, which identifies tensors in CUDA device memory
 char const* const cudaAllocatorName = "Cuda";
 
-void unsupported(DeviceType type, char const* what) {
-    Core::Application::us()->criticalError("Onnx: %s on a %s device requires RASR compiled with its module (e.g. MODULE_CUDA)", what, deviceTypeName(type));
+#ifndef MODULE_CUDA
+std::string unsupportedMessage(DeviceType type, char const* what) {
+    return std::string("Onnx: ") + what + " on a " + deviceTypeName(type) + " device requires RASR compiled with its module (e.g. MODULE_CUDA)";
 }
 
-#ifdef MODULE_CUDA
-void checkCuda(cudaError_t status, char const* what) {
-    if (status != cudaSuccess) {
-        Core::Application::us()->criticalError("Onnx: %s failed: %s", what, cudaGetErrorString(status));
+Core::Status unsupported(DeviceType type, char const* what) {
+    return Core::Status(Core::StatusCode::FailedPrecondition, unsupportedMessage(type, what));
+}
+#else
+Core::Status cudaStatus(cudaError_t error, char const* what) {
+    if (error == cudaSuccess) {
+        return Core::Status();
     }
+    return Core::Status(Core::StatusCode::Internal, std::string("Onnx: ") + what + " failed: " + cudaGetErrorString(error));
 }
 
-// Makes `deviceIndex` the current CUDA device of the calling thread for its lifetime
+// Makes `deviceIndex` the current CUDA device of the calling thread for its lifetime, if `status()` is OK
 class CudaDeviceScope {
 public:
     CudaDeviceScope(int deviceIndex)
-            : previous_(0) {
-        checkCuda(cudaGetDevice(&previous_), "Getting the current CUDA device");
-        if (previous_ != deviceIndex) {
-            checkCuda(cudaSetDevice(deviceIndex), "Selecting a CUDA device");
-        }
-        else {
-            previous_ = -1;
+            : status_(),
+              previous_(-1) {
+        int current = 0;
+        status_     = cudaStatus(cudaGetDevice(&current), "Getting the current CUDA device");
+        if (status_.ok() and current != deviceIndex) {
+            status_ = cudaStatus(cudaSetDevice(deviceIndex), "Selecting a CUDA device");
+            if (status_.ok()) {
+                previous_ = current;
+            }
         }
     }
 
@@ -63,8 +70,13 @@ public:
         }
     }
 
+    Core::Status const& status() const {
+        return status_;
+    }
+
 private:
-    int previous_;  // -1: unchanged
+    Core::Status status_;
+    int          previous_;  // -1: unchanged
 };
 #endif
 
@@ -108,24 +120,24 @@ int deviceIndexOf(Ort::ConstMemoryInfo const& info) {
     return deviceTypeOf(info) == DeviceType::CPU ? 0 : info.GetDeviceId();
 }
 
-void* allocateDeviceMemory(DeviceType type, int deviceIndex, size_t bytes) {
+Core::Expected<void*> allocateDeviceMemory(DeviceType type, int deviceIndex, size_t bytes) {
     switch (type) {
         case DeviceType::CPU: {
             void* data = std::malloc(bytes);
             if (data == nullptr) {
-                Core::Application::us()->criticalError("Onnx: allocating %zu bytes of host memory failed", bytes);
+                return std::unexpected(Core::Status(Core::StatusCode::Internal, "Onnx: allocating " + std::to_string(bytes) + " bytes of host memory failed"));
             }
             return data;
         }
         case DeviceType::CUDA: {
 #ifdef MODULE_CUDA
             CudaDeviceScope scope(deviceIndex);
-            void*           data = nullptr;
-            checkCuda(cudaMalloc(&data, bytes), "Allocating CUDA device memory (cudaMalloc)");
+            TRY(scope.status());
+            void* data = nullptr;
+            TRY(cudaStatus(cudaMalloc(&data, bytes), "Allocating CUDA device memory (cudaMalloc)"));
             return data;
 #else
-            unsupported(type, "Allocating memory");
-            return nullptr;
+            return std::unexpected(unsupported(type, "Allocating memory"));
 #endif
         }
     }
@@ -144,13 +156,13 @@ void freeDeviceMemory(DeviceType type, void* data) {
         case DeviceType::CUDA: {
 #ifdef MODULE_CUDA
             // cudaFree waits for pending work on the memory. At program exit the CUDA runtime may be gone already.
-            cudaError_t status = cudaFree(data);
-            if (status != cudaErrorCudartUnloading) {
-                checkCuda(status, "Freeing CUDA device memory (cudaFree)");
+            cudaError_t error = cudaFree(data);
+            if (error != cudaSuccess and error != cudaErrorCudartUnloading) {
+                Core::Application::us()->criticalError("Onnx: freeing CUDA device memory (cudaFree) failed: %s", cudaGetErrorString(error));
             }
             return;
 #else
-            unsupported(type, "Freeing memory");
+            Core::Application::us()->criticalError("%s", unsupportedMessage(type, "Freeing memory").c_str());
             return;
 #endif
         }
@@ -158,58 +170,56 @@ void freeDeviceMemory(DeviceType type, void* data) {
     defect();
 }
 
-void copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, size_t bytes) {
+Core::Status copyHostToDevice(DeviceType type, void* deviceData, void const* hostData, size_t bytes) {
     switch (type) {
         case DeviceType::CPU:
             std::memcpy(deviceData, hostData, bytes);
-            return;
+            return Core::Status();
         case DeviceType::CUDA:
 #ifdef MODULE_CUDA
-            checkCuda(cudaMemcpyAsync(deviceData, hostData, bytes, cudaMemcpyHostToDevice, cudaStreamPerThread), "Copying to the CUDA device (cudaMemcpyAsync)");
-            checkCuda(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy to the CUDA device");
-            return;
+            TRY(cudaStatus(cudaMemcpyAsync(deviceData, hostData, bytes, cudaMemcpyHostToDevice, cudaStreamPerThread), "Copying to the CUDA device (cudaMemcpyAsync)"));
+            return cudaStatus(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy to the CUDA device");
 #else
-            unsupported(type, "Copying memory");
-            return;
+            return unsupported(type, "Copying memory");
 #endif
     }
     defect();
+    return Core::Status();
 }
 
-void copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, size_t bytes) {
+Core::Status copyDeviceToHost(DeviceType type, void* hostData, void const* deviceData, size_t bytes) {
     switch (type) {
         case DeviceType::CPU:
             std::memcpy(hostData, deviceData, bytes);
-            return;
+            return Core::Status();
         case DeviceType::CUDA:
 #ifdef MODULE_CUDA
-            checkCuda(cudaMemcpyAsync(hostData, deviceData, bytes, cudaMemcpyDeviceToHost, cudaStreamPerThread), "Copying from the CUDA device (cudaMemcpyAsync)");
-            checkCuda(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy from the CUDA device");
-            return;
+            TRY(cudaStatus(cudaMemcpyAsync(hostData, deviceData, bytes, cudaMemcpyDeviceToHost, cudaStreamPerThread), "Copying from the CUDA device (cudaMemcpyAsync)"));
+            return cudaStatus(cudaStreamSynchronize(cudaStreamPerThread), "Waiting for the copy from the CUDA device");
 #else
-            unsupported(type, "Copying memory");
-            return;
+            return unsupported(type, "Copying memory");
 #endif
     }
     defect();
+    return Core::Status();
 }
 
-void synchronizeDevice(DeviceType type, int deviceIndex) {
+Core::Status synchronizeDevice(DeviceType type, int deviceIndex) {
     switch (type) {
         case DeviceType::CPU:
-            return;
+            return Core::Status();
         case DeviceType::CUDA: {
 #ifdef MODULE_CUDA
             CudaDeviceScope scope(deviceIndex);
-            checkCuda(cudaDeviceSynchronize(), "Synchronizing the CUDA device");
-            return;
+            TRY(scope.status());
+            return cudaStatus(cudaDeviceSynchronize(), "Synchronizing the CUDA device");
 #else
-            unsupported(type, "Synchronizing");
-            return;
+            return unsupported(type, "Synchronizing");
 #endif
         }
     }
     defect();
+    return Core::Status();
 }
 
 }  // namespace Onnx

@@ -15,6 +15,7 @@
 #include <Search/LatticeHandler.hh>
 #include <Search/Module.hh>
 #include "LexiconfreeLabelsyncBeamSearch/LexiconfreeLabelsyncBeamSearch.hh"
+#include "LexiconfreeRNNTAlignsyncBeamSearch/LexiconfreeRNNTAlignsyncBeamSearch.hh"
 #include "LexiconfreeRNNTTimesyncBeamSearch/LexiconfreeRNNTTimesyncBeamSearch.hh"
 #include "LexiconfreeTimesyncBeamSearch/LexiconfreeTimesyncBeamSearch.hh"
 #include "TreeBuilder.hh"
@@ -39,6 +40,7 @@ Module_::Module_() {
 const Core::Choice Module_::searchTypeV2Choice(
         "lexiconfree-labelsync-beam-search", SearchTypeV2::LexiconfreeLabelsyncBeamSearchType,
         "lexiconfree-timesync-beam-search", SearchTypeV2::LexiconfreeTimesyncBeamSearchType,
+        "lexiconfree-rnnt-alignsync-beam-search", SearchTypeV2::LexiconfreeRNNTAlignsyncBeamSearchType,
         "lexiconfree-rnnt-timesync-beam-search", SearchTypeV2::LexiconfreeRNNTTimesyncBeamSearchType,
         "tree-labelsync-beam-search", SearchTypeV2::TreeLabelsyncBeamSearchType,
         "tree-timesync-beam-search", SearchTypeV2::TreeTimesyncBeamSearchType,
@@ -127,6 +129,9 @@ SearchAlgorithmV2* Module_::createSearchAlgorithmV2(const Core::Configuration& c
             break;
         case LexiconfreeTimesyncBeamSearchType:
             searchAlgorithm = new Search::LexiconfreeTimesyncBeamSearch(config);
+            break;
+        case LexiconfreeRNNTAlignsyncBeamSearchType:
+            searchAlgorithm = new Search::LexiconfreeRNNTAlignsyncBeamSearch(config);
             break;
         case LexiconfreeRNNTTimesyncBeamSearchType:
             searchAlgorithm = new Search::LexiconfreeRNNTTimesyncBeamSearch(config);

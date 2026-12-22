@@ -159,6 +159,11 @@ def recognize_rnnt(directory: str) -> object:
     return lemmas(search.recognize_segment(frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])))
 
 
+def recognize_rnnt_alignsync(directory: str) -> object:
+    search = create_search(BLANK_VOCAB, RnntScorer, "lexiconfree-rnnt-alignsync-beam-search", directory, **{"blank-label-index": "0"})
+    return lemmas(search.recognize_segment(frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])))
+
+
 def fail(directory: str, method: str) -> object:
     FailingScorer.failing_method = method
     search = create_search(BLANK_VOCAB, FailingScorer, "lexiconfree-timesync-beam-search", directory, **{"blank-label-index": "0"})
@@ -208,6 +213,9 @@ class PythonLabelScorerSearchTest(unittest.TestCase):
 
     def test_rnnt(self) -> None:
         self.assertEqual(run_scenario("recognize_rnnt"), ["A", "<blank>", "B", "<blank>"])
+
+    def test_rnnt_alignsync(self) -> None:
+        self.assertEqual(run_scenario("recognize_rnnt_alignsync"), ["A", "<blank>", "B", "<blank>"])
 
     # An exception in the label scorer fails the segment, which can't be continued, but the next segment works
     def test_exception_in_label_scorer(self) -> None:

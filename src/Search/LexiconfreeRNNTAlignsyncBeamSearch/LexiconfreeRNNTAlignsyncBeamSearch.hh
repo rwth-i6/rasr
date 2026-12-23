@@ -168,6 +168,10 @@ private:
     std::vector<LabelHypothesis> beam_;            // Active hypotheses
     std::vector<LabelHypothesis> terminatedHyps_;  // Hypotheses that have consumed all frames of the segment
 
+    // Hypotheses that have consumed all frames but have an infinite sentence-end score, without this sentence-end.
+    // Only used by `applySentenceEndFallback`
+    std::vector<LabelHypothesis> impossibleEndHyps_;
+
     mutable CommonPrefixCache commonPrefixCache_;
 
     // Pre-allocated intermediate vectors
@@ -259,9 +263,9 @@ private:
 
     /*
      * Call `visit(tokenIdx, score)` for each token to extend `hyp` with: the labels the view of the first label scorer
-     * covers, limited to the `maxExtensionsPerHyp_` best plus those whose transition isn't scored, and blank if the view
-     * doesn't cover it. Only blank if `hyp` has reached the maximum number of labels in the current frame. `score` is
-     * the view's score if it is passed along, otherwise none. Without a view, all tokens are candidates.
+     * covers, limited to the `maxExtensionsPerHyp_` best plus those whose transition isn't scored, and always blank. Only
+     * blank if `hyp` has reached the maximum number of labels in the current frame. `score` is the view's score if it is
+     * passed along, otherwise none. Without a view, all tokens are candidates.
      */
     template<typename Visitor>
     void forEachCandidate(std::optional<Nn::ScoreSpan> const& scoreSpan, LabelHypothesis const& hyp, Visitor&& visit);
@@ -285,13 +289,14 @@ private:
 
     /*
      * Move the hypotheses marked in `hypIsUnscorable_` from `beam_` to `terminatedHyps_`. If a sentence end is used, it
-     * is appended to them and scored by all label scorers that can score it.
+     * is appended to them and scored by all label scorers that can score it. Those with an infinite sentence-end score go
+     * to `impossibleEndHyps_` instead.
      */
     Core::Status terminateHypotheses();
 
     /*
-     * If no hypothesis has been terminated by the end of the segment, or only ones with an impossible sentence end, keep
-     * the hypotheses as they are if the sentence-end fallback is enabled, otherwise replace them by an empty one.
+     * If no hypothesis has been terminated by the end of the segment, use the ones with an impossible sentence end, or
+     * else the active ones, if the sentence-end fallback is enabled. Otherwise use an empty hypothesis.
      */
     void applySentenceEndFallback();
 

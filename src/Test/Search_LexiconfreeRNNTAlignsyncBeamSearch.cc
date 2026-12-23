@@ -52,12 +52,13 @@ using ScoreFunction = std::function<Search::Score(Labels const& history, size_t 
  */
 class TransducerScorer : public Nn::LabelScorer {
 public:
-    TransducerScorer(ScoreFunction score, size_t historyLength)
+    TransducerScorer(ScoreFunction score, size_t historyLength, size_t maxFrames = 1000ul)
             : Core::Component(Core::Configuration()),
               Nn::LabelScorer(Core::Configuration(), Nn::TransitionPresetType::TRANSDUCER),
               longestScoredHistory(0ul),
               score_(std::move(score)),
               historyLength_(historyLength),
+              maxFrames_(maxFrames),
               numFrames_(0ul) {}
 
     size_t longestScoredHistory;
@@ -71,7 +72,7 @@ public:
         return {};
     }
     Core::Status addInput(Nn::DataView const&) override {
-        ++numFrames_;
+        numFrames_ = std::min(numFrames_ + 1ul, maxFrames_);
         return {};
     }
     Core::Expected<Nn::ScoringContextRef> getInitialScoringContext() override {
@@ -112,6 +113,7 @@ public:
 private:
     ScoreFunction score_;
     size_t        historyLength_;
+    size_t        maxFrames_;  // Further inputs are ignored
     size_t        numFrames_;
 };
 
@@ -355,15 +357,27 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, SentenceEndIsScoredAtTerm
     EXPECT_DOUBLE_EQ(3.0, score(), 1e-4);
 }
 
-// An impossible sentence end must not leave the search without any hypothesis
+// The hypotheses are kept without the sentence end, so the best one still wins
 TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, ImpossibleSentenceEnd) {
     sentenceEndSpecial_ = "sentence-end";
-    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score { return next == Blank ? 0.0 : unlikely; },
+    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score { return next == Blank ? (history.empty() ? 10.0 : 0.0) : (next == A and history.empty() ? 1.0 : unlikely); },
            [](Labels const&) {
                return Core::Type<Search::Score>::max;
            });
     recognize(1ul);
-    EXPECT_EQ(std::string("<b> </s>"), labels());
+    EXPECT_EQ(std::string("A <b>"), labels());
+    EXPECT_DOUBLE_EQ(1.0, score(), 1e-4);
+}
+
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, TerminatesWhenAnyLabelScorerHasNoMoreFrames) {
+    ScoreFunction scores = [](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score {
+        return next == Blank ? 1.0 : unlikely;
+    };
+    create(scores, Core::Ref<Nn::LabelScorer>(new TransducerScorer(scores, historyLength_, 1ul)));
+    recognize(3ul);
+    EXPECT_EQ(std::string("<b>"), labels());
+    EXPECT_EQ(1ul, size_t(search_->getCurrentBestTraceback()->back().time));
+    EXPECT_DOUBLE_EQ(2.0, score(), 1e-4);
 }
 
 // If "A <b> <b>" and "<b> A <b>" aren't merged, they push "<b> <b> <b>" out of the beam
@@ -419,16 +433,20 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, RecombinationModes) {
         }
         return next == A and history.empty() ? 1.0 : unlikely;
     };
-    create(scores);
-    recognize(2ul);
-    EXPECT_EQ(std::string("A"), output());
-    EXPECT_DOUBLE_EQ(1.0, score(), 1e-4);
+    // The alignments are recombined in the last step or two steps before
+    for (size_t numFrames : {2ul, 4ul}) {
+        setParameter("*.recombination-mode", "viterbi");
+        create(scores);
+        recognize(numFrames);
+        EXPECT_EQ(std::string("A"), output());
+        EXPECT_DOUBLE_EQ(1.0, score(), 1e-4);
 
-    setParameter("*.recombination-mode", "sum");
-    create(scores);
-    recognize(2ul);
-    EXPECT_EQ(std::string("A"), output());
-    EXPECT_DOUBLE_EQ(1.0 - std::log(2.0), score(), 1e-4);
+        setParameter("*.recombination-mode", "sum");
+        create(scores);
+        recognize(numFrames);
+        EXPECT_EQ(std::string("A"), output());
+        EXPECT_DOUBLE_EQ(1.0 - std::log(2.0), score(), 1e-4);
+    }
 }
 
 // The scoring context doesn't tell "A" and "B" apart, but their probabilities must not be summed
@@ -457,6 +475,34 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, LengthNormalization) {
     create(scores);
     recognize(1ul);
     EXPECT_EQ(std::string("A"), output());
+}
+
+// "B A" has a worse score than "A" but a better length-normalized score. Both have the same scoring context.
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, RecombinationUsesLengthNormalization) {
+    historyLength_ = 1ul;
+    setParameter("*.length-norm-scale", "1.0");
+    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score {
+        if (next == Blank) {
+            return history == Labels{A} ? 2.0 : unlikely;
+        }
+        if (history.empty()) {
+            return next == A ? 1.0 : (next == B ? 0.5 : unlikely);
+        }
+        return history == Labels{B} and next == A ? 1.0 : unlikely;
+    });
+    recognize(1ul);
+    EXPECT_EQ(std::string("B A"), output());
+}
+
+// Blank has the better score, but "A" the better length-normalized score, so blank must not use up the limit
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, DefaultMaxExtensionsKeepBestHypothesis) {
+    setParameter("*.max-beam-size", "1");
+    setParameter("*.length-norm-scale", "1.0");
+    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score {
+        return next == Blank ? (history.empty() ? 2.0 : 0.3) : (next == A and history.empty() ? 2.3 : unlikely);
+    });
+    recognize(1ul);
+    EXPECT_EQ(std::string("A <b>"), labels());
 }
 
 // "", "A", "B" and "C" reach the end of the segment in different steps and with the same scoring context

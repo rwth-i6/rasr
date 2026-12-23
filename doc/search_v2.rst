@@ -473,14 +473,16 @@ the result doesn't depend on how the features are split into chunks.
   sentence-end is used.
 * ``sentence-end-fall-back`` (bool): controls what happens if no hypothesis could be terminated by the end of the
   segment, because all extensions or all sentence-ends are impossible (infinite score). If enabled, the hypotheses are
-  kept as they are, i.e. incomplete if they haven't consumed all frames. If disabled, an empty hypothesis is produced.
-  Also applies if no sentence-end is used. Default ``true``.
+  kept as they are, i.e. without sentence-end, and incomplete if none has consumed all frames. If disabled, an empty
+  hypothesis is produced. Also applies if no sentence-end is used. Default ``true``.
 * ``recombination-mode`` (``off``/``sum``/``viterbi``): same meaning as for ``lexiconfree-rnnt-timesync-beam-search``
   above. Hypotheses must also have emitted the same number of labels since the last blank. So ``A <blank>`` and
   ``<blank> A`` are not recombined, because their next transitions have different types (e.g. ``blank-loop`` and
   ``label-to-blank``) and they can still emit a different number of labels in the frame. Default ``viterbi``.
-* ``num-histogram-bins``, ``enable-histogram-pruning``, ``max-extensions-per-hyp``, ``cache-cleanup-interval``,
-  ``maximum-stable-delay``, ``maximum-stable-delay-pruning-interval``: same meaning and defaults as for
+* ``max-extensions-per-hyp`` (int): same meaning and default as for ``lexiconfree-timesync-beam-search`` above, but it
+  only limits the labels. Blank is always created in addition.
+* ``num-histogram-bins``, ``enable-histogram-pruning``, ``cache-cleanup-interval``, ``maximum-stable-delay``,
+  ``maximum-stable-delay-pruning-interval``: same meaning and defaults as for
   ``lexiconfree-timesync-beam-search`` above. For ``maximum-stable-delay``, the decoded frames are counted up to the
   latest frame of any hypothesis. Hypotheses that are further behind than the delay can be pruned because of it.
 
@@ -497,8 +499,8 @@ Order of operations for one decoding step, assuming two label scorers ``L_1`` an
 ``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
 
 #. From the active hypotheses, create one extension candidate for each hypothesis and vocab token (excluding
-   sentence-end), limited to the best ``max-extensions-per-hyp`` tokens per hypothesis according to ``L_1``, or only to
-   blank after ``max-labels-per-timeframe`` labels.
+   sentence-end), limited to blank and the best ``max-extensions-per-hyp`` labels per hypothesis according to ``L_1``, or
+   only to blank after ``max-labels-per-timeframe`` labels.
 #. Add the ``L_1`` score contribution for each extension.
 #. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1``.
 #. Add the ``L_2`` score contribution to the surviving extensions.

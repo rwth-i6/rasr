@@ -160,7 +160,7 @@ const Core::ParameterInt LexiconfreeRNNTAlignsyncBeamSearch::paramMaxLabelsPerFr
 
 const Core::ParameterInt LexiconfreeRNNTAlignsyncBeamSearch::paramMaxExtensionsPerHyp(
         "max-extensions-per-hyp",
-        "Maximum number of extensions per hypothesis, taking the best labels according to the first label scorer."
+        "Maximum number of label extensions per hypothesis in addition to blank, taking the best labels according to the first label scorer."
         " If not set, this defaults to the first max-beam-size unless the first score-threshold is set, in which case it is not limited."
         " With enable-histogram-pruning=false the default does not change the best hypotheses; with histogram pruning"
         " the kept set can shift slightly. With a single label scorer, lattices can become sparser.",
@@ -375,6 +375,7 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::enterSegment(Bliss::SpeechSegme
     // Reset beam to a single empty hypothesis
     commonPrefixCache_.reset();
     terminatedHyps_.clear();
+    impossibleEndHyps_.clear();
     beam_.clear();
     beam_.push_back(LabelHypothesis());
 
@@ -536,6 +537,7 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::decodeStep() {
     recombination(newBeam_);
     if (anyTerminated) {
         recombination(terminatedHyps_);
+        recombination(impossibleEndHyps_);
     }
     recombinationTime_.stop();
     numTerminatedHypsAfterRecombination_ += terminatedHyps_.size();
@@ -789,7 +791,8 @@ void LexiconfreeRNNTAlignsyncBeamSearch::forEachCandidate(std::optional<Nn::Scor
         });
     }
     else {
-        // Limit them to the `maxExtensionsPerHyp_` best. The score is only part of the extension score if the
+        // Limit them to the `maxExtensionsPerHyp_` best. Blank is kept in addition, because it can't be ranked against
+        // labels by score if length normalization is used. The score is only part of the extension score if the
         // transition is scored. Otherwise, the token can't be ranked and is always kept because dropping it would
         // change the results.
         auto& heap = tokenSelectionHeap_;
@@ -799,7 +802,7 @@ void LexiconfreeRNNTAlignsyncBeamSearch::forEachCandidate(std::optional<Nn::Scor
             if (tokenIdx >= numTokens or tokenIdx == sentenceEndLabelIndex_) {
                 return;
             }
-            if (not labelScorers_.front()->scoresTransition(inferTransitionType(hyp.currentToken, tokenIdx))) {
+            if (tokenIdx == blankLabelIndex_ or not labelScorers_.front()->scoresTransition(inferTransitionType(hyp.currentToken, tokenIdx))) {
                 selectedTokens_.push_back(tokenIdx);
                 return;
             }
@@ -986,6 +989,10 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::terminateHypotheses() {
 
     for (auto const& ext : extensions_) {
         auto const& baseHyp = beam_[ext.baseHypIndex];
+        if (isInfinite(ext.score)) {
+            impossibleEndHyps_.push_back(baseHyp);
+            continue;
+        }
         // The scoring context is not updated as no further scoring is done afterwards
         terminatedHyps_.push_back({baseHyp, ext, baseHyp.scoringContexts, lengthNormScale_});
     }
@@ -993,19 +1000,24 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::terminateHypotheses() {
 }
 
 void LexiconfreeRNNTAlignsyncBeamSearch::applySentenceEndFallback() {
-    auto const& bestHypothesis = getBestHypothesis();
-    if (not terminatedHyps_.empty() and not isInfinite(bestHypothesis.score)) {
+    if (not terminatedHyps_.empty()) {
         return;
     }
 
     warning() << "No hypothesis could be terminated by the end of the segment";
+
+    // Prefer hypotheses that have at least consumed all frames
+    if (not impossibleEndHyps_.empty()) {
+        beam_.clear();
+        terminatedHyps_.swap(impossibleEndHyps_);
+    }
     if (sentenceEndFallback_) {
         log() << "Use sentence-end fallback";
         return;
     }
 
     LabelHypothesis emptyHypothesis;
-    emptyHypothesis.trace = Core::ref(new LatticeTrace(emptyHypothesis.trace, nullptr, bestHypothesis.trace->time, {0, 0}, {}));
+    emptyHypothesis.trace = Core::ref(new LatticeTrace(emptyHypothesis.trace, nullptr, getBestHypothesis().trace->time, {0, 0}, {}));
     beam_.clear();
     terminatedHyps_.assign(1ul, emptyHypothesis);
 }
@@ -1087,14 +1099,10 @@ void LexiconfreeRNNTAlignsyncBeamSearch::pruneHypotheses() {
     }
 
     if (bestTerminated != terminatedHyps_.end()) {
-        if (not isInfinite(bestTerminated->score)) {
-            scorePruning(terminatedHyps_, relativeThreshold(*bestTerminated), maxBeamSize);
-        }
-        else if (terminatedHyps_.size() > maxBeamSize) {
-            // The sentence end is impossible for all terminated hypotheses. Keep some, as they may be the only result
-            terminatedHyps_.erase(terminatedHyps_.begin() + maxBeamSize, terminatedHyps_.end());
-        }
+        scorePruning(terminatedHyps_, relativeThreshold(*bestTerminated), maxBeamSize);
     }
+
+    scorePruning(impossibleEndHyps_, Core::Type<Score>::max, maxBeamSize);
 }
 
 void LexiconfreeRNNTAlignsyncBeamSearch::recombination(std::vector<LabelHypothesis>& hypotheses) {
@@ -1148,7 +1156,7 @@ void LexiconfreeRNNTAlignsyncBeamSearch::recombination(std::vector<LabelHypothes
         Score mergedScore    = scaledLogAdd(representative->score, hyp.score, 1.0f, 1.0f);
 
         // Keep the better hyp as representative
-        if (hyp.score < representative->score) {
+        if (hyp < *representative) {
             std::swap(*representative, hyp);
         }
 

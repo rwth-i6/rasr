@@ -61,35 +61,7 @@ struct OutputLayer {
         copyAsync(dst, row + k);
     }
     __device__ __forceinline__ void finish(Args const& args, char* shared, RowId const*, Accumulator& acc, Tile const& t) const {
-        // Maxima per warp, then per tile in shared memory, then over all tiles in global memory
-        u64* const tileBest = reinterpret_cast<u64*>(shared);
-        if (threadIdx.x < t.nRows) {
-            tileBest[threadIdx.x] = 0;
-        }
-        __syncthreads();
-#pragma unroll
-        for (int m = 0; m < ROW_BLOCKS; ++m) {
-            if (m < t.warpRows) {
-#pragma unroll
-                for (int half16 = 0; half16 < 2; ++half16) {
-                    u64 best = 0;
-                    FOR_COLS {
-                        best = max(best, scoreKey(acc[m][n][half16 * 2] + args.bias[c], c));
-                        best = max(best, scoreKey(acc[m][n][half16 * 2 + 1] + args.bias[c + 1], c + 1));
-                    }
-                    best        = max(best, __shfl_xor_sync(~0u, best, 1));
-                    best        = max(best, __shfl_xor_sync(~0u, best, 2));
-                    int const r = t.warpRow + m * 16 + half16 * 8 + t.group;
-                    if (t.inGroup == 0 and r < t.nRows) {
-                        atomicMax(tileBest + r, best);
-                    }
-                }
-            }
-        }
-        __syncthreads();
-        if (threadIdx.x < t.nRows) {
-            atomicMax(args.best + firstFrame + t.row0 + threadIdx.x, tileBest[threadIdx.x]);
-        }
+        updateBest(args.best + firstFrame + t.row0, shared, acc, t, [&](float score, int c) { return score + args.bias[c]; });
     }
 };
 

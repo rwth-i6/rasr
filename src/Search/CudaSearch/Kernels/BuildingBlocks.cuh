@@ -142,6 +142,22 @@ __device__ __forceinline__ void findFrames(float const** frames, InputChunk cons
     }
 }
 
+__device__ __forceinline__ float warpSum(float x) {
+#pragma unroll
+    for (int offset = 1; offset < 32; offset *= 2) {
+        x += __shfl_xor_sync(~0u, x, offset);
+    }
+    return x;
+}
+
+__device__ __forceinline__ float warpMax(float x) {
+#pragma unroll
+    for (int offset = 1; offset < 32; offset *= 2) {
+        x = max(x, __shfl_xor_sync(~0u, x, offset));
+    }
+    return x;
+}
+
 // Order-preserving, the lowest label wins among equal scores
 __device__ __forceinline__ u64 scoreKey(float score, unsigned label) {
     unsigned bits = __float_as_uint(score);
@@ -310,6 +326,41 @@ __device__ __forceinline__ void tile(Args const& args, char* shared, Op const& o
 // The columns `c` of the product and `c + 1` of this thread
 #define FOR_COLS \
     _Pragma("unroll") for (int n = 0; n < COL_BLOCKS; ++n) if (int const c = t.col0 + t.warpCol + n * 8 + t.inGroup * 2; n < t.warpCols)
+
+// Update the `scoreKey` of the best column of each row of a tile, for products whose tiles share rows. `score(sum, column)`
+// returns the score of a column.
+template<class Score>
+__device__ __forceinline__ void updateBest(u64* best, char* shared, Accumulator& acc, Tile const& t, Score const& score) {
+    // Maxima per warp, then per tile in shared memory, then over all tiles in global memory
+    u64* const tileBest = reinterpret_cast<u64*>(shared);
+    if (threadIdx.x < t.nRows) {
+        tileBest[threadIdx.x] = 0;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int m = 0; m < ROW_BLOCKS; ++m) {
+        if (m < t.warpRows) {
+#pragma unroll
+            for (int half16 = 0; half16 < 2; ++half16) {
+                u64 key = 0;
+                FOR_COLS {
+                    key = max(key, scoreKey(score(acc[m][n][half16 * 2], c), c));
+                    key = max(key, scoreKey(score(acc[m][n][half16 * 2 + 1], c + 1), c + 1));
+                }
+                key         = max(key, __shfl_xor_sync(~0u, key, 1));
+                key         = max(key, __shfl_xor_sync(~0u, key, 2));
+                int const r = t.warpRow + m * 16 + half16 * 8 + t.group;
+                if (t.inGroup == 0 and r < t.nRows) {
+                    atomicMax(tileBest + r, key);
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x < t.nRows) {
+        atomicMax(best + threadIdx.x, tileBest[threadIdx.x]);
+    }
+}
 
 // Best split for `rowBlocks` * 16 rows and `colBlocks` * 8 columns, from estimated cycles for loading and computing
 inline Plan makePlan(int rowBlocks, int colBlocks, int inner, int blocks) {

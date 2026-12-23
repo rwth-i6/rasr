@@ -98,16 +98,20 @@ public:
     // `source(row, nRows)` is the original position of a row of a matrix with `nRows` rows.
     template<class F>
     half const* uploadMatrix(std::vector<std::pair<float const*, int>> const& matrices, int cols, F const& source) {
-        std::vector<half> v;
+        size_t nRows = 0;
+        for (auto const& [matrix, rows] : matrices) {
+            nRows += rows;
+        }
+        std::vector<half> v((nRows + 7) / 8 * 8 * cols, __float2half(0.0f));
+        half*             target = v.data();
         for (auto const& [matrix, rows] : matrices) {
             for (int i = 0; i < rows; ++i) {
                 float const* row = matrix + size_t(source(i, rows)) * cols;
                 for (int k = 0; k < cols; ++k) {
-                    v.push_back(__float2half(row[k]));
+                    *target++ = __float2half(row[k]);
                 }
             }
         }
-        v.resize((v.size() / cols + 7) / 8 * 8 * cols, __float2half(0.0f));
         return upload(v);
     }
 

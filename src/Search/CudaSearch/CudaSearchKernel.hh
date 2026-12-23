@@ -35,7 +35,7 @@ public:
 
     struct Label {
         u32 id;
-        u32 frame;  // Frame of the segment in which the label was found
+        u32 frame;  // Frame in which the label was found, or its position in the result if the search isn't time-synchronous
     };
 
     struct Result {

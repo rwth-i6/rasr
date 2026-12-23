@@ -31,6 +31,10 @@ The detail page of each kernel lists all settings that are coded into it.
      - Model
      - Search
      - Mode
+   * - :doc:`cohere-transcribe-2.0_greedy-en_offline_v1`
+     - Cohere Transcribe 2 (English)
+     - greedy, no language model
+     - offline
    * - :doc:`granite-5.0-turboctc_greedy_offline_v1`
      - IBM Granite Speech 5.0 470M TurboCTC (multilingual)
      - greedy, no language model
@@ -43,6 +47,7 @@ The detail page of each kernel lists all settings that are coded into it.
 .. toctree::
    :hidden:
 
+   cohere-transcribe-2.0_greedy-en_offline_v1
    granite-5.0-turboctc_greedy_offline_v1
    parakeet-tdt-v2_greedy_offline_v1
 
@@ -110,7 +115,8 @@ Segments can also be added one by one with ``add_segment``, ``put_features`` and
 their encoder states come from different batches. ``add_segments`` is faster for many segments.
 
 Segments must be complete before they are decoded, and only the single best result is available. The end time of a word is
-the frame after the one in which its label was found. The acoustic score of each word is the score of the whole segment,
+the frame after the one in which its label was found. For encoder-decoder models, it is the position of the label instead,
+starting with 1. The acoustic score of each word is the score of the whole segment,
 or 0 if the kernel doesn't compute scores.
 
 Versions of handwritten kernels

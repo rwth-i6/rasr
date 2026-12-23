@@ -17,6 +17,7 @@
 #include <Core/Parameter.hh>
 
 #ifdef MODULE_CUDA
+#include "Kernels/CohereTranscribe2GreedyEnOfflineV1/Kernel.hh"
 #include "Kernels/Granite5TurboCtcGreedyOfflineV1/Kernel.hh"
 #include "Kernels/ParakeetTdtV2GreedyOfflineV1/Kernel.hh"
 #endif
@@ -44,6 +45,9 @@ static const Core::ParameterBool paramUseGraph(
 Core::Expected<std::unique_ptr<CudaSearchKernel>> createCudaSearchKernel(Core::Configuration const& config) {
     std::string const name = paramKernel(config);
 #ifdef MODULE_CUDA
+    if (name == "cohere-transcribe-2.0_greedy-en_offline_v1") {
+        return CohereTranscribe2GreedyEnOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
+    }
     if (name == "granite-5.0-turboctc_greedy_offline_v1") {
         return Granite5TurboCtcGreedyOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
     }

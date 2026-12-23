@@ -4,7 +4,9 @@ target_sources(
 if(${MODULE_CUDA})
     target_sources(
         RasrSearch
-        PRIVATE Kernels/CudaData.cc
+        PRIVATE Kernels/CohereTranscribe2GreedyEnOfflineV1/Decoder.cu
+                Kernels/CohereTranscribe2GreedyEnOfflineV1/Kernel.cc
+                Kernels/CudaData.cc
                 Kernels/Granite5TurboCtcGreedyOfflineV1/Decoder.cu
                 Kernels/Granite5TurboCtcGreedyOfflineV1/Kernel.cc
                 Kernels/ParakeetTdtV2GreedyOfflineV1/Decoder.cu

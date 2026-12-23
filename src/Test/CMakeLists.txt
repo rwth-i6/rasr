@@ -22,6 +22,8 @@ add_executable(
     Math_LinearConjugateGradient.cc
     Math_Utilities.cc
     Registry.cc
+    Search_CudaSearch.cc
+    Search_Safetensors.cc
     Search_Traceback.cc
     Speech_AllophoneStateGraphBuilder.cc
     Test_File.cc
@@ -50,6 +52,10 @@ if(${MODULE_NN})
                 Nn_ScoreAccessor.cc
                 Nn_Statistics.cc
     )
+endif()
+
+if(${MODULE_CUDA})
+    target_sources(unit-test PRIVATE Search_ParakeetTdtV2GreedyOfflineV1.cc)
 endif()
 
 if(${MODULE_SENTENCEPIECE})

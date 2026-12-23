@@ -18,6 +18,7 @@
 #include <Core/Configuration.hh>
 #include <Core/Singleton.hh>
 #include "SearchV2.hh"
+#include "SearchV3.hh"
 
 #include "TreeBuilder.hh"
 
@@ -62,6 +63,8 @@ public:
     SearchAlgorithm*                     createRecognizer(SearchType type, const Core::Configuration& config) const;
     SearchAlgorithmV2*                   createSearchAlgorithmV2(const Core::Configuration& config) const;
     LatticeHandler*                      createLatticeHandler(const Core::Configuration& c) const;
+
+    Core::Expected<std::unique_ptr<SearchAlgorithmV3>> createSearchAlgorithmV3(const Core::Configuration& config) const;
 };
 
 typedef Core::SingletonHolder<Module_> Module;

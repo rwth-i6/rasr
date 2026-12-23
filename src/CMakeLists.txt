@@ -43,6 +43,10 @@ if(${MODULE_TENSORFLOW})
     add_subdirectory(Tensorflow)
 endif()
 
+if(${MODULE_TORCH})
+    add_subdirectory(Torch)
+endif()
+
 if(${MODULE_TEST})
     add_subdirectory(Test)
 endif()

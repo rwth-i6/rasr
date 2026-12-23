@@ -24,6 +24,34 @@
 
 namespace py = pybind11;
 
+static Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback, bool afterCut) {
+    std::vector<TracebackItem> result;
+    result.reserve(traceback->size());
+
+    auto begin    = traceback->begin();
+    u32  prevTime = 0;
+    if (afterCut and begin != traceback->end()) {
+        // After a cut, tracebacks start at the cut trace, whose word was already returned by `getCommonPrefix`
+        prevTime = begin->time;
+        ++begin;
+    }
+
+    for (auto it = begin; it != traceback->end(); ++it) {
+        if (not it->pronunciation or not it->pronunciation->lemma()) {
+            continue;
+        }
+        result.push_back({
+                .lemma     = it->pronunciation->lemma()->symbol(),
+                .amScore   = it->score.acoustic,
+                .lmScore   = it->score.lm,
+                .startTime = prevTime,
+                .endTime   = it->time,
+        });
+        prevTime = it->time;
+    }
+    return result;
+}
+
 SearchAlgorithm::SearchAlgorithm(const Core::Configuration& c)
         : Core::Component(c),
           latticeHandler_(Flf::Module::instance().createLatticeHandler(config)),
@@ -135,7 +163,7 @@ Core::Status SearchAlgorithm::putFeatures(Python::Features const& features) {
 
 Core::Expected<Traceback> SearchAlgorithm::getCurrentBestTraceback() {
     TRY(decode());
-    return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback());
+    return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback(), bool(cutTrace_));
 }
 
 Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
@@ -144,7 +172,7 @@ Core::Expected<Traceback> SearchAlgorithm::getCommonPrefix() {
     if (not lastCommonPrefix_) {
         return Traceback{};
     }
-    return searchTracebackToPythonTraceback(lastCommonPrefix_->performTraceback());
+    return searchTracebackToPythonTraceback(lastCommonPrefix_->performTraceback(), bool(cutTrace_));
 }
 
 Core::Status SearchAlgorithm::cutTracesBeforeCommonPrefix() {
@@ -259,34 +287,6 @@ Core::Status SearchAlgorithm::decode() {
     return status_;
 }
 
-Traceback SearchAlgorithm::searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback) {
-    std::vector<TracebackItem> result;
-    result.reserve(traceback->size());
-
-    auto begin    = traceback->begin();
-    u32  prevTime = 0;
-    if (cutTrace_ and begin != traceback->end()) {
-        // After a cut, tracebacks start at the cut trace, whose word was already returned by `getCommonPrefix`
-        prevTime = begin->time;
-        ++begin;
-    }
-
-    for (auto it = begin; it != traceback->end(); ++it) {
-        if (not it->pronunciation or not it->pronunciation->lemma()) {
-            continue;
-        }
-        result.push_back({
-                .lemma     = it->pronunciation->lemma()->symbol(),
-                .amScore   = it->score.acoustic,
-                .lmScore   = it->score.lm,
-                .startTime = prevTime,
-                .endTime   = it->time,
-        });
-        prevTime = it->time;
-    }
-    return result;
-}
-
 void SearchAlgorithm::closeSegmentLog() {
     if (not segmentOpen_) {
         return;
@@ -294,4 +294,55 @@ void SearchAlgorithm::closeSegmentLog() {
     clog() << Core::XmlClose("segment");
     segmentOpen_ = false;
     ++segmentIndex_;
+}
+
+BatchedSearchAlgorithm::BatchedSearchAlgorithm(const Core::Configuration& c, std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm)
+        : Core::Component(c),
+          searchAlgorithm_(std::move(searchAlgorithm)),
+          lexicon_(new Flf::Lexicon(select("lexicon"))),
+          modelCombination_(config, searchAlgorithm_->requiredModelCombination(), searchAlgorithm_->requiredAcousticModel(), lexicon_) {}
+
+Core::Expected<std::unique_ptr<BatchedSearchAlgorithm>> BatchedSearchAlgorithm::create(const Core::Configuration& c) {
+    auto searchAlgorithm = TRY(Search::Module::instance().createSearchAlgorithmV3(Core::Configuration(c, "search-algorithm")));
+    auto result          = std::unique_ptr<BatchedSearchAlgorithm>(new BatchedSearchAlgorithm(c, std::move(searchAlgorithm)));
+    if (not result->searchAlgorithm_->setModelCombination(result->modelCombination_)) {
+        return std::unexpected(Core::Status(Core::StatusCode::FailedPrecondition, "The lexicon doesn't fit the search algorithm, see the warning in the log"));
+    }
+    return result;
+}
+
+size_t BatchedSearchAlgorithm::maxActiveSegments() const {
+    return searchAlgorithm_->maxActiveSegments();
+}
+
+Core::Expected<BatchedSearchAlgorithm::SegmentHandle> BatchedSearchAlgorithm::addSegment(std::string const& name) {
+    return searchAlgorithm_->addSegment(name);
+}
+
+Core::Status BatchedSearchAlgorithm::putFeatures(SegmentHandle segment, Python::Features const& features) {
+    size_t const nDims = features.shape.size();
+    if (nDims != 2ul and not(nDims == 3ul and features.shape[0] == 1ul)) {
+        return Core::Status(Core::StatusCode::InvalidArgument, "Features must have shape [T, F] or [1, T, F]");
+    }
+    return searchAlgorithm_->putFeatures(segment, features.data, features.shape[nDims - 2ul]);
+}
+
+Core::Status BatchedSearchAlgorithm::signalNoMoreFeatures(SegmentHandle segment) {
+    return searchAlgorithm_->signalNoMoreFeatures(segment);
+}
+
+Core::Expected<bool> BatchedSearchAlgorithm::decodeStep() {
+    return searchAlgorithm_->decodeStep();
+}
+
+bool BatchedSearchAlgorithm::isFinished(SegmentHandle segment) const {
+    return searchAlgorithm_->isFinished(segment);
+}
+
+Traceback BatchedSearchAlgorithm::getCurrentBestTraceback(SegmentHandle segment) const {
+    return searchTracebackToPythonTraceback(searchAlgorithm_->getCurrentBestTraceback(segment), false);
+}
+
+void BatchedSearchAlgorithm::removeSegment(SegmentHandle segment) {
+    searchAlgorithm_->removeSegment(segment);
 }

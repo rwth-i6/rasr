@@ -14,6 +14,8 @@
  */
 #include <Search/LatticeHandler.hh>
 #include <Search/Module.hh>
+#include "CudaSearch/CudaSearch.hh"
+#include "CudaSearch/CudaSearchKernelFactory.hh"
 #include "LexiconfreeLabelsyncBeamSearch/LexiconfreeLabelsyncBeamSearch.hh"
 #include "LexiconfreeRNNTTimesyncBeamSearch/LexiconfreeRNNTTimesyncBeamSearch.hh"
 #include "LexiconfreeTimesyncBeamSearch/LexiconfreeTimesyncBeamSearch.hh"
@@ -142,6 +144,10 @@ SearchAlgorithmV2* Module_::createSearchAlgorithmV2(const Core::Configuration& c
             break;
     }
     return searchAlgorithm;
+}
+
+Core::Expected<std::unique_ptr<SearchAlgorithmV3>> Module_::createSearchAlgorithmV3(const Core::Configuration& config) const {
+    return std::make_unique<CudaSearch>(config, TRY(createCudaSearchKernel(config)));
 }
 
 LatticeHandler* Module_::createLatticeHandler(const Core::Configuration& c) const {

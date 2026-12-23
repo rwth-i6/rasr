@@ -216,4 +216,20 @@ void bindSearchAlgorithm(py::module_& module) {
             &SearchAlgorithm::modelCombination,
             py::return_value_policy::reference_internal,
             "Return the model combination used by the search.");
+
+    /*
+     * ================================
+     * === Batched Search Algorithm ===
+     * ================================
+     */
+    py::class_<BatchedSearchAlgorithm>(module, "BatchedSearchAlgorithm", "Recognition of several segments at the same time.")
+            .def(py::init([](const Core::Configuration& config) { return valueOrThrow(BatchedSearchAlgorithm::create(config)); }), py::arg("config"))
+            .def("max_active_segments", &BatchedSearchAlgorithm::maxActiveSegments)
+            .def("add_segment", [](BatchedSearchAlgorithm& self, std::string const& name) { return valueOrThrow(self.addSegment(name)); }, py::arg("name") = "")
+            .def("put_features", [](BatchedSearchAlgorithm& self, size_t segment, py::object const& features) { throwOnError(self.putFeatures(segment, Python::featuresFromPython(features))); }, py::arg("segment"), py::arg("feature_array"))
+            .def("signal_no_more_features", [](BatchedSearchAlgorithm& self, size_t segment) { throwOnError(self.signalNoMoreFeatures(segment)); }, py::arg("segment"))
+            .def("decode_step", [](BatchedSearchAlgorithm& self) { return valueOrThrow(self.decodeStep()); })
+            .def("is_finished", &BatchedSearchAlgorithm::isFinished, py::arg("segment"))
+            .def("get_current_best_traceback", &BatchedSearchAlgorithm::getCurrentBestTraceback, py::arg("segment"))
+            .def("remove_segment", &BatchedSearchAlgorithm::removeSegment, py::arg("segment"));
 }

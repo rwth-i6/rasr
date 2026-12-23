@@ -19,6 +19,10 @@ if(${MODULE_ONNX})
     include(cmake_resources/Onnx.cmake)
 endif()
 
+if(${MODULE_TORCH})
+    include(cmake_resources/Torch.cmake)
+endif()
+
 if(${MODULE_SENTENCEPIECE})
     include(cmake_resources/SentencePiece.cmake)
 endif()

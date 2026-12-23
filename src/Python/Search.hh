@@ -20,6 +20,7 @@
 #include <Flf/LatticeHandler.hh>
 #include <Flf/Lexicon.hh>
 #include <Search/SearchV2.hh>
+#include <Search/SearchV3.hh>
 
 #include "Features.hh"
 
@@ -115,10 +116,34 @@ private:
     template<typename F>
     auto interruptible(F&& f) -> decltype(f());
 
-    Traceback searchTracebackToPythonTraceback(Core::Ref<Search::Traceback const> traceback);
-
     // Close the currently open `segment` log element, if there is one
     void closeSegmentLog();
+};
+
+/*
+ * Search on several segments at the same time, see `Search::SearchAlgorithmV3`.
+ */
+class BatchedSearchAlgorithm : public Core::Component {
+public:
+    typedef Search::SearchAlgorithmV3::SegmentHandle SegmentHandle;
+
+    static Core::Expected<std::unique_ptr<BatchedSearchAlgorithm>> create(const Core::Configuration& c);
+
+    size_t                        maxActiveSegments() const;
+    Core::Expected<SegmentHandle> addSegment(std::string const& name);
+    Core::Status                  putFeatures(SegmentHandle segment, Python::Features const& features);
+    Core::Status                  signalNoMoreFeatures(SegmentHandle segment);
+    Core::Expected<bool>          decodeStep();
+    bool                          isFinished(SegmentHandle segment) const;
+    Traceback                     getCurrentBestTraceback(SegmentHandle segment) const;
+    void                          removeSegment(SegmentHandle segment);
+
+private:
+    BatchedSearchAlgorithm(const Core::Configuration& c, std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm);
+
+    std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm_;
+    Flf::LexiconRef                            lexicon_;
+    Speech::ModelCombination                   modelCombination_;
 };
 
 #endif  // _PYTHON_SEARCH_HH

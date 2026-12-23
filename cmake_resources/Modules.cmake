@@ -159,3 +159,9 @@ endif()
 if(${MODULE_NN})
     add_tool_option(NnTrainer ON)
 endif()
+
+# ****** Torch integration ******
+add_module_option(MODULE_TORCH OFF)
+if(${MODULE_TORCH} AND NOT ${MODULE_CUDA})
+    message(FATAL_ERROR "MODULE_TORCH requires MODULE_CUDA")
+endif()

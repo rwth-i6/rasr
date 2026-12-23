@@ -350,6 +350,14 @@ inline bool strconv(const std::string& s, std::string& ss) {
  *  Vector of primitive datatypes conversion.
  */
 /*****************************************************************************/
+
+/**
+ * Maximum number of elements of a vector with ranges such as "1:4" in str2vector.
+ * Enough for all practical lists, but a range like "0:infinite" fails instead of
+ * exhausting the memory.
+ */
+constexpr size_t str2vectorMaxSize = size_t(1) << 24;
+
 template<typename T>
 bool str2vector(const std::string& s, std::vector<T>& e,
                 const std::string& elemDelim) {
@@ -404,8 +412,14 @@ bool str2vector(const std::string& s, std::vector<T>& e,
                 return false;
             rangeStart = std::max(rangeStart, minValue);
             rangeEnd   = std::min(rangeEnd, maxValue);
-            for (t = rangeStart; t <= rangeEnd; t += step)
+            for (t = rangeStart; t <= rangeEnd; t += step) {
+                if (e.size() >= str2vectorMaxSize) {
+                    std::cerr << "configuration error: ";
+                    std::cerr << "the given string expands to more than " << str2vectorMaxSize << " elements." << std::endl;
+                    return false;
+                }
                 e.push_back(t);
+            }
         }
         else {
             if (!strconv(slice, t))
@@ -466,8 +480,14 @@ bool str2vector(const std::string& s, std::vector<T>& e,
                     return false;
                 if (rangeStart > rangeEnd)
                     return false;
-                for (t = rangeStart; t <= rangeEnd; t += step)
+                for (t = rangeStart; t <= rangeEnd; t += step) {
+                    if (e.size() >= str2vectorMaxSize) {
+                        std::cerr << "configuration error: ";
+                        std::cerr << "the given string expands to more than " << str2vectorMaxSize << " elements." << std::endl;
+                        return false;
+                    }
                     e.push_back(weight);
+                }
             }
             else {
                 e.push_back(weight);

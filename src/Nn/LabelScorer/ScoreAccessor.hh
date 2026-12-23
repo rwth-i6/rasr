@@ -160,6 +160,8 @@ public:
     // call per label and, for a sparse view, limits the labels that can follow.
     virtual std::optional<ScoreSpan> getScores() const;
 
+    // Input frame at which the scores were computed. Scorers that don't run over the input frames, e.g. language
+    // models, return 0: the searches take the maximum over all scorers' times as the frame of a label.
     virtual TimeframeIndex getTime() const;
 
     virtual ~ScoreAccessor() = default;

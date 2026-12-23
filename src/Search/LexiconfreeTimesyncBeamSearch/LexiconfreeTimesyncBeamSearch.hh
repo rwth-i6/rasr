@@ -87,7 +87,7 @@ protected:
         Nn::LabelIndex                   nextToken;       // Proposed token to extend the hypothesis with
         const Bliss::LemmaPronunciation* pron;            // Pronunciation of lemma corresponding to `nextToken` for traceback
         Score                            score;           // Would-be score of full hypothesis after extension
-        Search::TimeframeIndex           timeframe;       // Timestamp of `nextToken` for traceback
+        Search::TimeframeIndex           timeframe;       // Latest frame at which a label scorer scored `nextToken`, 0 if none did
         Nn::TransitionType               transitionType;  // Type of transition toward `nextToken`
         size_t                           baseHypIndex;    // Index of base hypothesis in global beam
 

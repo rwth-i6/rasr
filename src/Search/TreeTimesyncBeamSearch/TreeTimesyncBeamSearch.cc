@@ -1701,11 +1701,17 @@ Core::Status TreeTimesyncBeamSearch::finalizeHypotheses() {
 }
 
 void TreeTimesyncBeamSearch::maximumStableDelayPruning() {
-    if (currentSearchStep_ + 1 <= maximumStableDelay_) {
+    // Count decoded frames rather than search steps, which also include vertical transitions. `timeframe` is the frame
+    // of the hypothesis' last label, so one more frame has been decoded.
+    size_t numFrames = 0ul;
+    for (auto const& hyp : beam_) {
+        numFrames = std::max<size_t>(numFrames, hyp.timeframe + 1);
+    }
+    if (numFrames + 1 <= maximumStableDelay_) {
         return;
     }
 
-    auto cutoff = currentSearchStep_ + 1 - maximumStableDelay_;
+    auto cutoff = numFrames + 1 - maximumStableDelay_;
 
     std::vector<StableDelayPruning::Hypothesis> hyps;
     hyps.reserve(beam_.size());

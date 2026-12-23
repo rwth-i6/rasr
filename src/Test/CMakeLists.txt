@@ -4,6 +4,7 @@ add_executable(
     Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
     Bliss_VocabTextLexiconParser.cc
+    Core_Configuration.cc
     Core_Expected.cc
     Core_Status.cc
     Core_StringUtilities.cc
@@ -56,6 +57,11 @@ endif()
 
 if(${MODULE_PYTHON})
     target_sources(unit-test PRIVATE Tokenizer_HuggingFaceTokenizer.cc)
+endif()
+
+if(${MODULE_ONNX} AND ${MODULE_PYTHON})
+    target_sources(unit-test PRIVATE Onnx_ChunkedOnnxEncoder.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx RasrPython)
 endif()
 
 if(${MODULE_OPENMP})

@@ -421,7 +421,7 @@ Core::Expected<std::vector<std::optional<ScoreAccessorRef>>> PrefixSpeechLmOnnxL
             context->state         = entry->second.state;
             context->historyLength = context->parent->historyLength + 1ul;
         }
-        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(entry->second.scores, context->labelSeq.size()));
+        scoreAccessors[i] = Core::ref(new VectorScoreAccessor(entry->second.scores, 0ul));
     }
     contextPreparationTime_.stop();
 

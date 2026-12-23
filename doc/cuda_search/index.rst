@@ -43,6 +43,10 @@ The detail page of each kernel lists all settings that are coded into it.
      - NVIDIA Parakeet TDT 0.6B v2 (English)
      - greedy, no language model
      - offline
+   * - :doc:`qwen3-asr-0.6b_greedy-en_offline_v1`
+     - Qwen3-ASR 0.6B (English)
+     - greedy, no external language model
+     - offline
 
 .. toctree::
    :hidden:
@@ -50,6 +54,7 @@ The detail page of each kernel lists all settings that are coded into it.
    cohere-transcribe-2.0_greedy-en_offline_v1
    granite-5.0-turboctc_greedy_offline_v1
    parakeet-tdt-v2_greedy_offline_v1
+   qwen3-asr-0.6b_greedy-en_offline_v1
 
 Deprecated kernels
 ^^^^^^^^^^^^^^^^^^
@@ -115,9 +120,9 @@ Segments can also be added one by one with ``add_segment``, ``put_features`` and
 their encoder states come from different batches. ``add_segments`` is faster for many segments.
 
 Segments must be complete before they are decoded, and only the single best result is available. The end time of a word is
-the frame after the one in which its label was found. For encoder-decoder models, it is the position of the label instead,
-starting with 1. The acoustic score of each word is the score of the whole segment,
-or 0 if the kernel doesn't compute scores.
+the frame after the one in which its label was found. For encoder-decoder models and speech language models, it is the
+position of the label instead, starting with 1. The acoustic score of each word is the score of the whole segment, or 0 if
+the kernel doesn't compute scores.
 
 Versions of handwritten kernels
 -------------------------------
@@ -127,8 +132,9 @@ Kernels are named ``<model>_<search>_<mode>_v<version>``. A released version sta
 * Every change that can alter labels, times, scores or the format of the weights gets a new version. The old one stays
   available and moves to the deprecated kernels if it shouldn't be used any more.
 * A version can become faster if its results stay identical.
-* The kernels share ``Kernels/BuildingBlocks.cuh`` and ``Kernels/Resources.cuh``. After a change there, the results of all kernels have to be compared
-  with the previous ones on real data, in addition to the unit tests, which allow for rounding errors.
+* The kernels share ``Kernels/BuildingBlocks.cuh``, ``Kernels/TransformerBlocks.cuh`` and ``Kernels/Resources.cuh``. After a
+  change there, the results of all kernels have to be compared with the previous ones on real data, in addition to the unit
+  tests, which allow for rounding errors.
 
 Adding a handwritten kernel
 ---------------------------

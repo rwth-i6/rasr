@@ -58,7 +58,8 @@ if(${MODULE_CUDA})
     target_sources(
         unit-test PRIVATE Search_CohereTranscribe2GreedyEnOfflineV1.cc
                           Search_Granite5TurboCtcGreedyOfflineV1.cc
-                          Search_ParakeetTdtV2GreedyOfflineV1.cc)
+                          Search_ParakeetTdtV2GreedyOfflineV1.cc
+                          Search_Qwen3Asr06BGreedyEnOfflineV1.cc)
 endif()
 
 if(${MODULE_SENTENCEPIECE})

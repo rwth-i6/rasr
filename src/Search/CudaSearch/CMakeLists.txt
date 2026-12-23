@@ -11,6 +11,8 @@ if(${MODULE_CUDA})
                 Kernels/Granite5TurboCtcGreedyOfflineV1/Kernel.cc
                 Kernels/ParakeetTdtV2GreedyOfflineV1/Decoder.cu
                 Kernels/ParakeetTdtV2GreedyOfflineV1/Kernel.cc
+                Kernels/Qwen3Asr06BGreedyEnOfflineV1/Decoder.cu
+                Kernels/Qwen3Asr06BGreedyEnOfflineV1/Kernel.cc
     )
 endif()
 if(${MODULE_TORCH})

@@ -236,14 +236,24 @@ __device__ __forceinline__ void multiplyChunk(Accumulator& acc, half const* a, h
     }
 }
 
-template<int M>
-__device__ __forceinline__ void multiplyChunk(int nCols, Accumulator& acc, half const* a, half const* b) {
-    switch (nCols) {
-        case 1: multiplyChunk<M, 1>(acc, a, b); break;
-        case 2: multiplyChunk<M, 2>(acc, a, b); break;
-        case 3: multiplyChunk<M, 3>(acc, a, b); break;
-        case 4: multiplyChunk<M, 4>(acc, a, b); break;
-        case 5: multiplyChunk<M, 5>(acc, a, b); break;
+// Call `f` with the numbers of blocks as template arguments. They are 0 for a warp without a part of the tile.
+template<int M = ROW_BLOCKS, int N = COL_BLOCKS, class F>
+__device__ __forceinline__ void withSizes(int rowBlocks, int colBlocks, F const& f) {
+    if (rowBlocks == 0 or colBlocks == 0) {
+        f.template operator()<0, 0>();
+    }
+    else if (rowBlocks < M) {
+        if constexpr (M > 1) {
+            withSizes<M - 1, N>(rowBlocks, colBlocks, f);
+        }
+    }
+    else if (colBlocks < N) {
+        if constexpr (N > 1) {
+            withSizes<M, N - 1>(rowBlocks, colBlocks, f);
+        }
+    }
+    else {
+        f.template operator()<M, N>();
     }
 }
 
@@ -295,25 +305,23 @@ __device__ __forceinline__ void tile(Args const& args, char* shared, Op const& o
     for (int chunk = 0; chunk < STAGES - 1; ++chunk) {
         load(chunk);
     }
-    for (int chunk = 0; chunk < CHUNKS; ++chunk) {
-        if (chunk + STAGES - 1 < CHUNKS) {
-            load(chunk + STAGES - 1);
-            waitGroup<STAGES - 1>();
+    // One loop for each size instead of a selection in each chunk, which takes as long as the products of a small tile
+    withSizes(t.warpRows, t.warpCols, [&]<int M, int N>() {
+        for (int chunk = 0; chunk < CHUNKS; ++chunk) {
+            if (chunk + STAGES - 1 < CHUNKS) {
+                load(chunk + STAGES - 1);
+                waitGroup<STAGES - 1>();
+            }
+            else {
+                waitGroup<0>();
+            }
+            __syncthreads();
+            if constexpr (M > 0) {
+                multiplyChunk<M, N>(acc, stage(chunk) + t.warpRow * CHUNK, stage(chunk) + ((rowEnd - rowBegin) * 16 + t.warpCol) * CHUNK);
+            }
+            __syncthreads();  // The next load overwrites this stage
         }
-        else {
-            waitGroup<0>();
-        }
-        __syncthreads();
-        half const* const a = stage(chunk) + t.warpRow * CHUNK;
-        half const* const b = stage(chunk) + ((rowEnd - rowBegin) * 16 + t.warpCol) * CHUNK;
-        switch (t.warpRows) {
-            case 1: multiplyChunk<1>(t.warpCols, acc, a, b); break;
-            case 2: multiplyChunk<2>(t.warpCols, acc, a, b); break;
-            case 3: multiplyChunk<3>(t.warpCols, acc, a, b); break;
-            case 4: multiplyChunk<4>(t.warpCols, acc, a, b); break;
-        }
-        __syncthreads();  // The next load overwrites this stage
-    }
+    });
     op.finish(args, shared, rowIds, acc, t);
     __syncthreads();
 }

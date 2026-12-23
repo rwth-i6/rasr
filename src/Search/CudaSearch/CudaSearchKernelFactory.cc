@@ -20,6 +20,7 @@
 #include "Kernels/CohereTranscribe2GreedyEnOfflineV1/Kernel.hh"
 #include "Kernels/Granite5TurboCtcGreedyOfflineV1/Kernel.hh"
 #include "Kernels/ParakeetTdtV2GreedyOfflineV1/Kernel.hh"
+#include "Kernels/Qwen3Asr06BGreedyEnOfflineV1/Kernel.hh"
 #endif
 #ifdef MODULE_TORCH
 #include <Torch/GraphedBeamSearch.hh>
@@ -53,6 +54,9 @@ Core::Expected<std::unique_ptr<CudaSearchKernel>> createCudaSearchKernel(Core::C
     }
     if (name == "parakeet-tdt-v2_greedy_offline_v1") {
         return ParakeetTdtV2GreedyOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
+    }
+    if (name == "qwen3-asr-0.6b_greedy-en_offline_v1") {
+        return Qwen3Asr06BGreedyEnOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
     }
 #endif
 #ifdef MODULE_TORCH

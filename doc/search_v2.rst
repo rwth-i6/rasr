@@ -67,7 +67,7 @@ configuration.
 Search algorithms
 -----------------
 
-Five search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of
+Six search algorithms are currently implemented on top of ``SearchV2``. Which one to pick depends on the type of
 model and vocabulary you use:
 
 * ``lexiconfree-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required. Typical
@@ -77,6 +77,9 @@ model and vocabulary you use:
 * ``lexiconfree-rnnt-timesync-beam-search``: time-synchronous decoding, no pronunciation lexicon required, for
   standard (non-monotonic) RNN-T/Transducer models where more than one non-blank label may be emitted per input
   timestep.
+* ``lexiconfree-rnnt-alignsync-beam-search``: alignment-synchronous decoding, no pronunciation lexicon required. For the
+  same models as ``lexiconfree-rnnt-timesync-beam-search``, but it compares hypotheses with the same number of emitted
+  tokens (labels and blanks) instead of hypotheses at the same timestep.
 * ``tree-timesync-beam-search``: time-synchronous decoding over a pronunciation lexicon search tree, with a
   word-level language model. The topology of the tree itself (HMM, CTC, RNA, ...) is a separate choice,
   see :ref:`Search tree types` below.
@@ -192,7 +195,7 @@ The search algorithm is selected with the ``type`` parameter under the ``search-
     [*.search-algorithm]
     type = lexiconfree-timesync-beam-search
     ; other options: lexiconfree-labelsync-beam-search, lexiconfree-rnnt-timesync-beam-search,
-    ; tree-timesync-beam-search, tree-labelsync-beam-search
+    ; lexiconfree-rnnt-alignsync-beam-search, tree-timesync-beam-search, tree-labelsync-beam-search
 
 If unset, ``type`` defaults to ``lexiconfree-timesync-beam-search``.
 
@@ -211,7 +214,8 @@ greedily, i.e. with ``max-beam-size = 1``. Each search step extends every hypoth
 moves it to the next frame, so the hypotheses in the beam are at different frames. Pruning then compares hypotheses
 that have scored different numbers of frames, and a hypothesis that has reached the last available frame is dropped
 as long as any other one can still be extended. There is also no limit on the number of labels per frame. For beam
-search over standard transducers use :ref:`lexiconfree-rnnt-timesync-beam-search`.
+search over standard transducers use :ref:`lexiconfree-rnnt-timesync-beam-search` or
+:ref:`lexiconfree-rnnt-alignsync-beam-search`.
 
 * ``max-beam-size`` (int list): maximum number of hypotheses kept in the beam. Pruning is applied after every
   label scorer in the pipeline (see :ref:`Multiple label scorers and per-stage parameters`). No default -- required,
@@ -432,6 +436,88 @@ Example config:
 
     [*.search-algorithm]
     type                     = lexiconfree-rnnt-timesync-beam-search
+    max-beam-size            = 32
+    score-threshold          = 14.0
+    blank-label-index        = 0
+    max-labels-per-timeframe = 10
+
+lexiconfree-rnnt-alignsync-beam-search
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An alignment-synchronous beam search without a pronunciation lexicon, word-level language model or transition model,
+for standard (non-monotonic) RNN-T/Transducer models. Each search step extends every active hypothesis by one token,
+either a label or blank, and only blank moves a hypothesis to the next frame. All hypotheses of a step therefore have
+the same number of tokens, but those with more labels are at earlier frames.
+
+A hypothesis terminates when the label scorers have no more frame for it. Hypotheses with more labels terminate in a
+later step, so terminated hypotheses are kept separately from the active ones until no active hypothesis is left. The
+result is the best terminated hypothesis. In streaming, a step waits until all active hypotheses can be scored, so
+the result doesn't depend on how the features are split into chunks.
+
+* ``max-beam-size`` (int list): same meaning as for ``lexiconfree-timesync-beam-search`` above. The last value limits
+  the active and the terminated hypotheses separately, so there can be up to twice as many in total.
+* ``score-threshold`` (float list): same meaning as for ``lexiconfree-timesync-beam-search`` above. In the final pruning
+  of each step, active hypotheses are compared to the overall best hypothesis and terminated ones to the best
+  terminated hypothesis. The threshold is converted to length-normalized scores as described for
+  ``lexiconfree-labelsync-beam-search`` above.
+* ``length-norm-scale`` (float): scaled scores are computed as ``score / length^length-norm-scale``, where the length is
+  the number of labels plus one. They are used for the final pruning of each step and for choosing the best hypothesis,
+  while extensions are pruned by their raw scores. Default ``0.0`` (no normalization).
+* ``max-labels-per-timeframe`` (int): maximum number of labels a hypothesis may emit in one frame, i.e. between two
+  blanks, before it can only be extended with blank. Default ``10``.
+* ``blank-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search`` above, but
+  required.
+* ``sentence-end-label-index`` (int): same inference as for ``lexiconfree-timesync-beam-search`` above. Sentence-end is
+  never emitted within the segment. It is appended to a hypothesis when it terminates and scored by all label
+  scorers that score the ``sentence-end`` transition and don't need a frame for it, e.g. language models. If not set, no
+  sentence-end is used.
+* ``sentence-end-fall-back`` (bool): controls what happens if no hypothesis could be terminated by the end of the
+  segment, because all extensions or all sentence-ends are impossible (infinite score). If enabled, the hypotheses
+  of the last step are kept as they are, i.e. without sentence-end and possibly incomplete. If disabled, an empty
+  hypothesis is produced. Also applies if no sentence-end is used. Default ``true``.
+* ``recombination-mode`` (``off``/``sum``/``viterbi``): same meaning as for ``lexiconfree-rnnt-timesync-beam-search``
+  above. Hypotheses must also have emitted the same number of labels since the last blank. So ``A <blank>`` and
+  ``<blank> A`` are not recombined, because their next transitions have different types (e.g. ``blank-loop`` and
+  ``label-to-blank``) and they can still emit a different number of labels in the frame. Default ``viterbi``.
+* ``max-extensions-per-hyp`` (int): same meaning and default as for ``lexiconfree-timesync-beam-search`` above, but it
+  only limits the labels. Blank is always created in addition.
+* ``num-histogram-bins``, ``enable-histogram-pruning``, ``cache-cleanup-interval``, ``maximum-stable-delay``,
+  ``maximum-stable-delay-pruning-interval``: same meaning and defaults as for
+  ``lexiconfree-timesync-beam-search`` above. For ``maximum-stable-delay``, the decoded frames are counted up to the
+  latest frame of any hypothesis. Hypotheses that are further behind than the delay can be pruned because of it.
+
+Every configured acoustic label scorer must have ``vertical-label-transition = true`` set (where that parameter is
+available, e.g. :ref:`fixed-context-onnx`), so that only blank advances its timestep. The search can't check this.
+
+The times in the traceback are determined as for ``lexiconfree-timesync-beam-search``: an item ends one frame after the
+frame it was scored at, further items of the same frame have zero length.
+
+A configuration that doesn't fit to the lexicon or the label scorers, e.g. without blank, is reported as error of each
+segment.
+
+Order of operations for one decoding step, assuming two label scorers ``L_1`` and ``L_2`` with
+``max-beam-size = b_1 b_2`` and ``score-threshold = s_1 s_2``:
+
+#. From the active hypotheses, create one extension candidate for each hypothesis and vocab token (excluding
+   sentence-end), limited to blank and the best ``max-extensions-per-hyp`` labels per hypothesis according to ``L_1``, or
+   only to blank after ``max-labels-per-timeframe`` labels.
+#. Add the ``L_1`` score contribution for each extension.
+#. Prune extensions with score-threshold ``s_1`` and max-beam-size ``b_1``.
+#. Add the ``L_2`` score contribution to the surviving extensions.
+#. Prune extensions with score-threshold ``s_2``.
+#. Move the hypotheses that a label scorer had no frame for to the terminated hypotheses and add their sentence-end
+   scores. Those with an infinite sentence-end score are dropped.
+#. Recombine equivalent hypotheses among the active and among the terminated ones (unless
+   ``recombination-mode = off``).
+#. Prune active and terminated hypotheses separately with score-threshold ``s_2`` and max-beam-size ``b_2``, both
+   applied to the length-normalized score.
+
+Example config:
+
+.. code-block:: ini
+
+    [*.search-algorithm]
+    type                     = lexiconfree-rnnt-alignsync-beam-search
     max-beam-size            = 32
     score-threshold          = 14.0
     blank-label-index        = 0
@@ -746,7 +832,7 @@ This means that regardless of how the search process develops in the future, the
 The pruning runs every ``maximum-stable-delay-pruning-interval`` steps. After ``t`` decoded frames, the cutoff is
 ``c = t + 1 - maximum-stable-delay`` and the goal is to make sure that the stable partial traceback ends at ``c``
 or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search``,
-``tree-timesync-beam-search`` and the classic ``advanced-tree-search``.
+``lexiconfree-rnnt-alignsync-beam-search``, ``tree-timesync-beam-search`` and the classic ``advanced-tree-search``.
 
 1. **Reference:** the best hypothesis which has a lemma ending at ``c`` or later in its traceback or is currently
    in a pause (i.e. blank/silence segment). The earliest such lemma in the traceback is taken as the pruning root.
@@ -756,8 +842,8 @@ or later. It is implemented by ``lexiconfree-timesync-beam-search``, ``lexiconfr
    ongoing: this pause is split into two parts; before and after ``c``. Thus, if the reference contains such a pause,
    the partial pause up to ``c`` becomes the pruning root and all hypotheses that share the same partial pause are kept.
    The split is only cosmetic; it has no score contributions of its own. The score of the whole pause is attributed
-   to the remaining part. Only ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search`` and
-   ``tree-timesync-beam-search`` split pauses.
+   to the remaining part. Only ``lexiconfree-timesync-beam-search``, ``lexiconfree-rnnt-timesync-beam-search``,
+   ``lexiconfree-rnnt-alignsync-beam-search`` and ``tree-timesync-beam-search`` split pauses.
 
 Consequences:
 
@@ -869,8 +955,9 @@ vocabulary. Transitions that emit a new label are only possible to a covered lab
 (blank, label loop and silence) and the sentence end are always possible and are scored by the label scorer as usual if
 they are not covered. Like dense scores, the covered scores don't depend on the type of the transition. A dense score
 view must cover every label the search scores. If the first label scorer (``label-scorer`` / ``label-scorer-1``) is
-sparse, ``lexiconfree-labelsync-beam-search`` and ``lexiconfree-timesync-beam-search`` only create the extensions with
-the covered labels (limited by ``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
+sparse, ``lexiconfree-labelsync-beam-search``, ``lexiconfree-timesync-beam-search`` and
+``lexiconfree-rnnt-alignsync-beam-search`` only create the extensions with the covered labels (limited by
+``max-extensions-per-hyp``) plus these transitions, instead of iterating over the whole
 vocabulary. Label scorers of later stages may also be sparse. ``combine`` is sparse if at least one of its sub-scorers
 is sparse and all others are sparse or dense; ``scaled`` keeps the view of its sub-scorer.
 
@@ -1057,8 +1144,8 @@ input ([B, ``history-length``]).
   default to ``false`` (i.e. those labels do not update the history).
 * ``vertical-label-transition`` (bool): whether non-blank label transitions are "vertical", i.e. do not advance
   the time step (relevant for certain transducer topologies). Should be set to ``true`` when used with
-  :ref:`lexiconfree-rnnt-timesync-beam-search`, or for greedy decoding of a standard transducer with
-  :ref:`lexiconfree-timesync-beam-search`. Default ``false``.
+  :ref:`lexiconfree-rnnt-timesync-beam-search` or :ref:`lexiconfree-rnnt-alignsync-beam-search`, or for greedy decoding
+  of a standard transducer with :ref:`lexiconfree-timesync-beam-search`. Default ``false``.
 * ``max-batch-size`` (int): maximum number of histories forwarded through the ONNX model in one call, hypotheses
   beyond this are split into further calls. Default unbounded.
 * Default :ref:`transition-preset <Transition types and presets>`: ``transducer``.

@@ -39,7 +39,7 @@ namespace Search {
  * Alignment synchronous beam search algorithm without pronunciation lexicon, word-level LM or transition model
  * for an open vocabulary search with standard (non-monotonic) RNN-T/Transducer models.
  * Each search step extends every active hypothesis by one token, either blank or a label. Only blank moves a hypothesis
- * to the next frame, so the hypotheses of a step have the same alignment length but are at different frames.
+ * to the next frame, so the hypotheses of a step have the same alignment length but can be at different frames.
  * A hypothesis terminates when the label scorers have no more frame for it. Hypotheses with more labels terminate later,
  * so terminated hypotheses are kept and pruned separately from the active ones.
  * Supports pruning by max beam-size and by score difference to the best hypothesis.
@@ -168,16 +168,11 @@ private:
     std::vector<LabelHypothesis> beam_;            // Active hypotheses
     std::vector<LabelHypothesis> terminatedHyps_;  // Hypotheses that have consumed all frames of the segment
 
-    // Hypotheses that have consumed all frames but have an infinite sentence-end score, without this sentence-end.
-    // Only used by `applySentenceEndFallback`
-    std::vector<LabelHypothesis> impossibleEndHyps_;
-
     mutable CommonPrefixCache commonPrefixCache_;
 
     // Pre-allocated intermediate vectors
     std::vector<int>                   hypIndexToContextIndexMap_;
     std::vector<ExtensionCandidate>    extensions_;
-    std::vector<bool>                  hypIsUnscorable_;  // Per hypothesis in `beam_`, whether some label scorer has no frame for it in the current step
     std::vector<LabelHypothesis>       newBeam_;
     std::vector<Nn::ScoringContextRef> scoringContexts_;
     std::vector<LabelHypothesis>       tempHypotheses_;
@@ -229,12 +224,10 @@ private:
     // Traces of all active and terminated hypotheses
     std::vector<Core::Ref<LatticeTrace>> getAllTraces() const;
 
-    void logStatistics() const;
-
     /*
-     * Log the timing and statistics of the search itself, without the label scorers.
+     * Log the timing and statistics of the search itself and all the label scorers.
      */
-    void logOwnStatistics() const;
+    void logStatistics() const;
 
     /*
      * Infer type of transition between two tokens based on whether each of them is blank
@@ -244,8 +237,9 @@ private:
     /*
      * Run the multi-scorer loop: create extensions from the first scorer, update scores with
      * subsequent scorers, apply intermediate pruning after each scorer.
-     * Populates `extensions_` and marks the hypotheses that have reached the segment end in `hypIsUnscorable_`.
-     * Returns false if some hypothesis can't be scored before more input arrives. The step has to be redone then.
+     * Populates `extensions_` and adds the hypotheses that have reached the segment end to `terminatedHyps_`.
+     * Returns false if some hypothesis can't be scored before more input arrives. No hypothesis has been terminated then
+     * and the step has to be redone.
      */
     Core::Expected<bool> scoreAndPruneExtensions();
 
@@ -288,15 +282,14 @@ private:
     Core::Status buildNewBeamFromExtensions();
 
     /*
-     * Move the hypotheses marked in `hypIsUnscorable_` from `beam_` to `terminatedHyps_`. If a sentence end is used, it
-     * is appended to them and scored by all label scorers that can score it. Those with an infinite sentence-end score go
-     * to `impossibleEndHyps_` instead.
+     * Add the hypotheses at `hypIndices` in `beam_` to `terminatedHyps_`. If a sentence end is used, it is appended to them
+     * and scored by all label scorers that can score it. Those with an infinite sentence-end score are dropped.
      */
-    Core::Status terminateHypotheses();
+    Core::Status terminateHypotheses(std::vector<size_t> const& hypIndices);
 
     /*
-     * If no hypothesis has been terminated by the end of the segment, use the ones with an impossible sentence end, or
-     * else the active ones, if the sentence-end fallback is enabled. Otherwise use an empty hypothesis.
+     * If no hypothesis has been terminated by the end of the segment, use the ones of the last step if the sentence-end
+     * fallback is enabled. Otherwise use an empty hypothesis.
      */
     void applySentenceEndFallback();
 
@@ -323,8 +316,9 @@ private:
 
     /*
      * Open the per-step statistics element before the first statistic of a step is written, and
-     * close it again when the step ends. A step that can't be scored yet writes nothing, so it
-     * neither opens an element nor consumes a step number.
+     * close it again when the step ends. A step that the first label scorer can't score yet writes
+     * nothing. If a later one can't, the element is written again with the same step number when the
+     * step is redone.
      */
     void openStepStatistics();
     void closeStepStatistics();

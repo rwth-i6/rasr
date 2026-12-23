@@ -375,7 +375,6 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::enterSegment(Bliss::SpeechSegme
     // Reset beam to a single empty hypothesis
     commonPrefixCache_.reset();
     terminatedHyps_.clear();
-    impossibleEndHyps_.clear();
     beam_.clear();
     beam_.push_back(LabelHypothesis());
 
@@ -500,7 +499,8 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::decodeStep() {
         return false;
     };
 
-    auto scored = scoreAndPruneExtensions();
+    auto numTerminatedBefore = terminatedHyps_.size();
+    auto scored              = scoreAndPruneExtensions();
     if (not scored) {
         return abortStep(scored.error());
     }
@@ -508,9 +508,9 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::decodeStep() {
         return abortStep();
     }
 
-    bool anyTerminated = std::find(hypIsUnscorable_.begin(), hypIsUnscorable_.end(), true) != hypIsUnscorable_.end();
+    bool anyTerminated = terminatedHyps_.size() > numTerminatedBefore;
     if (extensions_.empty() and not anyTerminated) {
-        // All extensions are impossible. Without terminated hypotheses, the active ones remain as result
+        // All extensions and sentence-ends are impossible. Without terminated hypotheses, the active ones remain as result
         if (not terminatedHyps_.empty()) {
             beam_.clear();
         }
@@ -524,20 +524,10 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::decodeStep() {
         return abortStep(status);
     }
 
-    if (anyTerminated) {
-        terminationTime_.start();
-        status = terminateHypotheses();
-        terminationTime_.stop();
-        if (not status.ok()) {
-            return abortStep(status);
-        }
-    }
-
     recombinationTime_.start();
     recombination(newBeam_);
     if (anyTerminated) {
         recombination(terminatedHyps_);
-        recombination(impossibleEndHyps_);
     }
     recombinationTime_.stop();
     numTerminatedHypsAfterRecombination_ += terminatedHyps_.size();
@@ -608,14 +598,10 @@ std::vector<Core::Ref<LatticeTrace>> LexiconfreeRNNTAlignsyncBeamSearch::getAllT
 }
 
 void LexiconfreeRNNTAlignsyncBeamSearch::logStatistics() const {
-    logOwnStatistics();
-
     for (auto const& labelScorer : labelScorers_) {
         labelScorer->logStatistics();
     }
-}
 
-void LexiconfreeRNNTAlignsyncBeamSearch::logOwnStatistics() const {
     if (not statisticsChannel_.isOpen()) {
         return;
     }
@@ -671,7 +657,6 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::scoreAndPruneExtensions
      * subsequent scorer the list is rebuilt by `prepareNextScoringContexts`.
      */
     extensions_.clear();
-    hypIsUnscorable_.assign(beam_.size(), false);
     scoringContexts_.clear();
     scoringContexts_.reserve(beam_.size());
     hypIndexToContextIndexMap_.resize(beam_.size());
@@ -681,6 +666,9 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::scoreAndPruneExtensions
         scoringContexts_.push_back(hyp.scoringContexts.front());
     }
 
+    // Indices in `beam_` of the hypotheses that have reached the segment end
+    std::vector<size_t> finishedHypIndices;
+
     for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
         Core::StopWatch::Scope scoreAndPruneTimer(scoreAndPruneExtensionsTimes_[scorerIdx]);
         bool                   isLastScorer = scorerIdx + 1ul == labelScorers_.size();
@@ -689,6 +677,20 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::scoreAndPruneExtensions
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
             scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
+        }
+
+        if (std::find(scoreAccessors.begin(), scoreAccessors.end(), std::nullopt) != scoreAccessors.end()) {
+            if (expectMoreFeatures_) {
+                // Continuing with the other hypotheses would make the result depend on when the input arrives
+                return false;
+            }
+            for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+                auto contextIndex = hypIndexToContextIndexMap_[hypIndex];
+                if (contextIndex != -1 and not scoreAccessors[contextIndex]) {
+                    finishedHypIndices.push_back(hypIndex);
+                }
+            }
+            std::erase_if(extensions_, [&](auto const& ext) { return not scoreAccessors[hypIndexToContextIndexMap_[ext.baseHypIndex]]; });
         }
 
         // Scores and timeframes of this label scorer, indexed like `scoringContexts_`. The spans
@@ -709,17 +711,9 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::scoreAndPruneExtensions
             }
         }
 
-        if (std::find(hypIsUnscorable_.begin(), hypIsUnscorable_.end(), true) != hypIsUnscorable_.end()) {
-            if (expectMoreFeatures_) {
-                // Continuing with the other hypotheses would make the result depend on when the input arrives
-                return false;
-            }
-            std::erase_if(extensions_, [this](auto const& ext) { return hypIsUnscorable_[ext.baseHypIndex]; });
-        }
-
         if (scorerIdx == 0ul) {
-            // Counted only now, so that a step which can't be scored yet leaves no trace in the
-            // statistics and doesn't claim a step number
+            // Counted only now, so that a step which the first label scorer can't score yet leaves no
+            // trace in the statistics
             openStepStatistics();
             numInputHyps_ += beam_.size();
             numExtensionsAfterPrePruning_ += extensions_.size();
@@ -746,6 +740,11 @@ Core::Expected<bool> LexiconfreeRNNTAlignsyncBeamSearch::scoreAndPruneExtensions
         if (not isLastScorer) {
             prepareNextScoringContexts(scorerIdx);
         }
+    }
+
+    if (not finishedHypIndices.empty()) {
+        Core::StopWatch::Scope terminationTimer(terminationTime_);
+        TRY(terminateHypotheses(finishedHypIndices));
     }
 
     return true;
@@ -844,7 +843,7 @@ void LexiconfreeRNNTAlignsyncBeamSearch::createExtensions(std::vector<std::optio
         auto        contextIndex  = hypIndexToContextIndexMap_[hypIndex];
         auto const& scoreAccessor = scoreAccessors[contextIndex];
         if (not scoreAccessor) {
-            hypIsUnscorable_[hypIndex] = true;
+            // The hypothesis has reached the segment end
             continue;
         }
         auto const& scoreSpan = scoreSpans[contextIndex];
@@ -895,12 +894,7 @@ void LexiconfreeRNNTAlignsyncBeamSearch::updateExtensionScores(size_t scorerIdx,
         }
         auto        contextIndex  = hypIndexToContextIndexMap_[ext.baseHypIndex];
         auto const& scoreAccessor = scoreAccessors[contextIndex];
-        if (not scoreAccessor) {
-            hypIsUnscorable_[ext.baseHypIndex] = true;
-            continue;
-        }
-
-        auto const& scoreSpan = scoreSpans[contextIndex];
+        auto const& scoreSpan     = scoreSpans[contextIndex];
         ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
         ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIndex]);
     }
@@ -941,27 +935,25 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::buildNewBeamFromExtensions() {
     return Core::Status();
 }
 
-Core::Status LexiconfreeRNNTAlignsyncBeamSearch::terminateHypotheses() {
+Core::Status LexiconfreeRNNTAlignsyncBeamSearch::terminateHypotheses(std::vector<size_t> const& hypIndices) {
     if (not useSentenceEnd_) {
-        for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
-            if (hypIsUnscorable_[hypIndex]) {
-                terminatedHyps_.push_back(beam_[hypIndex]);
-            }
+        for (auto hypIndex : hypIndices) {
+            terminatedHyps_.push_back(beam_[hypIndex]);
         }
         return Core::Status();
     }
 
-    extensions_.clear();
-    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
-        if (hypIsUnscorable_[hypIndex]) {
-            extensions_.push_back(
-                    {.nextToken      = sentenceEndLabelIndex_,
-                     .pron           = lexicon_->lemmas().first[sentenceEndLabelIndex_]->pronunciations().first,
-                     .score          = beam_[hypIndex].score,
-                     .timeframe      = 0,
-                     .transitionType = Nn::TransitionType::SENTENCE_END,
-                     .baseHypIndex   = hypIndex});
-        }
+    // `extensions_` still holds the extensions of the other hypotheses
+    std::vector<ExtensionCandidate> sentenceEndExtensions;
+    sentenceEndExtensions.reserve(hypIndices.size());
+    for (auto hypIndex : hypIndices) {
+        sentenceEndExtensions.push_back(
+                {.nextToken      = sentenceEndLabelIndex_,
+                 .pron           = lexicon_->lemmas().first[sentenceEndLabelIndex_]->pronunciations().first,
+                 .score          = beam_[hypIndex].score,
+                 .timeframe      = 0,
+                 .transitionType = Nn::TransitionType::SENTENCE_END,
+                 .baseHypIndex   = hypIndex});
     }
 
     for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
@@ -970,29 +962,28 @@ Core::Status LexiconfreeRNNTAlignsyncBeamSearch::terminateHypotheses() {
         }
 
         scoringContexts_.clear();
-        for (auto const& ext : extensions_) {
+        for (auto const& ext : sentenceEndExtensions) {
             scoringContexts_.push_back(beam_[ext.baseHypIndex].scoringContexts[scorerIdx]);
         }
         auto scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
 
-        for (size_t extensionIdx = 0ul; extensionIdx < extensions_.size(); ++extensionIdx) {
+        for (size_t extensionIdx = 0ul; extensionIdx < sentenceEndExtensions.size(); ++extensionIdx) {
             auto const& scoreAccessor = scoreAccessors[extensionIdx];
             if (not scoreAccessor) {
                 // Acoustic label scorers have no frame left to score the sentence end at
                 continue;
             }
-            auto& ext = extensions_[extensionIdx];
+            auto& ext = sentenceEndExtensions[extensionIdx];
             ext.score += (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
             ext.timeframe = std::max(ext.timeframe, (*scoreAccessor)->getTime());
         }
     }
 
-    for (auto const& ext : extensions_) {
-        auto const& baseHyp = beam_[ext.baseHypIndex];
+    for (auto const& ext : sentenceEndExtensions) {
         if (isInfinite(ext.score)) {
-            impossibleEndHyps_.push_back(baseHyp);
             continue;
         }
+        auto const& baseHyp = beam_[ext.baseHypIndex];
         // The scoring context is not updated as no further scoring is done afterwards
         terminatedHyps_.push_back({baseHyp, ext, baseHyp.scoringContexts, lengthNormScale_});
     }
@@ -1006,11 +997,6 @@ void LexiconfreeRNNTAlignsyncBeamSearch::applySentenceEndFallback() {
 
     warning() << "No hypothesis could be terminated by the end of the segment";
 
-    // Prefer hypotheses that have at least consumed all frames
-    if (not impossibleEndHyps_.empty()) {
-        beam_.clear();
-        terminatedHyps_.swap(impossibleEndHyps_);
-    }
     if (sentenceEndFallback_) {
         log() << "Use sentence-end fallback";
         return;
@@ -1101,8 +1087,6 @@ void LexiconfreeRNNTAlignsyncBeamSearch::pruneHypotheses() {
     if (bestTerminated != terminatedHyps_.end()) {
         scorePruning(terminatedHyps_, relativeThreshold(*bestTerminated), maxBeamSize);
     }
-
-    scorePruning(impossibleEndHyps_, Core::Type<Score>::max, maxBeamSize);
 }
 
 void LexiconfreeRNNTAlignsyncBeamSearch::recombination(std::vector<LabelHypothesis>& hypotheses) {
@@ -1275,10 +1259,10 @@ void LexiconfreeRNNTAlignsyncBeamSearch::maximumStableDelayPruning() {
     for (auto& hyp : beam_) {
         // A blank head trace is replaced by a copy with a later end time on the next blank loop
         bool traceIsOpen = hyp.currentToken == blankLabelIndex_;
-        hyps.push_back({&hyp.trace, traceIsOpen, traceIsOpen ? blankLemma : nullptr, hyp.score});
+        hyps.push_back({&hyp.trace, traceIsOpen, traceIsOpen ? blankLemma : nullptr, hyp.scaledScore});
     }
     for (auto& hyp : terminatedHyps_) {
-        hyps.push_back({&hyp.trace, false, nullptr, hyp.score});
+        hyps.push_back({&hyp.trace, false, nullptr, hyp.scaledScore});
     }
 
     StableDelayPruning pruning(cutoff, isPause);

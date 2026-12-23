@@ -472,8 +472,8 @@ the result doesn't depend on how the features are split into chunks.
   scorers that score the ``sentence-end`` transition and don't need a frame for it, e.g. language models. If not set, no
   sentence-end is used.
 * ``sentence-end-fall-back`` (bool): controls what happens if no hypothesis could be terminated by the end of the
-  segment, because all extensions or all sentence-ends are impossible (infinite score). If enabled, the hypotheses are
-  kept as they are, i.e. without sentence-end, and incomplete if none has consumed all frames. If disabled, an empty
+  segment, because all extensions or all sentence-ends are impossible (infinite score). If enabled, the hypotheses
+  of the last step are kept as they are, i.e. without sentence-end and possibly incomplete. If disabled, an empty
   hypothesis is produced. Also applies if no sentence-end is used. Default ``true``.
 * ``recombination-mode`` (``off``/``sum``/``viterbi``): same meaning as for ``lexiconfree-rnnt-timesync-beam-search``
   above. Hypotheses must also have emitted the same number of labels since the last blank. So ``A <blank>`` and
@@ -506,7 +506,7 @@ Order of operations for one decoding step, assuming two label scorers ``L_1`` an
 #. Add the ``L_2`` score contribution to the surviving extensions.
 #. Prune extensions with score-threshold ``s_2``.
 #. Move the hypotheses that a label scorer had no frame for to the terminated hypotheses and add their sentence-end
-   scores.
+   scores. Those with an infinite sentence-end score are dropped.
 #. Recombine equivalent hypotheses among the active and among the terminated ones (unless
    ``recombination-mode = off``).
 #. Prune active and terminated hypotheses separately with score-threshold ``s_2`` and max-beam-size ``b_2``, both

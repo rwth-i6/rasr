@@ -17,6 +17,8 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -48,26 +50,50 @@ using Labels = std::vector<Nn::LabelIndex>;
 using ScoreFunction = std::function<Search::Score(Labels const& history, size_t frame, Nn::LabelIndex next)>;
 
 /*
+ * Provides a view of the labels only, so the score of blank has to be looked up separately
+ */
+class LabelViewScoreAccessor : public Nn::VectorScoreAccessor {
+public:
+    LabelViewScoreAccessor(std::shared_ptr<std::vector<Search::Score>> scores, Nn::TimeframeIndex time)
+            : Nn::VectorScoreAccessor(scores, time), labels_{A, B, C}, labelScores_{scores->at(A), scores->at(B), scores->at(C)} {}
+
+    std::optional<Nn::ScoreSpan> getScores() const override {
+        return Nn::ScoreSpan(std::span<Nn::LabelIndex const>(labels_), Nn::ScoreTerm{.scores = labelScores_});
+    }
+
+private:
+    Labels                     labels_;
+    std::vector<Search::Score> labelScores_;
+};
+
+/*
  * Transducer whose scores are given by a function. Labels stay in the current frame, blank moves to the next one.
  */
 class TransducerScorer : public Nn::LabelScorer {
 public:
-    TransducerScorer(ScoreFunction score, size_t historyLength, size_t maxFrames = 1000ul)
+    TransducerScorer(ScoreFunction score, size_t historyLength, size_t maxFrames = 1000ul, Nn::TransitionPresetType transitions = Nn::TransitionPresetType::TRANSDUCER)
             : Core::Component(Core::Configuration()),
-              Nn::LabelScorer(Core::Configuration(), Nn::TransitionPresetType::TRANSDUCER),
+              Nn::LabelScorer(Core::Configuration(), transitions),
               longestScoredHistory(0ul),
+              viewCoversBlank(true),
+              numStatisticsLogged(0ul),
               score_(std::move(score)),
               historyLength_(historyLength),
               maxFrames_(maxFrames),
               numFrames_(0ul) {}
 
     size_t longestScoredHistory;
+    bool   viewCoversBlank;
+
+    mutable size_t numStatisticsLogged;
 
     void reset() override {
         numFrames_           = 0ul;
         longestScoredHistory = 0ul;
     }
-    void         logStatistics() const override {}
+    void logStatistics() const override {
+        ++numStatisticsLogged;
+    }
     Core::Status signalNoMoreFeatures() override {
         return {};
     }
@@ -99,6 +125,9 @@ public:
         auto scores          = std::make_shared<std::vector<Search::Score>>();
         for (Nn::LabelIndex next = 0; next < numLabels; ++next) {
             scores->push_back(score_(base.labelSeq, base.currentStep, next));
+        }
+        if (not viewCoversBlank) {
+            return std::optional<Nn::ScoreAccessorRef>(Core::ref(new LabelViewScoreAccessor(scores, base.currentStep)));
         }
         return std::optional<Nn::ScoreAccessorRef>(Core::ref(new Nn::VectorScoreAccessor(scores, base.currentStep)));
     }
@@ -175,6 +204,7 @@ public:
         blankSpecial_       = "blank";
         sentenceEndSpecial_ = "";
         historyLength_      = 100ul;
+        transitions_        = Nn::TransitionPresetType::TRANSDUCER;
     }
 
 protected:
@@ -224,7 +254,7 @@ protected:
             setParameter("*.max-beam-size", "20 20");
         }
         modelCombination_ = Core::ref(new Speech::ModelCombination(config, Bliss::LexiconRef(lexicon_.get()), Core::Ref<Am::AcousticModel>(), Core::Ref<Lm::ScaledLanguageModel>()));
-        scorer_           = Core::ref(new TransducerScorer(std::move(score), historyLength_));
+        scorer_           = Core::ref(new TransducerScorer(std::move(score), historyLength_, 1000ul, transitions_));
         modelCombination_->setLabelScorer(scorer_, 0ul);
         if (secondScorer) {
             modelCombination_->setLabelScorer(secondScorer, 1ul);
@@ -250,6 +280,7 @@ protected:
     std::string                                blankSpecial_;
     std::string                                sentenceEndSpecial_;
     size_t                                     historyLength_;
+    Nn::TransitionPresetType                   transitions_;  // Transitions scored by the first label scorer
     Core::Ref<Test::Lexicon>                   lexicon_;
     Core::Ref<TransducerScorer>                scorer_;
     Core::Ref<Speech::ModelCombination>        modelCombination_;
@@ -319,9 +350,7 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, ResultDoesNotDependOnChun
     auto        expectedScore  = score();
     EXPECT_EQ(std::string("<b>"), labels());
 
-    create([scores](Labels const& history, size_t frame, Nn::LabelIndex next) {
-        return scores(history, frame, next);
-    });
+    create(scores);
     EXPECT_TRUE(search_->enterSegment().ok());
     for (size_t frame = 0ul; frame < 4ul; ++frame) {
         putFrame();
@@ -357,16 +386,29 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, SentenceEndIsScoredAtTerm
     EXPECT_DOUBLE_EQ(3.0, score(), 1e-4);
 }
 
-// The hypotheses are kept without the sentence end, so the best one still wins
+// A hypothesis can't win without its sentence end, even if it is better than the others before that
 TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, ImpossibleSentenceEnd) {
     sentenceEndSpecial_ = "sentence-end";
-    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score { return next == Blank ? (history.empty() ? 10.0 : 0.0) : (next == A and history.empty() ? 1.0 : unlikely); },
+    create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score { return next == Blank ? 0.0 : (next == A and history.empty() ? 1.0 : unlikely); },
+           [](Labels const& history) -> Search::Score {
+               return history.empty() ? Core::Type<Search::Score>::max : 2.0;
+           });
+    recognize(1ul);
+    EXPECT_EQ(std::string("A </s>"), output());
+    EXPECT_DOUBLE_EQ(3.0, score(), 1e-4);
+}
+
+// Which hypothesis is kept is not specified
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, OnlyImpossibleSentenceEnds) {
+    sentenceEndSpecial_ = "sentence-end";
+    create([](Labels const&, size_t, Nn::LabelIndex next) -> Search::Score { return next == Blank ? 0.0 : unlikely; },
            [](Labels const&) {
                return Core::Type<Search::Score>::max;
            });
     recognize(1ul);
-    EXPECT_EQ(std::string("A <b>"), labels());
-    EXPECT_DOUBLE_EQ(1.0, score(), 1e-4);
+    EXPECT_FALSE(labels().empty());
+    EXPECT_EQ(std::string::npos, labels().find("</s>"));
+    EXPECT_TRUE(score() < Core::Type<Search::Score>::max);
 }
 
 TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, TerminatesWhenAnyLabelScorerHasNoMoreFrames) {
@@ -494,6 +536,27 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, RecombinationUsesLengthNo
     EXPECT_EQ(std::string("B A"), output());
 }
 
+// The threshold is given for the full scores. After the first step, "" is behind "A" by 3 in the full and the normalized
+// score, where the threshold corresponds to half its value for the length of "A".
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, ScoreThresholdWithLengthNormalization) {
+    ScoreFunction scores = [](Labels const& history, size_t frame, Nn::LabelIndex next) -> Search::Score {
+        if (next == Blank) {
+            return not history.empty() ? 1.0 : (frame == 0 ? 3.0 : -20.0);
+        }
+        return next == A and history.empty() and frame == 0 ? 0.0 : unlikely;
+    };
+    setParameter("*.length-norm-scale", "1.0");
+    setParameter("*.score-threshold", "4.0");
+    create(scores);
+    recognize(2ul);
+    EXPECT_EQ(std::string("A"), output());
+
+    setParameter("*.score-threshold", "8.0");
+    create(scores);
+    recognize(2ul);
+    EXPECT_EQ(std::string(""), output());
+}
+
 // Blank has the better score, but "A" the better length-normalized score, so blank must not use up the limit
 TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, DefaultMaxExtensionsKeepBestHypothesis) {
     setParameter("*.max-beam-size", "1");
@@ -501,6 +564,32 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, DefaultMaxExtensionsKeepB
     create([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score {
         return next == Blank ? (history.empty() ? 2.0 : 0.3) : (next == A and history.empty() ? 2.3 : unlikely);
     });
+    recognize(1ul);
+    EXPECT_EQ(std::string("A <b>"), labels());
+}
+
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, BlankIsPossibleWithoutBeingInTheView) {
+    create([](Labels const&, size_t, Nn::LabelIndex) -> Search::Score {
+        return 1.0;
+    });
+    scorer_->viewCoversBlank = false;
+    recognize(2ul);
+    EXPECT_EQ(std::string("<b>"), labels());
+    EXPECT_DOUBLE_EQ(2.0, score(), 1e-4);
+}
+
+// The first label scorer prefers "B" but doesn't score any transition, so this must not limit the labels
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, MaxExtensionsIgnoreUnscoredTransitions) {
+    setParameter("*.max-extensions-per-hyp", "1");
+    transitions_ = Nn::TransitionPresetType::NONE;
+    create([](Labels const&, size_t, Nn::LabelIndex next) -> Search::Score { return next == B ? 0.0 : 1.0; },
+           Core::Ref<Nn::LabelScorer>(new TransducerScorer([](Labels const& history, size_t, Nn::LabelIndex next) -> Search::Score {
+               if (history.empty()) {
+                   return next == A ? 1.0 : (next == B ? 5.0 : unlikely);
+               }
+               return next == Blank ? 0.0 : unlikely;
+           },
+                                                           historyLength_)));
     recognize(1ul);
     EXPECT_EQ(std::string("A <b>"), labels());
 }
@@ -571,6 +660,21 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, MaximumStableDelay) {
     }
 }
 
+// "" has the better score but "A" the better length-normalized score, so only "A" may be kept
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, MaximumStableDelayWithLengthNormalization) {
+    setParameter("*.length-norm-scale", "1.0");
+    setParameter("*.maximum-stable-delay", "3");
+    setParameter("*.maximum-stable-delay-pruning-interval", "1");
+    create([](Labels const& history, size_t frame, Nn::LabelIndex next) -> Search::Score {
+        if (next == Blank) {
+            return frame == 0 ? 2.0 : 0.0;
+        }
+        return next == A and history.empty() and frame == 0 ? 1.1 : unlikely;
+    });
+    recognize(10ul);
+    EXPECT_EQ(std::string("A"), output());
+}
+
 TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, SegmentWithoutFrames) {
     sentenceEndSpecial_ = "sentence-end";
     create([](Labels const&, size_t, Nn::LabelIndex) -> Search::Score {
@@ -611,6 +715,15 @@ TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, SentenceEndFallBackWithIm
            });
     recognize(1ul);
     EXPECT_EQ(std::string(""), labels());
+}
+
+// The label scorers have their own statistics channels, so they don't depend on the one of the search
+TEST_F(Search, LexiconfreeRNNTAlignsyncBeamSearchTest, LabelScorerStatisticsWithoutSearchStatistics) {
+    create([](Labels const&, size_t, Nn::LabelIndex) -> Search::Score {
+        return 1.0;
+    });
+    recognize(1ul);
+    EXPECT_EQ(1ul, scorer_->numStatisticsLogged);
 }
 
 // Wrong configurations fail the segment instead of the whole process

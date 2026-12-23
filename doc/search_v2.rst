@@ -1518,19 +1518,26 @@ Parameters:
   ``tokenizer.type`` is set.
 * Default :ref:`transition-preset <Transition types and presets>`: ``all``.
 
-It provides :ref:`sparse scores <Label scorers>` (only the next label of the target sequence), so the lexicon-free
-searches only create the extensions with this label instead of iterating over the whole vocabulary. It is most
-efficient as the first of several label scorer stages as the following label scorers then only read out the scores of
-these extensions. In searches without sparse scores (the tree searches), a large but finite ``score-threshold`` on the
-first stage prunes the other labels right away instead. It must be larger than the score differences between the
-hypotheses, because the time-synchronous searches keep several alignments of the target sequence in the beam (a
-threshold of 0 would only keep the currently best one):
+It provides :ref:`sparse scores <Label scorers>` (only the next label of the target sequence), so
+``lexiconfree-timesync-beam-search`` and ``lexiconfree-labelsync-beam-search`` only create the extensions with this
+label instead of iterating over the whole vocabulary. It is most efficient as the first of several label scorer stages
+as the following label scorers then only read out the scores of these extensions. The other searches
+(``lexiconfree-rnnt-timesync-beam-search`` and the tree searches) don't restrict their candidates to the sparse view
+and keep the extensions with infinite score unless a ``score-threshold`` is set. There, a large but finite
+``score-threshold`` on the first stage prunes the other labels right away. It must be larger than the score
+differences between the hypotheses, because the time-synchronous searches keep several alignments of the target
+sequence in the beam (a threshold of 0 would only keep the currently best one).
+
+As the first stage, the ``max-beam-size`` of that stage must be large enough not to prune at all. All allowed
+extensions get score 0 there, so its pruning only depends on the scores of the base hypotheses and can drop the best
+alignment before the following stages score it. The number of allowed extensions is at most the beam size times the
+extensions per hypothesis (e.g. for CTC the next target label, blank and the label loop, plus the nonwords):
 
 .. code-block:: ini
 
     [*.search-algorithm]
     num-label-scorers = 2
-    max-beam-size     = 16 16
+    max-beam-size     = 1000 16
 
     [*.search-algorithm.label-scorer-1]
     type = forced-sequence

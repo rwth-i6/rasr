@@ -65,7 +65,8 @@ private:
  * sparse scores (only the next label of the target sequence), so the searches that support them only create the
  * extensions with this label (plus the transitions without a new label) instead of iterating over all labels. Most
  * efficient as the first of several label scorer stages (`num-label-scorers`): then the following label scorers only
- * have to read out the scores of these extensions.
+ * have to read out the scores of these extensions. The `max-beam-size` of this first stage must then be large enough
+ * not to prune, since all allowed extensions get score 0 and the pruning would only depend on the base hypotheses.
  * In time-synchronous searches, the result is the best alignment of the target sequence within the beam, and only the
  * sentence end enforces the complete target sequence, so a sentence end must be configured.
  *

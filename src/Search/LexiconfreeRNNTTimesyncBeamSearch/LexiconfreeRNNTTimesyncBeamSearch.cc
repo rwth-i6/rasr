@@ -1294,7 +1294,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::maximumStableDelayPruning() {
         // A blank head trace is replaced by a copy with a later end time on the next blank loop
         bool                traceIsOpen = hyp.currentToken == blankLabelIndex_;
         Bliss::Lemma const* lemma       = (traceIsOpen and hyp.trace->pronunciation) ? hyp.trace->pronunciation->lemma() : nullptr;
-        hyps.push_back({&hyp.trace, traceIsOpen, isPause(lemma) ? lemma : nullptr, hyp.score});
+        hyps.push_back({&hyp.trace, traceIsOpen, isPause(lemma) ? lemma : nullptr, hyp.scaledScore});
     }
 
     StableDelayPruning pruning(cutoff, isPause);

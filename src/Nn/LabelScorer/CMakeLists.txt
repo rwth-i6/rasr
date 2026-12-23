@@ -4,6 +4,7 @@ target_sources(
             CombineLabelScorer.cc
             CtcPrefixLabelScorer.cc
             DataView.cc
+            Device.cc
             Encoder.cc
             EncoderDecoderLabelScorer.cc
             EncoderFactory.cc

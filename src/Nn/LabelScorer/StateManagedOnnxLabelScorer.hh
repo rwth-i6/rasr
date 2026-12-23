@@ -123,8 +123,8 @@ private:
     // Whether the ONNX model takes the encoder states as input
     bool usesEncoderStates() const;
 
-    void setupEncoderStatesValue();
-    void setupEncoderStatesSizeValue();
+    Core::Status setupEncoderStatesValue();
+    void         setupEncoderStatesSizeValue();
 
     // Score vectors that have been looked up or computed during one `computeScoreAccessors` call.
     // Unlike the score cache, entries can't be evicted while the call still needs them.

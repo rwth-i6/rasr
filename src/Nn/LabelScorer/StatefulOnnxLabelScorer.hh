@@ -149,8 +149,8 @@ private:
     // Whether the ONNX models take the encoder states as input
     bool usesEncoderStates() const;
 
-    void setupEncoderStatesValue();
-    void setupEncoderStatesSizeValue();
+    Core::Status setupEncoderStatesValue();
+    void         setupEncoderStatesSizeValue();
 
     void logScoringBreakdown() const override;
 };

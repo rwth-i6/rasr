@@ -92,52 +92,44 @@ Core::Status SearchAlgorithm::finishSegment() {
     return status_;
 }
 
-Core::Status SearchAlgorithm::putFeature(py::array_t<f32> const& feature) {
+Core::Status SearchAlgorithm::putFeature(Python::Features const& feature) {
     if (not status_.ok()) {
         return status_;
     }
 
-    size_t F = 0ul;
-    if (feature.ndim() == 2) {
-        if (feature.shape(0) != 1) {
-            error() << "Received feature tensor with non-trivial batch dimension " << feature.shape(0) << "; should be 1";
+    if (feature.shape.size() == 2) {
+        if (feature.shape[0] != 1) {
+            error() << "Received feature tensor with non-trivial batch dimension " << feature.shape[0] << "; should be 1";
         }
-        F = feature.shape(1);
     }
-    else if (feature.ndim() == 1) {
-        F = feature.shape(0);
-    }
-    else {
-        error() << "Received feature vector of invalid dim " << feature.ndim() << "; should be 1 or 2";
+    else if (feature.shape.size() != 1) {
+        error() << "Received feature vector of invalid dim " << feature.shape.size() << "; should be 1 or 2";
     }
 
-    status_ = interruptible([&] { return searchAlgorithm_->putFeature({feature, F}); });
+    status_ = interruptible([&] { return searchAlgorithm_->putFeature(feature.data); });
     return status_;
 }
 
-Core::Status SearchAlgorithm::putFeatures(py::array_t<f32> const& features) {
+Core::Status SearchAlgorithm::putFeatures(Python::Features const& features) {
     if (not status_.ok()) {
         return status_;
     }
 
     size_t T = 0ul;
-    size_t F = 0ul;
-    if (features.ndim() == 3) {
-        if (features.shape(0) != 1) {
-            error() << "Received feature tensor with non-trivial batch dimension " << features.shape(0) << "; should be 1";
+    if (features.shape.size() == 3) {
+        if (features.shape[0] != 1) {
+            error() << "Received feature tensor with non-trivial batch dimension " << features.shape[0] << "; should be 1";
         }
-        T = features.shape(1);
-        F = features.shape(2);
+        T = features.shape[1];
     }
-    else if (features.ndim() == 2) {
-        T = features.shape(0);
-        F = features.shape(1);
+    else if (features.shape.size() == 2) {
+        T = features.shape[0];
     }
     else {
-        error() << "Received feature tensor of invalid dim " << features.ndim() << "; should be 2 or 3";
+        error() << "Received feature tensor of invalid dim " << features.shape.size() << "; should be 2 or 3";
     }
 
-    status_ = interruptible([&] { return searchAlgorithm_->putFeatures({features, T * F}, T); });
+    status_ = interruptible([&] { return searchAlgorithm_->putFeatures(features.data, T); });
     return status_;
 }
 
@@ -240,7 +232,7 @@ Core::Expected<std::vector<Traceback>> SearchAlgorithm::getCurrentNBestList(size
     return result;
 }
 
-Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> const& features, std::string const& name) {
+Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(Python::Features const& features, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
         return std::unexpected(status_);
@@ -248,7 +240,7 @@ Core::Expected<Traceback> SearchAlgorithm::recognizeSegment(py::array_t<f32> con
     return getCurrentBestTraceback();
 }
 
-Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name) {
+Core::Expected<std::vector<Traceback>> SearchAlgorithm::recognizeSegmentNBest(Python::Features const& features, size_t nBestSize, std::string const& name) {
     if (not enterSegment(name).ok() or not putFeatures(features).ok() or not finishSegment().ok()) {
         closeSegmentLog();
         return std::unexpected(status_);

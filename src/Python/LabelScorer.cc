@@ -91,6 +91,8 @@ Core::Status PythonLabelScorer::addInput(Nn::DataView const& input) {
 }
 
 Core::Status PythonLabelScorer::addInputs(Nn::DataView const& input, size_t nTimesteps) {
+    Nn::DataView hostInput = TRY(input.toHost());
+
     py::gil_scoped_acquire gil;
 
     // Convert `input` to a `py::array` for virtual python call
@@ -99,7 +101,7 @@ Core::Status PythonLabelScorer::addInputs(Nn::DataView const& input, size_t nTim
     py::array_t<f32> inputArray(
             {static_cast<ssize_t>(nTimesteps), featureDimSize},
             {sizeof(f32) * featureDimSize, sizeof(f32)},
-            input.data());
+            hostInput.data());
 
     return addPythonInputs(inputArray);
 }

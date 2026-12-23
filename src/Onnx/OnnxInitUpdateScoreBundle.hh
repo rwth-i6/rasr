@@ -103,6 +103,7 @@ public:
     // Sessions of the models, e.g. to prepare extra inputs in their memory location
     Session const& stateInitializerSession() const;
     Session const& stateUpdaterSession() const;
+    Session const& scorerSession() const;
 
     // Run the state initializer to obtain the hidden state for the first step
     Core::Expected<OnnxNamedValuesRef> initialState(SessionInputs extraInputs = {});

@@ -19,6 +19,8 @@
 
 #include <Core/XmlStream.hh>
 
+#include <Onnx/DeviceCachedValue.hh>
+
 #include "ScoreAccessor.hh"
 
 namespace Nn {
@@ -127,12 +129,10 @@ Core::Status NoContextOnnxLabelScorer::forwardContext(StepScoringContextRef cons
     /*
      * Create session inputs
      */
-    auto                 inputDataView = getInput(scoringContext->currentStep);
-    f32 const*           inputData     = inputDataView->data();
-    std::vector<int64_t> inputShape    = {1ul, static_cast<int64_t>(inputDataView->size())};
+    auto inputFeature = getInput(scoringContext->currentStep);
 
     std::vector<std::pair<std::string, Onnx::Value>> sessionInputs;
-    sessionInputs.emplace_back(inputFeatureName_, Onnx::Value::create(inputData, inputShape));
+    sessionInputs.emplace_back(inputFeatureName_, TRY(Onnx::singleFrameInput(*inputFeature, onnxModel_->session)));
 
     /*
      * Run session

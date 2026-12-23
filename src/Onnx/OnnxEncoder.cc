@@ -19,6 +19,14 @@
 
 namespace Onnx {
 
+namespace {
+
+Nn::DataView zeroFrame(size_t size) {
+    return Nn::DataView(std::shared_ptr<f32[]>(new f32[size]()), size);
+}
+
+}  // namespace
+
 /*
  * ============================
  * ======= OnnxEncoder ========
@@ -109,19 +117,11 @@ Core::Expected<OnnxEncoder::SessionRunResult> OnnxEncoder::runSession(size_t inp
     size_t F = inputBuffer_[inputStartIndex].size();
 
     // Create session inputs
-    std::vector<int64_t> featureShape = {1l, static_cast<int64_t>(leftZeroPadding + nInputs + rightZeroPadding), static_cast<int64_t>(F)};
-    Value                value        = Value::createEmpty<f32>(featureShape);
-
-    if (leftZeroPadding > 0) {
-        std::fill(value.data<f32>(0, 0), value.data<f32>(0, 0) + leftZeroPadding * F, 0.0f);
-    }
-    for (size_t t = leftZeroPadding; t < leftZeroPadding + nInputs; ++t) {
-        std::copy(inputBuffer_[inputStartIndex + t - leftZeroPadding].data(), inputBuffer_[inputStartIndex + t - leftZeroPadding].data() + F, value.data<f32>(0, t));
-    }
-    if (rightZeroPadding > 0) {
-        std::fill(value.data<f32>(0, leftZeroPadding + nInputs), value.data<f32>(0, leftZeroPadding + nInputs) + rightZeroPadding * F, 0.0f);
-    }
-    sessionInputs.emplace_back(featuresName_, std::move(value));
+    std::vector<Nn::DataView> frames(leftZeroPadding, zeroFrame(F));
+    frames.insert(frames.end(), inputBuffer_.begin() + inputStartIndex, inputBuffer_.begin() + inputStartIndex + nInputs);
+    frames.insert(frames.end(), rightZeroPadding, zeroFrame(F));
+    TRY(sessionFeatures_.set(std::move(frames)));
+    sessionInputs.emplace_back(featuresName_, TRY(sessionFeatures_.view(onnxModel_->session)));
 
     if (featuresSizeName_ != "") {
         sessionInputs.emplace_back(featuresSizeName_, Value::create(std::vector<s32>{static_cast<int>(nInputs)}));
@@ -130,10 +130,16 @@ Core::Expected<OnnxEncoder::SessionRunResult> OnnxEncoder::runSession(size_t inp
     stateManager_->extendFeedDict(sessionInputs, stateVariables_);
     stateManager_->extendTargets(outputNames, stateVariables_);
 
+    std::vector<MemoryLocation> outputLocations(outputNames.size(), MemoryLocation::DEFAULT);
+    if (onnxModel_->session.deviceType() != DeviceType::CPU and not needsOutputsOnHost()) {
+        outputLocations.front() = MemoryLocation::DEVICE;
+    }
+
     // Run session
     onnxSessionTime_.start();
-    auto runResult = onnxModel_->session.run(std::move(sessionInputs), outputNames);
+    auto runResult = onnxModel_->session.run(std::move(sessionInputs), outputNames, outputLocations);
     onnxSessionTime_.stop();
+    sessionFeatures_.clear();
     std::vector<Value> sessionOutputs = TRY(std::move(runResult));
     ++numSessionRuns_;
 
@@ -150,6 +156,10 @@ Core::Expected<OnnxEncoder::SessionRunResult> OnnxEncoder::runSession(size_t inp
     stateManager_->updateStates(outputStates);
 
     return SessionRunResult{.outputView = std::move(outputView), .nOutputs = T_out, .outputSize = outputSize};
+}
+
+bool OnnxEncoder::needsOutputsOnHost() const {
+    return false;
 }
 
 void OnnxEncoder::logEncodeBreakdown() const {
@@ -347,6 +357,10 @@ Core::Status ChunkedOnnxEncoder::encode() {
         }
     }
     return Core::Status();
+}
+
+bool ChunkedOnnxEncoder::needsOutputsOnHost() const {
+    return interpolationMode_ != InterpolationMode::NoInterpolation;
 }
 
 void ChunkedOnnxEncoder::postEncodeCleanup() {

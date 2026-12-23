@@ -350,22 +350,11 @@ size_t StateManagedOnnxLabelScorer::getMinActiveInputIndex(Core::CollapsedVector
     return 0ul;
 }
 
-void StateManagedOnnxLabelScorer::setupEncoderStatesValue() {
+Core::Status StateManagedOnnxLabelScorer::setupEncoderStatesValue() {
     if (not encoderStatesValue_.empty()) {
-        return;
+        return Core::Status();
     }
-
-    u32  T                    = bufferSize();
-    auto inputFeatureDataView = getInput(0);
-    verify(inputFeatureDataView);
-
-    auto encoderStates = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
-    for (size_t t = 0ul; t < T; ++t) {
-        inputFeatureDataView = getInput(t);
-        verify(inputFeatureDataView);
-        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStates.data<f32>(0, t));
-    }
-    encoderStatesValue_.set(std::move(encoderStates));
+    return encoderStatesValue_.set(getInputs());
 }
 
 void StateManagedOnnxLabelScorer::setupEncoderStatesSizeValue() {
@@ -429,8 +418,8 @@ Core::Status StateManagedOnnxLabelScorer::cacheStatesAndScores(std::vector<State
         inputs.emplace_back(prefixLengthName_, Onnx::Value::create(stateLengths));
     }
     if (encoderStatesName_ != "") {
-        setupEncoderStatesValue();
-        inputs.emplace_back(encoderStatesName_, TRY(encoderStatesValue_.view(onnxModel_->session.deviceType(), onnxModel_->session.deviceIndex())));
+        TRY(setupEncoderStatesValue());
+        inputs.emplace_back(encoderStatesName_, TRY(encoderStatesValue_.view(onnxModel_->session)));
     }
     if (encoderStatesSizeName_ != "") {
         setupEncoderStatesSizeValue();

@@ -15,19 +15,23 @@
 #ifndef _ONNX_DEVICE_CACHED_VALUE_HH
 #define _ONNX_DEVICE_CACHED_VALUE_HH
 
+#include <vector>
+
 #include <Core/Expected.hh>
 #include <Core/Status.hh>
+#include <Nn/LabelScorer/DataView.hh>
 
 #include "Device.hh"
+#include "Session.hh"
 #include "Value.hh"
 
 namespace Onnx {
 
 /*
  * Input tensor that is passed unchanged to many session runs, e.g. the encoder states in every step of an attention decoder.
- * The tensor is stored once and each run gets a non-owning view of it, so it is not copied on the host per run.
- * For sessions on a device (e.g. CUDA), the tensor is additionally copied to that device once (at the first run that
- * needs it) and the view refers to the device memory, so onnxruntime doesn't copy it to the device in every run either.
+ * The tensor consists of the given frames. It is put together once in the memory of the device that the session computes
+ * on, at the first run that needs it, and each run gets a non-owning view of it, so it is not copied per run.
+ * Frames that are already on that device are copied within the device, without going through host memory.
  */
 class DeviceCachedValue {
 public:
@@ -39,30 +43,39 @@ public:
 
     bool empty() const;
 
-    // Replace the tensor by `value`, which must be in host memory
-    void set(Value&& value);
+    // Replace the tensor by one of shape [1, T, F] that consists of T >= 1 frames of size F
+    // Each frame can be in host or device memory. Fails if the frames have different sizes.
+    Core::Status set(std::vector<Nn::DataView>&& frames);
 
-    // Remove the tensor, the device memory stays allocated for the next one
+    // Remove the tensor and release the frames, the device memory stays allocated for the next one
     void clear();
 
     /*
-     * Non-owning view as input for a session run on the given device (`Session::deviceType()` and `Session::deviceIndex()`),
-     * valid until the next `set` or `clear`. For CPU this is the host tensor itself.
+     * Non-owning view as input for a run of the given session, valid until the next `set` or `clear`.
      * One device copy is kept: views alternating between different devices copy the tensor every time.
      * Fails if the copy to the device fails, e.g. when the device is out of memory.
      */
-    Core::Expected<Value> view(DeviceType deviceType, int deviceIndex = 0);
+    Core::Expected<Value> view(Session const& session);
 
 private:
-    Value      host_;
-    void*      device_;          // copy of `host_` in device memory, if `uploaded_`
+    std::vector<Nn::DataView> frames_;
+
+    Value      host_;            // tensor in host memory, empty until it is needed there
+    void*      device_;          // tensor in device memory, if `uploaded_`
     size_t     deviceCapacity_;  // in bytes
     DeviceType deviceType_;      // device of `device_`
     int        deviceIndex_;
     bool       uploaded_;
 
+    std::vector<int64_t> shape() const;
+
+    Core::Status setupHost();
     Core::Status upload(DeviceType deviceType, int deviceIndex);
 };
+
+// Input of shape [1, F] for a run of the given session, without a copy if `frame` is on the session's device
+// `frame` must stay alive during the run
+Core::Expected<Value> singleFrameInput(Nn::DataView const& frame, Session const& session);
 
 }  // namespace Onnx
 

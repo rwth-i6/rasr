@@ -553,7 +553,8 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
         }
     }
 
-    inputs.emplace_back(initializerEncoderStatesName_, createEncoderStatesValue());
+    TRY(encoderStatesValue_.set(getInputs()));
+    inputs.emplace_back(initializerEncoderStatesName_, TRY(encoderStatesValue_.view(initializerOnnxModel_->session)));
     if (initializerEncoderStatesSizeName_ != "") {
         inputs.emplace_back(initializerEncoderStatesSizeName_, Onnx::Value::create(std::vector<s32>{static_cast<s32>(bufferSize())}));
     }
@@ -582,6 +583,7 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
     initializerSessionTime_.start();
     auto runResult = initializerOnnxModel_->session.run(std::move(inputs), targets);
     initializerSessionTime_.stop();
+    encoderStatesValue_.clear();
     std::vector<Onnx::Value> outputs = TRY(std::move(runResult));
 
     verify(not stateVariables_.empty());
@@ -628,20 +630,6 @@ Core::Status PrefixSpeechLmOnnxLabelScorer::setupInitialStates() {
     initialContext_->scores        = std::move(initialScores);
 
     return Core::Status();
-}
-
-Onnx::Value PrefixSpeechLmOnnxLabelScorer::createEncoderStatesValue() const {
-    u32  T                    = bufferSize();
-    auto inputFeatureDataView = getInput(0);
-    verify(inputFeatureDataView);
-
-    auto value = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
-    for (size_t t = 0ul; t < T; ++t) {
-        inputFeatureDataView = getInput(t);
-        verify(inputFeatureDataView);
-        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), value.data<f32>(0, t));
-    }
-    return value;
 }
 
 Core::Status PrefixSpeechLmOnnxLabelScorer::cacheStatesAndScores(std::vector<PrefixSpeechLmScoringContextRef> const& scoringContextBatch, ResolvedEntryMap& resolvedEntries) {

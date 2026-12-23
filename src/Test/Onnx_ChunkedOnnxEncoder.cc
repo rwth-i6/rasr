@@ -18,13 +18,12 @@
 #include <sstream>
 #include <string>
 
-#include <Core/Application.hh>
 #include <Nn/LabelScorer/ModelCache.hh>
 #include <Onnx/OnnxEncoder.hh>
-#include <Python/Init.hh>
 
 #include <Test/Expected.hh>
 #include <Test/File.hh>
+#include <Test/OnnxModels.hh>
 #include <Test/UnitTest.hh>
 
 namespace py = pybind11;
@@ -55,22 +54,7 @@ public:
 protected:
     // Writes the model and points the encoder to it; false if the python package `onnx` is not available
     bool useModel(bool trailingOutput, bool stateful) {
-        static Python::Initializer initializer;
-        static bool                available = [] {
-            // Kept alive until exit since python cannot be re-initialized reliably
-            Core::Application::us()->atexit([] { initializer.uninit(); });
-            initializer.init();
-            py::gil_scoped_acquire gil;
-            try {
-                py::module_::import("onnx");
-                return true;
-            }
-            catch (py::error_already_set const&) {
-                std::cerr << "Skipping test: python package 'onnx' is not available" << std::endl;
-                return false;
-            }
-        }();
-        if (not available) {
+        if (not Test::canWriteOnnxModels()) {
             return false;
         }
 

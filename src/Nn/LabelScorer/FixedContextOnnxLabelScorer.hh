@@ -126,8 +126,8 @@ private:
     Core::Status forwardBatch(std::vector<SeqStepScoringContextRef> const& scoringContextBatch);
 
     // Set up encoderStatesValue_/encoderStatesSizeValue_ from the full input buffer, unless already cached
-    void setupEncoderStatesValue();
-    void setupEncoderStatesSizeValue();
+    Core::Status setupEncoderStatesValue();
+    void         setupEncoderStatesSizeValue();
 
     void logScoringBreakdown() const override;
 };

@@ -372,15 +372,14 @@ Core::Status FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoring
 
     if (inputFeatureName_ != "") {
         // All requests in this batch share the same input feature which is set up here
-        auto                 inputFeatureDataView = getInput(scoringContextBatch.front()->currentStep);
-        f32 const*           inputFeatureData     = inputFeatureDataView->data();
-        std::vector<int64_t> inputFeatureShape    = {1ul, static_cast<int64_t>(inputFeatureDataView->size())};
-        sessionInputs.emplace_back(inputFeatureName_, Onnx::Value::create(inputFeatureData, inputFeatureShape));
+        // The input stays in the buffer during the session run
+        auto inputFeature = getInput(scoringContextBatch.front()->currentStep);
+        sessionInputs.emplace_back(inputFeatureName_, TRY(Onnx::singleFrameInput(*inputFeature, onnxModel_->session)));
     }
 
     if (encoderStatesName_ != "") {
-        setupEncoderStatesValue();
-        sessionInputs.emplace_back(encoderStatesName_, TRY(encoderStatesValue_.view(onnxModel_->session.deviceType(), onnxModel_->session.deviceIndex())));
+        TRY(setupEncoderStatesValue());
+        sessionInputs.emplace_back(encoderStatesName_, TRY(encoderStatesValue_.view(onnxModel_->session)));
     }
     if (encoderStatesSizeName_ != "") {
         setupEncoderStatesSizeValue();
@@ -433,21 +432,11 @@ Core::Status FullContextOnnxLabelScorer::forwardBatch(std::vector<SeqStepScoring
     return Core::Status();
 }
 
-void FullContextOnnxLabelScorer::setupEncoderStatesValue() {
+Core::Status FullContextOnnxLabelScorer::setupEncoderStatesValue() {
     if (not encoderStatesValue_.empty()) {
-        return;
+        return Core::Status();
     }
-
-    u32  T                    = bufferSize();
-    auto inputFeatureDataView = getInput(0);
-
-    auto encoderStates = Onnx::Value::createEmpty<f32>({1l, static_cast<int64_t>(T), static_cast<int64_t>(inputFeatureDataView->size())});
-
-    for (size_t t = 0ul; t < T; ++t) {
-        inputFeatureDataView = getInput(t);
-        std::copy(inputFeatureDataView->data(), inputFeatureDataView->data() + inputFeatureDataView->size(), encoderStates.data<f32>(0, t));
-    }
-    encoderStatesValue_.set(std::move(encoderStates));
+    return encoderStatesValue_.set(getInputs());
 }
 
 void FullContextOnnxLabelScorer::setupEncoderStatesSizeValue() {

@@ -1444,6 +1444,16 @@ bool Value::isOnDevice() const {
     return deviceTypeOf(value_.GetTensorMemoryInfo()) != DeviceType::CPU;
 }
 
+DeviceType Value::deviceType() const {
+    verify(not empty() and value_.IsTensor());
+    return deviceTypeOf(value_.GetTensorMemoryInfo());
+}
+
+int Value::deviceIndex() const {
+    verify(not empty() and value_.IsTensor());
+    return deviceIndexOf(value_.GetTensorMemoryInfo());
+}
+
 bool Value::isOnDevice(DeviceType deviceType, int deviceIndex) const {
     if (empty() or not value_.IsTensor()) {
         return false;
@@ -1468,9 +1478,9 @@ Value Value::toHost() const {
     Ort::Value                       host = Ort::Value::CreateTensor(allocator, shape.data(), shape.size(), info.GetElementType());
 
     // Device data may still be written on the stream of any session (rare path, so wait for the whole device)
-    Core::Status status = synchronizeDevice(deviceType, deviceIndexOf(memoryInfo));
+    Core::Status status = Nn::synchronizeDevice(deviceType, deviceIndexOf(memoryInfo));
     if (status.ok()) {
-        status = copyDeviceToHost(deviceType, host.GetTensorMutableRawData(), value_.GetTensorRawData(), value_.GetTensorSizeInBytes());
+        status = Nn::copyDeviceToHost(deviceType, host.GetTensorMutableRawData(), value_.GetTensorRawData(), value_.GetTensorSizeInBytes());
     }
     if (not status.ok()) {
         Core::Application::us()->criticalError("Onnx::Value::toHost: %s", status.message().c_str());

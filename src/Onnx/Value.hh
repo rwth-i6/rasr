@@ -196,6 +196,10 @@ public:
     // Whether the tensor data is in device memory (of any device other than the host)
     bool isOnDevice() const;
 
+    // Device of the tensor data
+    DeviceType deviceType() const;
+    int        deviceIndex() const;
+
     // Whether the tensor data is in memory of the given device (for CPU: in host memory)
     bool isOnDevice(DeviceType deviceType, int deviceIndex = 0) const;
 

@@ -21,6 +21,8 @@
 #include <Flf/Lexicon.hh>
 #include <Search/SearchV2.hh>
 
+#include "Features.hh"
+
 #pragma push_macro("ensure")  // Macro duplication in numpy.h
 #undef ensure
 #include <pybind11/numpy.h>
@@ -62,10 +64,10 @@ public:
     Core::Status finishSegment();
 
     // Pass a feature array of shape [F] or [1, F]
-    Core::Status putFeature(py::array_t<f32> const& feature);
+    Core::Status putFeature(Python::Features const& feature);
 
     // Pass an array of features of shape [T, F] or [1, T, F]
-    Core::Status putFeatures(py::array_t<f32> const& features);
+    Core::Status putFeatures(Python::Features const& features);
 
     // Return the current best result. May contain unstable results.
     // The getters below decode first.
@@ -84,11 +86,11 @@ public:
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns the recognition result
-    Core::Expected<Traceback> recognizeSegment(py::array_t<f32> const& features, std::string const& name = "");
+    Core::Expected<Traceback> recognizeSegment(Python::Features const& features, std::string const& name = "");
 
     // Convenience function to recognize a full segment given all the features as a tensor of shape [T, F]
     // Returns a n-best list of recognition results
-    Core::Expected<std::vector<Traceback>> recognizeSegmentNBest(py::array_t<f32> const& features, size_t nBestSize, std::string const& name = "");
+    Core::Expected<std::vector<Traceback>> recognizeSegmentNBest(Python::Features const& features, size_t nBestSize, std::string const& name = "");
 
 private:
     std::unique_ptr<Flf::LatticeHandler>       latticeHandler_;

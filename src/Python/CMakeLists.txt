@@ -1,6 +1,7 @@
 add_library(
     RasrPython STATIC
     AllophoneStateFsaBuilder.cc
+    Features.cc
     Init.cc
     LabelScorer.cc
     Numpy.cc

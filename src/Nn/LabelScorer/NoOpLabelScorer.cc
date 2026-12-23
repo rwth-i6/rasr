@@ -39,7 +39,7 @@ Core::Expected<std::optional<ScoreAccessorRef>> StepwiseNoOpLabelScorer::compute
         return std::nullopt;
     }
 
-    return Core::ref(new DataViewScoreAccessor(*input, stepScoringContext->currentStep));
+    return Core::ref(new DataViewScoreAccessor(TRY(input->toHost()), stepScoringContext->currentStep));
 }
 
 size_t StepwiseNoOpLabelScorer::getMinActiveInputIndex(Core::CollapsedVector<ScoringContextRef> const& activeContexts) const {

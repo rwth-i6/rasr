@@ -298,7 +298,7 @@ Core::Expected<std::vector<Value>> Session::run(std::vector<std::pair<std::strin
             // Configuration error: onnxruntime would copy between devices or fail
             if (not input.second.isOnDevice(deviceType(), deviceIndex())) {
                 criticalError() << "ONNX session input " << input.first << " is in memory of another device than the session's ("
-                                << deviceTypeName(deviceType()) << " " << deviceIndex() << ")";
+                                << Nn::deviceTypeName(deviceType()) << " " << deviceIndex() << ")";
             }
             deviceInputs.insert(input.first);
         }

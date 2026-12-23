@@ -67,6 +67,10 @@ std::optional<DataView> BufferedLabelScorer::getInput(size_t inputIndex) const {
     return inputBuffer_[bufferPosition];
 }
 
+std::vector<DataView> BufferedLabelScorer::getInputs() const {
+    return std::vector<DataView>(inputBuffer_.begin(), inputBuffer_.end());
+}
+
 size_t BufferedLabelScorer::bufferSize() const {
     return inputBuffer_.size();
 }

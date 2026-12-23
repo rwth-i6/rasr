@@ -80,7 +80,7 @@ Core::Expected<std::optional<ScoreAccessorRef>> PriorLabelScorer::computeScoreAc
         return std::nullopt;
     }
 
-    return Core::ref(new PriorScoreAccessor(*input, stepScoringContext->currentStep, negateInput_, prior_));
+    return Core::ref(new PriorScoreAccessor(TRY(input->toHost()), stepScoringContext->currentStep, negateInput_, prior_));
 }
 
 }  // namespace Nn

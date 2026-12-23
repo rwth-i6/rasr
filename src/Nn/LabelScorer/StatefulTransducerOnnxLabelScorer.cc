@@ -25,6 +25,7 @@
 #include <Flow/Timestamp.hh>
 #include <Math/FastMatrix.hh>
 #include <Mm/Module.hh>
+#include <Onnx/DeviceCachedValue.hh>
 #include <Speech/Types.hh>
 
 #include "ScoreAccessor.hh"
@@ -390,10 +391,9 @@ Core::Status StatefulTransducerOnnxLabelScorer::cacheScores(std::vector<StepOnnx
         /*
          * All scoring contexts in the batch are based on the same timestep and thus share the same input feature
          */
-        auto                 inputFeatureDataView = getInput(scoringContextBatch.front()->currentStep);
-        f32 const*           inputFeatureData     = inputFeatureDataView->data();
-        std::vector<int64_t> inputFeatureShape    = {1ul, static_cast<int64_t>(inputFeatureDataView->size())};
-        sessionInputs.emplace_back(scorerInputFeatureName_, Onnx::Value::create(inputFeatureData, inputFeatureShape));
+        // The input stays in the buffer during the session run
+        auto inputFeature = getInput(scoringContextBatch.front()->currentStep);
+        sessionInputs.emplace_back(scorerInputFeatureName_, TRY(Onnx::singleFrameInput(*inputFeature, initUpdateScoreBundle_.scorerSession())));
     }
 
     /*

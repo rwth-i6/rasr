@@ -18,11 +18,11 @@
 namespace Nn {
 
 DataView::DataView(DataView const& dataView)
-        : dataPtr_(dataView.dataPtr_), size_(dataView.size_) {
+        : dataPtr_(dataView.dataPtr_), size_(dataView.size_), deviceTensor_(dataView.deviceTensor_) {
 }
 
 DataView::DataView(DataView const& dataView, size_t size, size_t offset)
-        : dataPtr_(dataView.dataPtr_, dataView.data() + offset), size_(size) {
+        : dataPtr_(dataView.dataPtr_, dataView.dataPtr_.get() + offset), size_(size), deviceTensor_(dataView.deviceTensor_) {
 }
 
 DataView::DataView(std::shared_ptr<f32 const[]> const& ptr, size_t size, size_t offset)
@@ -39,6 +39,30 @@ DataView::DataView(Core::TsRef<Mm::Feature::Vector const> const& featureVectorRe
             [featureVectorRef](f32 const[]) mutable {});
 }
 
+DataView::DataView(std::shared_ptr<f32 const[]> const& ptr, size_t size, DeviceType deviceType, int deviceIndex)
+        : dataPtr_(ptr), size_(size) {
+    if (deviceType != DeviceType::CPU) {
+        deviceTensor_.reset(new DeviceTensor{.data = ptr, .size = size, .deviceType = deviceType, .deviceIndex = deviceIndex});
+    }
+}
+
+bool DataView::isOnDevice(DeviceType deviceType, int deviceIndex) const {
+    return isOnDevice() and deviceTensor_->deviceType == deviceType and deviceTensor_->deviceIndex == deviceIndex;
+}
+
+Core::Expected<DataView> DataView::toHost() const {
+    if (not isOnDevice()) {
+        return *this;
+    }
+    std::lock_guard<std::mutex> lock(deviceTensor_->hostCopyMutex);
+    if (not deviceTensor_->hostCopy) {
+        std::shared_ptr<f32[]> hostCopy(new f32[deviceTensor_->size]);
+        TRY(copyDeviceToHost(deviceTensor_->deviceType, hostCopy.get(), deviceTensor_->data.get(), deviceTensor_->size * sizeof(f32)));
+        deviceTensor_->hostCopy = hostCopy;
+    }
+    return DataView(deviceTensor_->hostCopy, size_, dataPtr_.get() - deviceTensor_->data.get());
+}
+
 #ifdef MODULE_ONNX
 DataView::DataView(Onnx::Value&& value) {
     // Move Onnx value into a shared_ptr to enable ref counting without requiring a copy
@@ -46,12 +70,16 @@ DataView::DataView(Onnx::Value&& value) {
 
     // Create f32 shared_ptr based on Onnx value shared_ptr
     dataPtr_ = std::shared_ptr<f32 const[]>(
-            valuePtr->data<f32>(),
+            valuePtr->rawData<f32>(),
             [valuePtr](f32 const[]) mutable {});
 
     size_ = 1ul;
     for (int d = 0ul; d < valuePtr->numDims(); ++d) {
         size_ *= valuePtr->dimSize(d);
+    }
+
+    if (valuePtr->isOnDevice()) {
+        *this = DataView(dataPtr_, size_, valuePtr->deviceType(), valuePtr->deviceIndex());
     }
 }
 #endif

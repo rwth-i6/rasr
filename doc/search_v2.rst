@@ -1737,6 +1737,12 @@ stays bounded. Results returned after a cut only contain the words after the cut
 * ``enter_segment()`` : start a new segment; clears hypotheses/buffers left over from a previous segment.
 * ``put_feature(feature_vector)`` : feed a single feature vector, numpy array of shape ``[F]`` or ``[1, F]``.
 * ``put_features(feature_array)`` : feed multiple feature vectors at once, shape ``[T, F]`` or ``[1, T, F]``.
+  Instead of a numpy array, ``put_feature``, ``put_features`` and the ``recognize_segment*`` methods below also accept
+  a tensor in CUDA memory from any library that supports DLPack, e.g. encoder states computed with PyTorch. It must be
+  contiguous and of type ``float32`` (use ``tensor.float()`` for half precision) and must not be changed until the
+  segment is finished. It stays on the GPU: ONNX models that run on the same GPU (``execution-provider-type = cuda``)
+  read it there, and it is only copied to the host for consumers that need it there, e.g. ``no-op`` or Python label
+  scorers.
 * ``finish_segment()`` : signal that all features for the segment have been passed; finalizes the search.
 * ``get_current_best_traceback()`` : run any pending decode steps and return the current single-best
   ``Traceback`` (list of ``TracebackItem``). Safe to call mid-segment for streaming/partial results.

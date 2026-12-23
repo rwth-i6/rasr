@@ -104,6 +104,10 @@ Session const& OnnxInitUpdateScoreBundle::stateUpdaterSession() const {
     return stateUpdaterOnnxModel_->session;
 }
 
+Session const& OnnxInitUpdateScoreBundle::scorerSession() const {
+    return scorerOnnxModel_->session;
+}
+
 Core::Expected<OnnxNamedValuesRef> OnnxInitUpdateScoreBundle::initialState(SessionInputs extraInputs) {
     std::vector<std::string> sessionOutputNames;
     std::vector<std::string> stateNames;

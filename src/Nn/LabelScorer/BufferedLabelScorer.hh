@@ -62,6 +62,9 @@ protected:
     //  - getInput(3) will return None since no fourth input was added yet
     std::optional<DataView> getInput(size_t inputIndex) const;
 
+    // Get all currently buffered inputs
+    std::vector<DataView> getInputs() const;
+
     // Get number of currently buffered elements
     size_t bufferSize() const;
 

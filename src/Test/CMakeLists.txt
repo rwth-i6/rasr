@@ -36,6 +36,7 @@ if(${MODULE_NN})
     target_sources(
         unit-test
         PRIVATE Nn_NetworkTopology.cc
+                Nn_DataView.cc
                 Nn_BufferedFeatureExtractor.cc
                 Nn_BufferedAlignedFeatureProcessor.cc
                 Nn_ClassLabelWrapper.cc
@@ -60,7 +61,9 @@ if(${MODULE_PYTHON})
 endif()
 
 if(${MODULE_ONNX} AND ${MODULE_PYTHON})
-    target_sources(unit-test PRIVATE Onnx_ChunkedOnnxEncoder.cc)
+    target_sources(
+        unit-test PRIVATE Nn_DeviceFeatures.cc Onnx_ChunkedOnnxEncoder.cc
+    )
     target_link_libraries(unit-test PRIVATE RasrOnnx RasrPython)
 endif()
 

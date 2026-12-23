@@ -21,6 +21,7 @@
 #include <Nn/LabelScorer/Encoder.hh>
 #include <Nn/LabelScorer/EncoderFactory.hh>
 
+#include "DeviceCachedValue.hh"
 #include "Model.hh"
 #include "StateManager.hh"
 
@@ -52,6 +53,8 @@ protected:
     std::string            featuresSizeName_;
     std::string            outputName_;
 
+    DeviceCachedValue sessionFeatures_;  // Only set during a session run
+
     std::unique_ptr<StateManager>  stateManager_;
     std::vector<OnnxStateVariable> stateVariables_;
 
@@ -68,6 +71,9 @@ protected:
     // Runs onnxModel_ on features from inputBuffer_[inputStartIndex : inputStartIndex + nInputs]
     // Potentially add zero-padding features to inputs before running session
     Core::Expected<SessionRunResult> runSession(size_t inputStartIndex, size_t nInputs, size_t leftZeroPadding = 0ul, size_t rightZeroPadding = 0ul);
+
+    // Whether the outputs of a session on a device are needed in host memory, otherwise they stay on the device
+    virtual bool needsOutputsOnHost() const;
 
     void logEncodeBreakdown() const override;
     void logAdditionalStatistics() const override;
@@ -118,6 +124,9 @@ protected:
 
     // Encode a single chunk of features
     virtual Core::Status encode() override;
+
+    // Interpolation runs in host memory
+    virtual bool needsOutputsOnHost() const override;
 
     // Discard all features from input buffer that are no longer needed for future chunks
     virtual void postEncodeCleanup() override;

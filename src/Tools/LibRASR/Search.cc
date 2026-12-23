@@ -151,15 +151,18 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "put_feature",
-            [](SearchAlgorithm& self, py::array_t<f32> const& feature) { throwOnError(self.putFeature(feature)); },
+            [](SearchAlgorithm& self, py::object const& feature) { throwOnError(self.putFeature(Python::featuresFromPython(feature))); },
             py::arg("feature_vector"),
-            "Pass a single feature as a numpy array of shape [F] or [1, F].");
+            "Pass a single feature as a numpy array of shape [F] or [1, F].\n\n"
+            "It can also be a contiguous float32 tensor in CUDA memory that supports DLPack, e.g. of PyTorch.\n"
+            "It is only copied to the host if it is needed there, and must not be changed until the segment is finished.");
 
     pySearchAlgorithm.def(
             "put_features",
-            [](SearchAlgorithm& self, py::array_t<f32> const& features) { throwOnError(self.putFeatures(features)); },
+            [](SearchAlgorithm& self, py::object const& features) { throwOnError(self.putFeatures(Python::featuresFromPython(features))); },
             py::arg("feature_array"),
-            "Pass multiple features as a numpy array of shape [T, F] or [1, T, F].");
+            "Pass multiple features as a numpy array of shape [T, F] or [1, T, F], or as a tensor in CUDA memory\n"
+            "as in `put_feature()`.");
 
     pySearchAlgorithm.def(
             "get_current_best_traceback",
@@ -187,24 +190,24 @@ void bindSearchAlgorithm(py::module_& module) {
 
     pySearchAlgorithm.def(
             "recognize_segment",
-            [](SearchAlgorithm& self, py::array_t<f32> const& features, std::string const& name) {
-                return valueOrThrow(self.recognizeSegment(features, name));
+            [](SearchAlgorithm& self, py::object const& features, std::string const& name) {
+                return valueOrThrow(self.recognizeSegment(Python::featuresFromPython(features), name));
             },
             py::arg("features"),
             py::arg("name") = "",
-            "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return the recognition result.\n\n"
+            "Convenience function to start a segment, pass all the features as in `put_features()`, finish the segment, and return the recognition result.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.");
 
     pySearchAlgorithm.def(
             "recognize_segment_n_best",
-            [](SearchAlgorithm& self, py::array_t<f32> const& features, size_t n, std::string const& name) {
-                return valueOrThrow(self.recognizeSegmentNBest(features, n, name));
+            [](SearchAlgorithm& self, py::object const& features, size_t n, std::string const& name) {
+                return valueOrThrow(self.recognizeSegmentNBest(Python::featuresFromPython(features), n, name));
             },
             py::arg("features"),
             py::arg("n"),
             py::arg("name") = "",
-            "Convenience function to start a segment, pass all the features as a numpy array of shape [T, F] or [1, T, F], finish the segment, and return a n-best list of results.\n\n"
+            "Convenience function to start a segment, pass all the features as in `put_features()`, finish the segment, and return a n-best list of results.\n\n"
             "The optional `name` is only used to identify the segment in the log, as in\n"
             "`enter_segment()`.");
 

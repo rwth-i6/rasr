@@ -19,6 +19,7 @@
 #include <unordered_map>
 
 #include <Core/FIFOCache.hh>
+#include <Onnx/DeviceCachedValue.hh>
 #include <Onnx/Model.hh>
 
 #include "BufferedLabelScorer.hh"
@@ -144,6 +145,8 @@ private:
     Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
     Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq>       stateCache_;
 
+    Onnx::DeviceCachedValue encoderStatesValue_;  // Only set during a run of the initializer session
+
     // Get the token ids of a prompt from either its text parameter (tokenized with `tokenizer`) or its label parameter.
     // `tokenizer` may be null if the text parameter is not set.
     std::vector<s32> getPromptLabels(Core::ParameterString const&        textParam,
@@ -157,7 +160,6 @@ private:
     bool isPrefilled() const;
 
     Core::Status setupInitialStates();
-    Onnx::Value  createEncoderStatesValue() const;
 
     // Scores and states needed within one `computeScoreAccessors` call. They are held here from when they are looked up
     // or computed, since `FIFOCache::put` can evict cache entries before they are read back.

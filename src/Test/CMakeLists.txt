@@ -39,7 +39,6 @@ if(${MODULE_NN})
                 Nn_BufferedFeatureExtractor.cc
                 Nn_BufferedAlignedFeatureProcessor.cc
                 Nn_ClassLabelWrapper.cc
-                Nn_FeedForwardCrossEntropyTrainer.cc
                 Nn_LinearAndActivationLayer.cc
                 Nn_LinearLayer.cc
                 Nn_NeuralNetwork.cc

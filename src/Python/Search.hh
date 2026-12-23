@@ -133,16 +133,22 @@ public:
     Core::Expected<SegmentHandle> addSegment(std::string const& name);
     Core::Status                  putFeatures(SegmentHandle segment, Python::Features const& features);
     Core::Status                  signalNoMoreFeatures(SegmentHandle segment);
-    Core::Expected<bool>          decodeStep();
-    bool                          isFinished(SegmentHandle segment) const;
-    Traceback                     getCurrentBestTraceback(SegmentHandle segment) const;
-    void                          removeSegment(SegmentHandle segment);
+
+    // Add complete segments from padded features of shape [B, T, F], of which segment i has `lengths[i]` frames.
+    // Adds either all segments or none.
+    Core::Expected<std::vector<SegmentHandle>> addSegments(Python::Features const& features, std::vector<size_t> const& lengths);
+
+    Core::Expected<bool> decodeStep();
+    bool                 isFinished(SegmentHandle segment) const;
+    Traceback            getCurrentBestTraceback(SegmentHandle segment) const;
+    void                 removeSegment(SegmentHandle segment);
 
 private:
+    Core::Status addCompleteSegment(Nn::DataView const& features, size_t nFrames, std::vector<SegmentHandle>& segments);
+
     BatchedSearchAlgorithm(const Core::Configuration& c, std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm);
 
     std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm_;
-    Flf::LexiconRef                            lexicon_;
     Speech::ModelCombination                   modelCombination_;
 };
 

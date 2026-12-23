@@ -228,6 +228,7 @@ void bindSearchAlgorithm(py::module_& module) {
             .def("add_segment", [](BatchedSearchAlgorithm& self, std::string const& name) { return valueOrThrow(self.addSegment(name)); }, py::arg("name") = "")
             .def("put_features", [](BatchedSearchAlgorithm& self, size_t segment, py::object const& features) { throwOnError(self.putFeatures(segment, Python::featuresFromPython(features))); }, py::arg("segment"), py::arg("feature_array"))
             .def("signal_no_more_features", [](BatchedSearchAlgorithm& self, size_t segment) { throwOnError(self.signalNoMoreFeatures(segment)); }, py::arg("segment"))
+            .def("add_segments", [](BatchedSearchAlgorithm& self, py::object const& features, std::vector<size_t> const& lengths) { return valueOrThrow(self.addSegments(Python::featuresFromPython(features), lengths)); }, py::arg("feature_array"), py::arg("lengths"), "Add complete segments from padded features of shape [B, T, F], of which segment i has lengths[i] frames. Adds either all segments or none.")
             .def("decode_step", [](BatchedSearchAlgorithm& self) { return valueOrThrow(self.decodeStep()); })
             .def("is_finished", &BatchedSearchAlgorithm::isFinished, py::arg("segment"))
             .def("get_current_best_traceback", &BatchedSearchAlgorithm::getCurrentBestTraceback, py::arg("segment"))

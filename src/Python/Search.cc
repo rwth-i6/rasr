@@ -15,6 +15,8 @@
 
 #include "Search.hh"
 
+#include <algorithm>
+
 #include <Flf/Map.hh>
 #include <Flf/Module.hh>
 #include <Flf/NBest.hh>
@@ -299,8 +301,7 @@ void SearchAlgorithm::closeSegmentLog() {
 BatchedSearchAlgorithm::BatchedSearchAlgorithm(const Core::Configuration& c, std::unique_ptr<Search::SearchAlgorithmV3> searchAlgorithm)
         : Core::Component(c),
           searchAlgorithm_(std::move(searchAlgorithm)),
-          lexicon_(new Flf::Lexicon(select("lexicon"))),
-          modelCombination_(config, searchAlgorithm_->requiredModelCombination(), searchAlgorithm_->requiredAcousticModel(), lexicon_) {}
+          modelCombination_(config, searchAlgorithm_->requiredModelCombination(), searchAlgorithm_->requiredAcousticModel()) {}
 
 Core::Expected<std::unique_ptr<BatchedSearchAlgorithm>> BatchedSearchAlgorithm::create(const Core::Configuration& c) {
     auto searchAlgorithm = TRY(Search::Module::instance().createSearchAlgorithmV3(Core::Configuration(c, "search-algorithm")));
@@ -329,6 +330,33 @@ Core::Status BatchedSearchAlgorithm::putFeatures(SegmentHandle segment, Python::
 
 Core::Status BatchedSearchAlgorithm::signalNoMoreFeatures(SegmentHandle segment) {
     return searchAlgorithm_->signalNoMoreFeatures(segment);
+}
+
+Core::Status BatchedSearchAlgorithm::addCompleteSegment(Nn::DataView const& features, size_t nFrames, std::vector<SegmentHandle>& segments) {
+    segments.push_back(TRY(searchAlgorithm_->addSegment()));
+    TRY(searchAlgorithm_->putFeatures(segments.back(), features, nFrames));
+    return searchAlgorithm_->signalNoMoreFeatures(segments.back());
+}
+
+Core::Expected<std::vector<BatchedSearchAlgorithm::SegmentHandle>> BatchedSearchAlgorithm::addSegments(Python::Features const& features, std::vector<size_t> const& lengths) {
+    if (features.shape.size() != 3ul or features.shape[0] != lengths.size()) {
+        return std::unexpected(Core::Status(Core::StatusCode::InvalidArgument, "Features must have shape [B, T, F] with one length for each of the B segments"));
+    }
+    size_t const maxFrames = features.shape[1], featureDim = features.shape[2];
+    if (std::any_of(lengths.begin(), lengths.end(), [&](size_t length) { return length > maxFrames; })) {
+        return std::unexpected(Core::Status(Core::StatusCode::InvalidArgument, "Lengths must not be larger than the number of frames of the features"));
+    }
+    std::vector<SegmentHandle> segments;
+    for (size_t i = 0ul; i < lengths.size(); ++i) {
+        auto const status = addCompleteSegment(Nn::DataView(features.data, lengths[i] * featureDim, i * maxFrames * featureDim), lengths[i], segments);
+        if (not status.ok()) {
+            for (SegmentHandle segment : segments) {
+                searchAlgorithm_->removeSegment(segment);
+            }
+            return std::unexpected(status);
+        }
+    }
+    return segments;
 }
 
 Core::Expected<bool> BatchedSearchAlgorithm::decodeStep() {

@@ -92,18 +92,17 @@ CUDA Search from Python
    config.set("*.search-algorithm.model-file", "search.safetensors")
    search = librasr.BatchedSearchAlgorithm(config)
 
-   segments = []
-   for states in encoder_states:  # float32 tensors of shape [T, F], one per segment
-       segment = search.add_segment()
-       search.put_features(segment, states)
-       search.signal_no_more_features(segment)
-       segments.append(segment)
+   # float32 tensor of shape [B, T, F], in which the first lengths[i] frames belong to segment i
+   segments = search.add_segments(encoder_states, lengths)
    search.decode_step()  # Decodes all complete segments as one batch
    for segment in segments:
        print(search.get_current_best_traceback(segment))
        search.remove_segment(segment)
 
 Encoder states in memory of CUDA device 0 are used in place. All others are copied to the GPU.
+
+Segments can also be added one by one with ``add_segment``, ``put_features`` and ``signal_no_more_features``, for example if
+their encoder states come from different batches. ``add_segments`` is faster for many segments.
 
 Segments must be complete before they are decoded, and only the single best result is available. The end time of a word is
 the frame after the one in which its label was found. The acoustic score of each word is the score of the whole segment,

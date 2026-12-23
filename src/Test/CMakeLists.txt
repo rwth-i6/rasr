@@ -55,7 +55,9 @@ if(${MODULE_NN})
 endif()
 
 if(${MODULE_CUDA})
-    target_sources(unit-test PRIVATE Search_ParakeetTdtV2GreedyOfflineV1.cc)
+    target_sources(
+        unit-test PRIVATE Search_Granite5TurboCtcGreedyOfflineV1.cc
+                          Search_ParakeetTdtV2GreedyOfflineV1.cc)
 endif()
 
 if(${MODULE_SENTENCEPIECE})

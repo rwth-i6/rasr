@@ -48,7 +48,7 @@ public:
     virtual size_t maxSegments() const      = 0;
     virtual size_t maxSegmentFrames() const = 0;
     virtual size_t featureDim() const       = 0;
-    virtual size_t nLabels() const          = 0;  // Without blank
+    virtual size_t nLabels() const          = 0;  // All label ids are smaller. Includes blank unless it is the last label.
 
     // Decode up to `maxSegments()` segments with up to `maxSegmentFrames()` frames each, which can also be empty.
     // Returns one result per segment.

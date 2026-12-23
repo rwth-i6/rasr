@@ -28,7 +28,7 @@ namespace ParakeetTdtV2GreedyOfflineV1 {
 namespace {
 
 constexpr size_t maxFramesPerSegment = 1ul << 16;  // Labels and frames are returned with 16 bits each
-constexpr size_t maxFramesPerBatch   = 1ul << 22;  // The number of tiles of the encoder projection has 16 bits
+constexpr size_t maxFramesPerBatch   = 1ul << 22;  // Keeps the indices of frames and tiles within 32 bits
 
 Core::Status toStatus(std::exception const& error) {
     return Core::Status(Core::StatusCode::Internal, std::string("parakeet-tdt-v2_greedy_offline_v1: ") + error.what());
@@ -58,23 +58,10 @@ public:
     }
 
     Core::Expected<std::vector<Result>> decode(std::vector<std::vector<Chunk>> const& segments) override {
-        std::vector<Nn::DataView> data;  // Keeps copies alive until the search is finished
-        std::vector<InputChunk>   chunks;
-        std::vector<int>          lengths;
-        int                       totalFrames = 0;
-        for (auto const& segment : segments) {
-            int length = 0;
-            for (auto const& chunk : segment) {
-                data.push_back(TRY(toCudaDevice(chunk.data)));
-                chunks.push_back({data.back().deviceData(), totalFrames + length, int(chunk.nFrames)});
-                length += chunk.nFrames;
-            }
-            lengths.push_back(length);
-            totalFrames += length;
-        }
+        auto const          batch = TRY(InputBatch::create(segments));
         std::vector<Result> results;
         try {
-            for (auto const& labels : decoder_.decode(chunks, lengths)) {
+            for (auto const& labels : decoder_.decode(batch.chunks, batch.lengths)) {
                 Result& result = results.emplace_back();
                 for (u32 label : labels) {
                     result.labels.push_back({label >> 16, label & 0xffff});

@@ -15,14 +15,25 @@
 #ifndef CUDA_SEARCH_CUDA_DATA_HH
 #define CUDA_SEARCH_CUDA_DATA_HH
 
-#include <Core/Expected.hh>
-#include <Nn/LabelScorer/DataView.hh>
+#include <vector>
+
+#include "../CudaSearchKernel.hh"
+#include "InputChunk.hh"
 
 namespace Search {
 
 // View on the same values in memory of CUDA device 0, aligned to 16 bytes as the vector types of CUDA need it.
 // Only copies if necessary.
 Core::Expected<Nn::DataView> toCudaDevice(Nn::DataView const& data);
+
+// Encoder states of a batch in memory of CUDA device 0
+struct InputBatch {
+    std::vector<Nn::DataView> data;  // Keeps the memory alive
+    std::vector<InputChunk>   chunks;
+    std::vector<int>          lengths;  // Frames per segment
+
+    static Core::Expected<InputBatch> create(std::vector<std::vector<CudaSearchKernel::Chunk>> const& segments);
+};
 
 }  // namespace Search
 

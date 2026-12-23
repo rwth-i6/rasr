@@ -30,4 +30,19 @@ Core::Expected<Nn::DataView> toCudaDevice(Nn::DataView const& data) {
     return Nn::DataView(copy, data.size(), cuda, 0);
 }
 
+Core::Expected<InputBatch> InputBatch::create(std::vector<std::vector<CudaSearchKernel::Chunk>> const& segments) {
+    InputBatch batch;
+    int        firstFrame = 0;
+    for (auto const& segment : segments) {
+        int const segmentBegin = firstFrame;
+        for (auto const& chunk : segment) {
+            batch.data.push_back(TRY(toCudaDevice(chunk.data)));
+            batch.chunks.push_back({batch.data.back().deviceData(), firstFrame, int(chunk.nFrames)});
+            firstFrame += chunk.nFrames;
+        }
+        batch.lengths.push_back(firstFrame - segmentBegin);
+    }
+    return batch;
+}
+
 }  // namespace Search

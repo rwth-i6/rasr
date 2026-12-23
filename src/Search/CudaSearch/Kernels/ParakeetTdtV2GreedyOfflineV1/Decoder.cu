@@ -14,10 +14,8 @@
  */
 #include "Decoder.hh"
 
-#include <stdexcept>
-#include <utility>
-
 #include "../BuildingBlocks.cuh"
+#include "../Resources.cuh"
 
 /*
  * All blocks of the kernel work through the phases of each round together, separated by barriers:
@@ -44,8 +42,6 @@ constexpr int LSTM_COLS    = 2 * GATES / 8;    // Input part of layer 2, recurre
 constexpr int PREDICT_COLS = (GATES + H) / 8;  // Recurrent part of layer 2, projection of the prediction network
 constexpr int JOINT_COLS   = (N_OUT + 7) / 8;
 constexpr int ENC_COLS     = H / 8;
-
-using u64 = unsigned long long;
 
 struct Control {
     BarrierState barrier;
@@ -78,17 +74,6 @@ struct Args {
     Plan const *lstmPlan, *predictPlan, *jointPlan;
     Plan        encPlan;
 };
-
-// Order-preserving, the lowest label wins among equal scores
-__device__ __forceinline__ u64 scoreKey(float score, unsigned label) {
-    unsigned bits = __float_as_uint(score);
-    bits          = bits & 0x80000000u ? ~bits : bits | 0x80000000u;
-    return (u64(bits) << 32) | (0xffffffffu - label);
-}
-
-__device__ __forceinline__ unsigned keyLabel(u64 key) {
-    return 0xffffffffu - unsigned(key);
-}
 
 __device__ __forceinline__ float sigmoid(float x) {
     return 1.0f / (1.0f + __expf(-x));
@@ -194,16 +179,10 @@ struct EncoderProjection {
     typedef float const* RowId;
 
     __device__ __forceinline__ RowId rowId(Args const& args, int i) const {
-        return reinterpret_cast<RowId>(__ldcg(reinterpret_cast<u64 const*>(args.frameSource) + i));
+        return loadPointer(args.frameSource + i);
     }
-    __device__ __forceinline__ void load(Args const& args, half* dst, RowId row, int k) const {
-        float4 const* p = reinterpret_cast<float4 const*>(row + k);
-        float4 const  x = p[0], y = p[1];
-        half2*        d = reinterpret_cast<half2*>(dst);
-        d[0]            = __floats2half2_rn(x.x, x.y);
-        d[1]            = __floats2half2_rn(x.z, x.w);
-        d[2]            = __floats2half2_rn(y.x, y.y);
-        d[3]            = __floats2half2_rn(y.z, y.w);
+    __device__ __forceinline__ void load(Args const&, half* dst, RowId row, int k) const {
+        loadAsHalf(dst, row + k);
     }
     __device__ __forceinline__ void finish(Args const& args, char*, RowId const*, Accumulator& acc, Tile const& t) const {
         FOR_ROWS {
@@ -382,12 +361,7 @@ __global__ void decodeKernel(Args args) {
     auto const             nothing    = [] {};
 
     // Start: rows of the encoder states, empty states
-    for (int i = block; i < args.nChunks; i += nBlocks()) {
-        InputChunk const chunk = args.chunks[i];
-        for (int t = tid; t < chunk.nFrames; t += THREADS) {
-            args.frameSource[chunk.firstFrame + t] = chunk.data + size_t(t) * ENC;
-        }
-    }
+    findFrames(args.frameSource, args.chunks, args.nChunks, ENC);
     for (int segment = block; segment < args.batch; segment += nBlocks()) {
         for (int i = tid; i < GATES / 4; i += THREADS) {
             float4 const zero                                                   = make_float4(0, 0, 0, 0);
@@ -458,156 +432,86 @@ __global__ void decodeKernel(Args args) {
     }
 }
 
-void check(cudaError_t error, char const* what) {
-    if (error != cudaSuccess) {
-        throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(error));
-    }
-}
-
 }  // namespace
 
 struct Decoder::Impl {
-    Args               args{};
-    int                blocks;
-    cudaStream_t       stream;
-    std::vector<void*> allocations;
-    int *              hostInput, *deviceInput;  // Lengths, frame offsets
-    InputChunk *       hostChunks, *deviceChunks;
-    int*               hostOffsets;
-    uint32_t*          hostLabels;
+    Args        args{};
+    Resources   resources;
+    int *       hostInput, *deviceInput;  // Lengths, frame offsets
+    InputChunk *hostChunks, *deviceChunks;
+    int*        hostOffsets;
+    uint32_t*   hostLabels;
 
-    ~Impl() {
-        for (void* p : allocations) {
-            cudaFree(p);
-        }
-        for (void* p : {static_cast<void*>(hostInput), static_cast<void*>(hostChunks), static_cast<void*>(hostOffsets), static_cast<void*>(hostLabels)}) {
-            cudaFreeHost(p);
-        }
-        if (stream != nullptr) {
-            cudaStreamDestroy(stream);
-        }
-    }
-
-    template<class T>
-    T* allocate(size_t n) {
-        void* p = nullptr;
-        check(cudaMalloc(&p, n * sizeof(T)), "allocation");
-        allocations.push_back(p);
-        return static_cast<T*>(p);
-    }
-
-    template<class T>
-    T const* upload(std::vector<T> const& v) {
-        T* p = allocate<T>(v.size());
-        check(cudaMemcpy(p, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice), "copy of the weights");
-        return p;
-    }
-
-    // Concatenation of matrices with `cols` columns, filled up to a multiple of 8 rows. `gate` is the order of the rows
-    // of matrices with LSTM gates.
-    template<class F>
-    half const* uploadMatrix(std::vector<std::pair<float const*, int>> const& matrices, int cols, F const& gate) {
-        std::vector<half> v;
-        for (auto const& [matrix, rows] : matrices) {
-            for (int i = 0; i < rows; ++i) {
-                float const* row = matrix + size_t(rows == GATES ? gate(i) : i) * cols;
-                for (int k = 0; k < cols; ++k) {
-                    v.push_back(__float2half(row[k]));
-                }
-            }
-        }
-        v.resize((v.size() / cols + 7) / 8 * 8 * cols, __float2half(0.0f));
-        return upload(v);
-    }
-
-    Plan const* uploadPlans(int maxRows, int colBlocks) {
-        std::vector<Plan> plans(1);
-        for (int rowBlocks = 1; rowBlocks <= (maxRows + 15) / 16; ++rowBlocks) {
-            plans.push_back(makePlan(rowBlocks, colBlocks, H, blocks));
-        }
-        return upload(plans);
-    }
+    Impl(Weights const& weights, int maxSegments, int maxSegmentFrames);
 };
 
-Decoder::Decoder(Weights const& w, int maxSegments, int maxSegmentFrames)
-        : impl_(new Impl()) {
-    try {
-        auto      gate      = [](int col) { return col % 4 * H + col / 4; };
-        auto      same      = [](int i) { return i; };
-        Args&     a         = impl_->args;
-        int const maxLabels = maxSegmentFrames * MAX_SYMBOLS;
-        int const maxFrames = maxSegments * maxSegmentFrames;
-        check(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking), "stream");
-        a.lstm    = impl_->uploadMatrix({{w.ih2, GATES}, {w.hh1, GATES}}, H, gate);
-        a.predict = impl_->uploadMatrix({{w.hh2, GATES}, {w.pred, H}}, H, gate);
-        a.joint   = impl_->uploadMatrix({{w.out, N_OUT}}, H, same);
-        a.enc     = impl_->uploadMatrix({{w.enc, H}}, ENC, same);
-        std::vector<float> bias2(GATES), first(size_t(BLANK + 1) * GATES), outBias(JOINT_COLS * 8, 0.0f);
+Decoder::Impl::Impl(Weights const& w, int maxSegments, int maxSegmentFrames)
+        : resources(reinterpret_cast<void const*>(decodeKernel)) {
+    auto      gate      = [](int col) { return col % 4 * H + col / 4; };
+    auto      lstmRow   = [&](int row, int nRows) { return nRows == GATES ? gate(row) : row; };
+    Args&     a         = args;
+    int const maxLabels = maxSegmentFrames * MAX_SYMBOLS;
+    int const maxFrames = maxSegments * maxSegmentFrames;
+    a.lstm              = resources.uploadMatrix({{w.ih2, GATES}, {w.hh1, GATES}}, H, lstmRow);
+    a.predict           = resources.uploadMatrix({{w.hh2, GATES}, {w.pred, H}}, H, lstmRow);
+    a.joint             = resources.uploadMatrix({{w.out, N_OUT}}, H);
+    a.enc               = resources.uploadMatrix({{w.enc, H}}, ENC);
+    std::vector<float> bias2(GATES), first(size_t(BLANK + 1) * GATES), outBias(JOINT_COLS * 8, 0.0f);
+    for (int c = 0; c < GATES; ++c) {
+        bias2[c] = w.bias2[gate(c)];
+    }
+    for (int label = 0; label <= BLANK; ++label) {
         for (int c = 0; c < GATES; ++c) {
-            bias2[c] = w.bias2[gate(c)];
+            first[size_t(label) * GATES + c] = w.firstLayer[size_t(label) * GATES + gate(c)];
         }
-        for (int label = 0; label <= BLANK; ++label) {
-            for (int c = 0; c < GATES; ++c) {
-                first[size_t(label) * GATES + c] = w.firstLayer[size_t(label) * GATES + gate(c)];
-            }
-        }
-        std::copy(w.outBias, w.outBias + N_OUT, outBias.begin());
-        a.bias2      = impl_->upload(bias2);
-        a.firstLayer = impl_->upload(first);
-        a.outBias    = impl_->upload(outBias);
-        a.predBias   = impl_->upload(std::vector<float>(w.predBias, w.predBias + H));
-        a.encBias    = impl_->upload(std::vector<float>(w.encBias, w.encBias + H));
-        a.maxLabels  = maxLabels;
-
-        size_t const B = maxSegments;
-        a.h1           = impl_->allocate<half>(B * H);
-        a.h2           = impl_->allocate<half>(B * H);
-        a.predOut      = impl_->allocate<half>(B * H);
-        a.c1           = impl_->allocate<float>(B * H);
-        a.c2           = impl_->allocate<float>(B * H);
-        a.cache1       = impl_->allocate<float>(B * GATES);
-        a.cache2       = impl_->allocate<float>(B * GATES);
-        a.time         = impl_->allocate<int>(B);
-        a.nLabels      = impl_->allocate<int>(B);
-        a.sameFrame    = impl_->allocate<int>(B);
-        a.bestLabel    = impl_->allocate<u64>(B);
-        a.bestDuration = impl_->allocate<u64>(B);
-        a.active[0]    = impl_->allocate<int>(B);
-        a.active[1]    = impl_->allocate<int>(B);
-        a.tokens       = impl_->allocate<int>(B);
-        a.frames       = impl_->allocate<half>(size_t(maxFrames) * H);
-        a.frameSource  = impl_->allocate<float const*>(maxFrames);
-        a.labels       = impl_->allocate<uint32_t>(B * maxLabels);
-        a.packed       = impl_->allocate<uint32_t>(B * maxLabels);
-        a.labelOffsets = impl_->allocate<int>(B + 1);
-        a.control      = impl_->allocate<Control>(1);
-        // Each chunk has at least one frame
-        impl_->deviceInput  = impl_->allocate<int>(2 * B);
-        impl_->deviceChunks = impl_->allocate<InputChunk>(maxFrames);
-        check(cudaMemset(a.bestLabel, 0, B * sizeof(u64)), "memset");
-        check(cudaMemset(a.bestDuration, 0, B * sizeof(u64)), "memset");
-        check(cudaMallocHost(&impl_->hostInput, 2 * B * sizeof(int)), "host allocation");
-        check(cudaMallocHost(&impl_->hostChunks, maxFrames * sizeof(InputChunk)), "host allocation");
-        check(cudaMallocHost(&impl_->hostOffsets, (B + 1) * sizeof(int)), "host allocation");
-        check(cudaMallocHost(&impl_->hostLabels, B * maxLabels * sizeof(uint32_t)), "host allocation");
-
-        int device = 0, sms = 0;
-        check(cudaGetDevice(&device), "device");
-        if (device != 0) {
-            throw std::runtime_error("CUDA device 0 must be the current device");
-        }
-        check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device), "device attribute");
-        check(cudaFuncSetAttribute(reinterpret_cast<void const*>(decodeKernel), cudaFuncAttributeMaxDynamicSharedMemorySize, SHARED_BYTES), "shared memory");
-        impl_->blocks = sms;
-        a.lstmPlan    = impl_->uploadPlans(maxSegments, LSTM_COLS);
-        a.predictPlan = impl_->uploadPlans(maxSegments, PREDICT_COLS);
-        a.jointPlan   = impl_->uploadPlans(maxSegments, JOINT_COLS);
     }
-    catch (...) {
-        delete impl_;
-        throw;
-    }
+    std::copy(w.outBias, w.outBias + N_OUT, outBias.begin());
+    a.bias2      = resources.upload(bias2);
+    a.firstLayer = resources.upload(first);
+    a.outBias    = resources.upload(outBias);
+    a.predBias   = resources.upload(std::vector<float>(w.predBias, w.predBias + H));
+    a.encBias    = resources.upload(std::vector<float>(w.encBias, w.encBias + H));
+    a.maxLabels  = maxLabels;
+
+    size_t const B = maxSegments;
+    a.h1           = resources.device<half>(B * H);
+    a.h2           = resources.device<half>(B * H);
+    a.predOut      = resources.device<half>(B * H);
+    a.c1           = resources.device<float>(B * H);
+    a.c2           = resources.device<float>(B * H);
+    a.cache1       = resources.device<float>(B * GATES);
+    a.cache2       = resources.device<float>(B * GATES);
+    a.time         = resources.device<int>(B);
+    a.nLabels      = resources.device<int>(B);
+    a.sameFrame    = resources.device<int>(B);
+    a.bestLabel    = resources.device<u64>(B);
+    a.bestDuration = resources.device<u64>(B);
+    a.active[0]    = resources.device<int>(B);
+    a.active[1]    = resources.device<int>(B);
+    a.tokens       = resources.device<int>(B);
+    a.frames       = resources.device<half>(size_t(maxFrames) * H);
+    a.frameSource  = resources.device<float const*>(maxFrames);
+    a.labels       = resources.device<uint32_t>(B * maxLabels);
+    a.packed       = resources.device<uint32_t>(B * maxLabels);
+    a.labelOffsets = resources.device<int>(B + 1);
+    a.control      = resources.device<Control>(1);
+    // Each chunk has at least one frame
+    deviceInput  = resources.device<int>(2 * B);
+    deviceChunks = resources.device<InputChunk>(maxFrames);
+    check(cudaMemset(a.bestLabel, 0, B * sizeof(u64)), "memset");
+    check(cudaMemset(a.bestDuration, 0, B * sizeof(u64)), "memset");
+    hostInput   = resources.host<int>(2 * B);
+    hostChunks  = resources.host<InputChunk>(maxFrames);
+    hostOffsets = resources.host<int>((B + 1));
+    hostLabels  = resources.host<uint32_t>(B * maxLabels);
+
+    a.lstmPlan    = resources.uploadPlans(maxSegments, LSTM_COLS, H);
+    a.predictPlan = resources.uploadPlans(maxSegments, PREDICT_COLS, H);
+    a.jointPlan   = resources.uploadPlans(maxSegments, JOINT_COLS, H);
 }
+
+Decoder::Decoder(Weights const& weights, int maxSegments, int maxSegmentFrames)
+        : impl_(new Impl(weights, maxSegments, maxSegmentFrames)) {}
 
 Decoder::~Decoder() {
     delete impl_;
@@ -627,18 +531,16 @@ std::vector<std::vector<uint32_t>> Decoder::decode(std::vector<InputChunk> const
     std::copy(chunks.begin(), chunks.end(), impl_->hostChunks);
     args.totalFrames = sum;
     // There are always many frames, so that only the size of the tiles matters
-    args.encPlan      = {short((sum + 127) / 128), 4, 4};
+    args.encPlan      = {(sum + 127) / 128, 4, 4};
     args.chunks       = impl_->deviceChunks;
     args.lengths      = impl_->deviceInput;
     args.frameOffsets = impl_->deviceInput + batch;
 
-    cudaStream_t const stream = impl_->stream;
+    cudaStream_t const stream = impl_->resources.stream;
     check(cudaMemcpyAsync(impl_->deviceInput, impl_->hostInput, 2 * batch * sizeof(int), cudaMemcpyHostToDevice, stream), "copy of the lengths");
     check(cudaMemcpyAsync(impl_->deviceChunks, impl_->hostChunks, chunks.size() * sizeof(InputChunk), cudaMemcpyHostToDevice, stream), "copy of the chunks");
     check(cudaMemsetAsync(args.control, 0, sizeof(Control), stream), "memset");
-    void* kernelArgs[] = {&args};
-    // Cooperative: guarantees that all blocks are resident at the same time
-    check(cudaLaunchCooperativeKernel(reinterpret_cast<void const*>(decodeKernel), dim3(impl_->blocks), dim3(THREADS), kernelArgs, SHARED_BYTES, stream), "launch");
+    impl_->resources.launch(&args);
     check(cudaMemcpyAsync(impl_->hostOffsets, args.labelOffsets, (batch + 1) * sizeof(int), cudaMemcpyDeviceToHost, stream), "copy of the offsets");
     check(cudaStreamSynchronize(stream), "search");
     int const* const offsets = impl_->hostOffsets;

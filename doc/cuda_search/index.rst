@@ -31,6 +31,10 @@ The detail page of each kernel lists all settings that are coded into it.
      - Model
      - Search
      - Mode
+   * - :doc:`granite-5.0-turboctc_greedy_offline_v1`
+     - IBM Granite Speech 5.0 470M TurboCTC (multilingual)
+     - greedy, no language model
+     - offline
    * - :doc:`parakeet-tdt-v2_greedy_offline_v1`
      - NVIDIA Parakeet TDT 0.6B v2 (English)
      - greedy, no language model
@@ -39,6 +43,7 @@ The detail page of each kernel lists all settings that are coded into it.
 .. toctree::
    :hidden:
 
+   granite-5.0-turboctc_greedy_offline_v1
    parakeet-tdt-v2_greedy_offline_v1
 
 Deprecated kernels
@@ -74,7 +79,7 @@ CUDA Search configuration
      - Exported graphs: ``false`` launches each step from the CPU, which is only useful for profiling
 
 The labels of the kernel are the lemma ids of the lexicon, so the lexicon has to list the labels in the order of the
-model. A blank lemma isn't needed.
+model. A lemma for blank is only needed if other labels follow it, as in Granite.
 
 Handwritten kernels need a build with ``MODULE_CUDA`` for GPUs with compute capability 8.0 (Ampere) or higher, exported
 graphs need ``MODULE_TORCH``. Kernels run on CUDA device 0.
@@ -116,7 +121,7 @@ Kernels are named ``<model>_<search>_<mode>_v<version>``. A released version sta
 * Every change that can alter labels, times, scores or the format of the weights gets a new version. The old one stays
   available and moves to the deprecated kernels if it shouldn't be used any more.
 * A version can become faster if its results stay identical.
-* The kernels share ``Kernels/BuildingBlocks.cuh``. After a change there, the results of all kernels have to be compared
+* The kernels share ``Kernels/BuildingBlocks.cuh`` and ``Kernels/Resources.cuh``. After a change there, the results of all kernels have to be compared
   with the previous ones on real data, in addition to the unit tests, which allow for rounding errors.
 
 Adding a handwritten kernel
@@ -125,6 +130,7 @@ Adding a handwritten kernel
 #. Implement ``Search::CudaSearchKernel`` in its own directory below ``src/Search/CudaSearch/Kernels``. CUDA files must
    not include headers of RASR, since ``nvcc`` doesn't support C++23.
 #. Add its name to ``createCudaSearchKernel``.
-#. Add a unit test that compares it with an independent implementation of the search.
+#. Add a unit test that compares it with an independent implementation of the search or with labels that are known
+   by construction.
 #. Add a detail page here with the coded settings, the supported GPUs, the format of the weights, the measured speed and
    accuracy, and the differences to the original implementation.

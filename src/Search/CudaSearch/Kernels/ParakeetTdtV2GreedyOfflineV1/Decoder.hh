@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include "../InputChunk.hh"
 
 namespace Search {
 namespace ParakeetTdtV2GreedyOfflineV1 {
@@ -30,13 +30,6 @@ constexpr int HIDDEN      = 640;   // LSTM layers and joint
 constexpr int N_LABELS    = 1024;  // Followed by blank in the output layer
 constexpr int N_DURATIONS = 5;     // 0 to 4 frames
 constexpr int MAX_SYMBOLS = 10;    // Labels per frame
-
-// Consecutive encoder states in memory of the current CUDA device, aligned to 16 bytes
-struct InputChunk {
-    float const* data;
-    int          firstFrame;  // In the concatenation of all segments
-    int          nFrames;     // At least 1
-};
 
 /*
  * GPU memory and launch of the kernel, on the current CUDA device. Failures are thrown as `std::exception`.

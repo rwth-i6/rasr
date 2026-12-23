@@ -17,6 +17,7 @@
 #include <Core/Parameter.hh>
 
 #ifdef MODULE_CUDA
+#include "Kernels/Granite5TurboCtcGreedyOfflineV1/Kernel.hh"
 #include "Kernels/ParakeetTdtV2GreedyOfflineV1/Kernel.hh"
 #endif
 #ifdef MODULE_TORCH
@@ -43,6 +44,9 @@ static const Core::ParameterBool paramUseGraph(
 Core::Expected<std::unique_ptr<CudaSearchKernel>> createCudaSearchKernel(Core::Configuration const& config) {
     std::string const name = paramKernel(config);
 #ifdef MODULE_CUDA
+    if (name == "granite-5.0-turboctc_greedy_offline_v1") {
+        return Granite5TurboCtcGreedyOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
+    }
     if (name == "parakeet-tdt-v2_greedy_offline_v1") {
         return ParakeetTdtV2GreedyOfflineV1::create(paramModelFile(config), paramMaxSegments(config), paramMaxSegmentFrames(config));
     }

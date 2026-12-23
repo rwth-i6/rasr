@@ -19,6 +19,8 @@
 
 #include <cuda_fp16.h>
 
+#include "InputChunk.hh"
+
 /*
  * Parts for kernels that run a whole search in one launch, in which all blocks are resident at the same time
  * (`cudaLaunchCooperativeKernel`) and work together, separated by `barrier`:
@@ -52,8 +54,10 @@ constexpr size_t TILE_BYTES   = SHARED_BYTES - MAX_ROWS * 8;  // Without the row
 
 // Split of a matrix product into rowTiles x colTiles tiles, and of a tile into the parts of the warps
 struct Plan {
-    short rowTiles, colTiles, colWarps;
+    int rowTiles, colTiles, colWarps;
 };
+
+using u64 = unsigned long long;
 
 struct BarrierState {
     unsigned arrived;
@@ -111,6 +115,42 @@ __device__ __forceinline__ void multiplyAdd(unsigned (&c)[2], unsigned const (&a
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0, %1}, {%2, %3, %4, %5}, {%6, %7}, {%0, %1};"
                  : "+r"(c[0]), "+r"(c[1])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+
+// Copy 8 float values and convert them
+__device__ __forceinline__ void loadAsHalf(half* dst, float const* src) {
+    float4 const* p = reinterpret_cast<float4 const*>(src);
+    float4 const  x = p[0], y = p[1];
+    half2*        d = reinterpret_cast<half2*>(dst);
+    d[0]            = __floats2half2_rn(x.x, x.y);
+    d[1]            = __floats2half2_rn(x.z, x.w);
+    d[2]            = __floats2half2_rn(y.x, y.y);
+    d[3]            = __floats2half2_rn(y.z, y.w);
+}
+
+__device__ __forceinline__ float const* loadPointer(float const* const* p) {
+    return reinterpret_cast<float const*>(__ldcg(reinterpret_cast<u64 const*>(p)));
+}
+
+// Set `frames` to the encoder states of all frames, which have `dim` values. Needs a barrier afterwards.
+__device__ __forceinline__ void findFrames(float const** frames, InputChunk const* chunks, int nChunks, int dim) {
+    for (int i = blockIdx.x; i < nChunks; i += nBlocks()) {
+        InputChunk const chunk = chunks[i];
+        for (int t = threadIdx.x; t < chunk.nFrames; t += THREADS) {
+            frames[chunk.firstFrame + t] = chunk.data + size_t(t) * dim;
+        }
+    }
+}
+
+// Order-preserving, the lowest label wins among equal scores
+__device__ __forceinline__ u64 scoreKey(float score, unsigned label) {
+    unsigned bits = __float_as_uint(score);
+    bits          = bits & 0x80000000u ? ~bits : bits | 0x80000000u;
+    return (u64(bits) << 32) | (0xffffffffu - label);
+}
+
+__device__ __forceinline__ unsigned keyLabel(u64 key) {
+    return 0xffffffffu - unsigned(key);
 }
 
 // Part `i` of `n` equal parts of `total`
@@ -294,7 +334,7 @@ inline Plan makePlan(int rowBlocks, int colBlocks, int inner, int blocks) {
                 double const cost    = ceil(rowTiles * colTiles, blocks) * (std::max(load, compute) + 0.3 * std::min(load, compute) + overhead);
                 if (cost < bestCost) {
                     bestCost = cost;
-                    best     = {short(rowTiles), short(colTiles), short(colWarps)};
+                    best     = {rowTiles, colTiles, colWarps};
                 }
             }
         }

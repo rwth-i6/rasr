@@ -14,10 +14,12 @@
  */
 #include "ForcedSequenceLabelScorer.hh"
 
-#include "ScoringContext.hh"
+#include <algorithm>
 
 #include <Tokenizer/AbstractTokenizer.hh>
 #include <Tokenizer/Module.hh>
+
+#include "ScoringContext.hh"
 
 namespace Nn {
 
@@ -56,8 +58,9 @@ Score ForcedSequenceScoreAccessor::getScore(TransitionType transitionType, Label
 
 std::optional<ScoreSpan> ForcedSequenceScoreAccessor::getScores() const {
     static constexpr Score zeroScore = 0.0;
-    size_t                 numLabels = position_ < targetSequence_->size() ? 1ul : 0ul;
-    return ScoreSpan(std::span<LabelIndex const>(targetSequence_->data() + position_, numLabels),
+    size_t                 start     = std::min(position_, targetSequence_->size());
+    size_t                 numLabels = start < targetSequence_->size() ? 1ul : 0ul;
+    return ScoreSpan(std::span<LabelIndex const>(targetSequence_->data() + start, numLabels),
                      ScoreTerm{.scores = std::span<Score const>(&zeroScore, numLabels)});
 }
 

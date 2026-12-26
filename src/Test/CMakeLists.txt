@@ -4,6 +4,7 @@ add_executable(
     Bliss_ReturnnVocabulary.cc
     Bliss_SegmentOrdering.cc
     Bliss_VocabTextLexiconParser.cc
+    Core_Configuration.cc
     Core_Expected.cc
     Core_Status.cc
     Core_StringUtilities.cc
@@ -45,6 +46,7 @@ if(${MODULE_NN})
                 Nn_NeuralNetworkLayer.cc
                 Nn_NeuralNetworkTrainer.cc
                 Nn_PreprocessingLayer.cc
+                Nn_ScoreAccessor.cc
                 Nn_Statistics.cc
     )
 endif()
@@ -60,6 +62,11 @@ endif()
 if(${MODULE_ONNX})
     target_sources(unit-test PRIVATE Onnx_SharedInitializers.cc)
     target_link_libraries(unit-test PRIVATE RasrOnnx)
+endif()
+
+if(${MODULE_ONNX} AND ${MODULE_PYTHON})
+    target_sources(unit-test PRIVATE Onnx_ChunkedOnnxEncoder.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx RasrPython)
 endif()
 
 if(${MODULE_OPENMP})

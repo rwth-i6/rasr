@@ -32,16 +32,14 @@ public:
         return base_->getScore(transitionType, labelIndex) * scale_;
     }
 
-    std::optional<DenseScoreSpan> getDenseScores() const override {
-        auto denseScores = base_->getDenseScores();
-        if (scale_ == 1.0 or not denseScores) {
-            return denseScores;
+    std::optional<ScoreSpan> getScores() const override {
+        auto scoreSpan = base_->getScores();
+        if (scale_ == 1.0 or not scoreSpan) {
+            return scoreSpan;
         }
 
-        for (auto& term : denseScores->terms) {
-            term.scale *= scale_;
-        }
-        return denseScores;
+        scoreSpan->scale(scale_);
+        return scoreSpan;
     }
 
     TimeframeIndex getTime() const override {

@@ -32,7 +32,7 @@ def frame_scores(vocab: list[str], labels: list[str]) -> list[list[float]]:
 class FrameScorer(librasr.LabelScorer):
     """The scoring context is the frame index and the features of a frame are the scores of all labels."""
 
-    def __init__(self, config: librasr._BaseConfig) -> None:
+    def __init__(self, config: librasr.Configuration) -> None:
         super().__init__(config)
         self.frames: list[list[float]] = []
 

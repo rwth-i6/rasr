@@ -27,7 +27,7 @@ def make_config(**params: str) -> librasr.Configuration:
 class CharTokenizer(librasr.Tokenizer):
     """Character-level tokenizer which only implements the abstract methods."""
 
-    def __init__(self, config: librasr._BaseConfig) -> None:
+    def __init__(self, config: librasr.Configuration) -> None:
         super().__init__(config)
         self.vocab = list("abcdefghijklmnopqrstuvwxyz ")
 
@@ -87,10 +87,10 @@ class ConfiguredTokenizerTest(unittest.TestCase):
     def test_bpe(self) -> None:
         config = make_config(
             **{
-                "lib-rasr.tokenizer.type": "bpe",
-                "lib-rasr.tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
-                "lib-rasr.tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
-                "lib-rasr.tokenizer.unknown-token": "<unk>",
+                "tokenizer.type": "bpe",
+                "tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
+                "tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
+                "tokenizer.unknown-token": "<unk>",
             }
         )
         tokenizer = librasr.create_tokenizer(config)
@@ -110,9 +110,9 @@ class ConfiguredTokenizerTest(unittest.TestCase):
     def test_errors(self) -> None:
         config = make_config(
             **{
-                "lib-rasr.tokenizer.type": "bpe",
-                "lib-rasr.tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
-                "lib-rasr.tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
+                "tokenizer.type": "bpe",
+                "tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
+                "tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
             }
         )
         tokenizer = librasr.create_tokenizer(config)
@@ -120,7 +120,7 @@ class ConfiguredTokenizerTest(unittest.TestCase):
             tokenizer.encode("xy")
         with self.assertRaisesRegex(RuntimeError, "Invalid token id"):
             tokenizer.token_id_to_str(34)
-        config.set("lib-rasr.tokenizer.vocab-file", str(DATA_DIR / "does-not-exist.py"))
+        config.set("tokenizer.vocab-file", str(DATA_DIR / "does-not-exist.py"))
         with self.assertRaisesRegex(RuntimeError, "does-not-exist.py"):
             librasr.create_tokenizer(config)
 
@@ -147,9 +147,9 @@ class ConfiguredTokenizerTest(unittest.TestCase):
     def test_sub_config(self) -> None:
         config = make_config(
             **{
-                "lib-rasr.prompt.tokenizer.type": "bpe",
-                "lib-rasr.prompt.tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
-                "lib-rasr.prompt.tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
+                "prompt.tokenizer.type": "bpe",
+                "prompt.tokenizer.codes-file": str(DATA_DIR / "bpe.codes"),
+                "prompt.tokenizer.vocab-file": str(DATA_DIR / "bpe.vocab.py"),
             }
         )
         tokenizer = librasr.create_tokenizer(librasr.Configuration(config, "prompt"))
@@ -159,9 +159,9 @@ class ConfiguredTokenizerTest(unittest.TestCase):
     def test_huggingface(self) -> None:
         config = make_config(
             **{
-                "lib-rasr.tokenizer.type": "huggingface",
-                "lib-rasr.tokenizer.tokenizer-file": str(DATA_DIR / "tokenizer.json"),
-                "lib-rasr.tokenizer.add-special-tokens-on-encode": "true",
+                "tokenizer.type": "huggingface",
+                "tokenizer.tokenizer-file": str(DATA_DIR / "tokenizer.json"),
+                "tokenizer.add-special-tokens-on-encode": "true",
             }
         )
         tokenizer = librasr.create_tokenizer(config)
@@ -183,7 +183,7 @@ class PythonTokenizerTest(unittest.TestCase):
         self.assertEqual(tokenizer.tokenize("ab c"), ["a", "b", " ", "c"])
 
     def test_factory(self) -> None:
-        self.config.set("lib-rasr.tokenizer.type", "test-chars")
+        self.config.set("tokenizer.type", "test-chars")
         tokenizer = librasr.create_tokenizer(self.config)
         self.assertIsInstance(tokenizer, CharTokenizer)
         # The default implementations of `tokenize` and `detokenize` in C++ call the python methods
@@ -203,7 +203,7 @@ class PythonTokenizerTest(unittest.TestCase):
         self.assertEqual(librasr.Tokenizer.token_str_to_id(tokenizer, "a"), 0)
 
     def test_override_default_method(self) -> None:
-        self.config.set("lib-rasr.tokenizer.type", "test-upper-case")
+        self.config.set("tokenizer.type", "test-upper-case")
         tokenizer = librasr.create_tokenizer(self.config)
         self.assertEqual(tokenizer.detokenize(tokenizer.tokenize("hello")), "HELLO")
         # Also when called from C++
@@ -230,7 +230,7 @@ class PythonTokenizerTest(unittest.TestCase):
             librasr.Tokenizer.token_str_to_id(tokenizer, "a")
 
     def test_register_again(self) -> None:
-        self.config.set("lib-rasr.tokenizer.type", "test-replaced")
+        self.config.set("tokenizer.type", "test-replaced")
         librasr.register_tokenizer_type("test-replaced", CharTokenizer)
         librasr.register_tokenizer_type("test-replaced", UpperCaseTokenizer)
         self.assertIsInstance(librasr.create_tokenizer(self.config), UpperCaseTokenizer)

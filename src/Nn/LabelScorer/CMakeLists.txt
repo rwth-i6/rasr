@@ -7,6 +7,7 @@ target_sources(
             Encoder.cc
             EncoderDecoderLabelScorer.cc
             EncoderFactory.cc
+            ForcedSequenceLabelScorer.cc
             LabelScorer.cc
             LabelScorerFactory.cc
             NoOpLabelScorer.cc
@@ -38,7 +39,9 @@ if(${MODULE_PYTHON})
     )
 endif()
 
+# RasrTokenizer is needed by ForcedSequenceLabelScorer and PrefixSpeechLmOnnxLabelScorer
+target_link_libraries(RasrNn PUBLIC RasrTokenizer)
+
 if(${MODULE_ONNX})
-    # RasrTokenizer is only needed by PrefixSpeechLmOnnxLabelScorer
-    target_link_libraries(RasrNn PUBLIC RasrOnnx RasrTokenizer)
+    target_link_libraries(RasrNn PUBLIC RasrOnnx)
 endif()

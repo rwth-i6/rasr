@@ -15,6 +15,7 @@ import librasr
 
 BLANK_VOCAB = ["<blank>", "A", "B"]
 SENTENCE_END_VOCAB = ["A", "B", "</s>"]
+BLANK_SENTENCE_END_VOCAB = ["<blank>", "A", "B", "</s>"]
 FAILING_METHODS = [
     "add_inputs",
     "get_initial_scoring_context",
@@ -111,6 +112,33 @@ class FailingScorer(FrameScorer):
         return super().compute_scores_with_times(contexts)
 
 
+class LabelTokenizer(librasr.Tokenizer):
+    """Tokenizes space-separated labels of `BLANK_SENTENCE_END_VOCAB` into their label indices."""
+
+    def __init__(self, config: librasr.Configuration) -> None:
+        super().__init__(config)
+        self.vocab = BLANK_SENTENCE_END_VOCAB
+
+    # Raises ValueError for labels that are not part of the vocabulary
+    def encode(self, text: str) -> list[int]:
+        return [self.vocab.index(token) for token in text.split()]
+
+    def decode(self, ids: list[int]) -> str:
+        return " ".join(self.vocab[id] for id in ids)
+
+    def vocabulary_size(self) -> int:
+        return len(self.vocab)
+
+    def token_str_to_id(self, token: str) -> int | None:
+        return self.vocab.index(token) if token in self.vocab else None
+
+    def token_id_to_str(self, id: int) -> str:
+        return self.vocab[id]
+
+    def word_boundary_marks(self, id: int) -> librasr.Tokenizer.WordBoundaryMarks:
+        return librasr.Tokenizer.WordBoundaryMarks(before=True, after=True)
+
+
 def create_search(vocab: list[str], scorer_cls: type, search_type: str, directory: str, **params: str) -> librasr.SearchAlgorithm:
     vocab_file = Path(directory) / "vocab.txt"
     vocab_file.write_text("".join(f"{token}\n" for token in vocab))
@@ -128,6 +156,11 @@ def create_search(vocab: list[str], scorer_cls: type, search_type: str, director
 
 def lemmas(traceback: list) -> list[str]:
     return [item.lemma for item in traceback]
+
+
+def labels(traceback: list) -> list[str]:
+    """Lemmas without blank and sentence end."""
+    return [lemma for lemma in lemmas(traceback) if lemma not in ("<blank>", "</s>")]
 
 
 def error_of(call) -> str | None:
@@ -157,6 +190,70 @@ def recognize_labelsync(directory: str) -> object:
 def recognize_rnnt(directory: str) -> object:
     search = create_search(BLANK_VOCAB, RnntScorer, "lexiconfree-rnnt-timesync-beam-search", directory, **{"blank-label-index": "0"})
     return lemmas(search.recognize_segment(frame_scores(BLANK_VOCAB, ["A", "<blank>", "B"])))
+
+
+# The `FrameScorer` and the forced-sequence scorer as separate label scorers of the search. Not via `combine`, which
+# drops the score as soon as one sub-scorer has none, as the `FrameScorer` for the sentence end.
+FORCED_PARAMS = {
+    "num-label-scorers": "2",
+    "label-scorer-1.type": "python-test-scorer",
+    "label-scorer-2.type": "forced-sequence",
+    "max-beam-size": "4 4",
+}
+# The best path without forcing is "A B"
+FORCED_FEATURES = ["A", "<blank>", "B", "B"]
+
+
+def create_forced_timesync(directory: str, **params: str) -> tuple[librasr.SearchAlgorithm, object]:
+    search = create_search(
+        BLANK_SENTENCE_END_VOCAB,
+        FrameScorer,
+        "lexiconfree-timesync-beam-search",
+        directory,
+        **{"blank-label-index": "0", "sentence-end-label-index": "3", "collapse-repeated-labels": "true"},
+        **FORCED_PARAMS,
+        **params,
+    )
+    return search, search.model_combination().label_scorer(1).label_scorer()
+
+
+def forced_timesync(directory: str) -> object:
+    search, forced = create_forced_timesync(directory)
+    features = frame_scores(BLANK_SENTENCE_END_VOCAB, FORCED_FEATURES)
+    forced.set_target_sequence([1, 2])
+    best = labels(search.recognize_segment(features))
+    forced.set_target_sequence([2, 1])
+    deviating = labels(search.recognize_segment(features))
+    # The target is kept until it is replaced
+    kept = labels(search.recognize_segment(features))
+    return {"best": best, "deviating": deviating, "kept": kept}
+
+
+def forced_labelsync(directory: str) -> object:
+    search = create_search(
+        SENTENCE_END_VOCAB,
+        FrameScorer,
+        "lexiconfree-labelsync-beam-search",
+        directory,
+        **{"sentence-end-label-index": "2", "max-labels-per-timestep": "2"},
+        **FORCED_PARAMS,
+    )
+    forced = search.model_combination().label_scorer(1).label_scorer()
+    forced.set_target_sequence([1, 0])
+    return lemmas(search.recognize_segment(frame_scores(SENTENCE_END_VOCAB, ["A", "B", "</s>"])))
+
+
+def forced_text(directory: str) -> object:
+    librasr.register_tokenizer_type("test-labels", LabelTokenizer)
+    search, forced = create_forced_timesync(directory, **{"label-scorer-2.tokenizer.type": "test-labels"})
+    forced.set_target_text("B A")
+    result = labels(search.recognize_segment(frame_scores(BLANK_SENTENCE_END_VOCAB, FORCED_FEATURES)))
+    return {"result": result, "unknown_label_error": error_of(lambda: forced.set_target_text("C"))}
+
+
+def forced_text_without_tokenizer(directory: str) -> object:
+    _, forced = create_forced_timesync(directory)
+    return error_of(lambda: forced.set_target_text("B A"))
 
 
 def fail(directory: str, method: str) -> object:
@@ -189,6 +286,25 @@ def run_scenario(name: str, *args: str) -> object:
     if process.returncode != 0:
         raise AssertionError(f"Scenario {name} failed:\n{process.stderr}")
     return json.loads(next(line for line in process.stdout.splitlines() if line.startswith(RESULT_PREFIX))[len(RESULT_PREFIX) :])
+
+
+class ForcedSequenceLabelScorerTest(unittest.TestCase):
+    def test_timesync(self) -> None:
+        result = run_scenario("forced_timesync")
+        self.assertEqual(result["best"], ["A", "B"])
+        self.assertEqual(result["deviating"], ["B", "A"])
+        self.assertEqual(result["kept"], ["B", "A"])
+
+    def test_labelsync(self) -> None:
+        self.assertEqual(run_scenario("forced_labelsync"), ["B", "A", "</s>"])
+
+    def test_target_text(self) -> None:
+        result = run_scenario("forced_text")
+        self.assertEqual(result["result"], ["B", "A"])
+        self.assertIsNotNone(result["unknown_label_error"])
+
+    def test_target_text_without_tokenizer(self) -> None:
+        self.assertIn("No tokenizer configured", run_scenario("forced_text_without_tokenizer"))
 
 
 class RegisterLabelScorerTest(unittest.TestCase):

@@ -30,13 +30,13 @@
 
 namespace {
 
-std::string modelFile(std::string const& name) {
-    return Test::dataFile("onnx_shared_weights/" + name + ".onnx");
+std::string modelFile(std::string const& name, std::string const& extension = ".onnx") {
+    return Test::dataFile("onnx_shared_weights/" + name + extension);
 }
 
-std::unique_ptr<Onnx::Session> createSession(std::string const& name) {
+std::unique_ptr<Onnx::Session> createSession(std::string const& name, std::string const& extension = ".onnx") {
     Core::Configuration config;
-    config.set("*.session.file", modelFile(name));
+    config.set("*.session.file", modelFile(name, extension));
     return std::make_unique<Onnx::Session>(Core::Configuration(config, "session"));
 }
 
@@ -106,6 +106,17 @@ TEST(Onnx, SharedInitializers, SessionSharesWeightsFromTheSameFileRegion) {
 
 TEST(Onnx, SharedInitializers, ModelWithoutExternalDataIsNotShared) {
     EXPECT_TRUE(share("embedded") == nullptr);
+}
+
+TEST(Onnx, SharedInitializers, LeftoverExternalLocationOfEmbeddedDataIsIgnored) {
+    EXPECT_TRUE(share("embedded_with_location") == nullptr);
+    auto session = createSession("embedded_with_location");
+    expectOutput(*session, {80.0f, 90.0f, 100.0f, 110.0f});
+}
+
+TEST(Onnx, SharedInitializers, ModelInOrtFormatIsLoaded) {
+    auto session = createSession("embedded", ".ort");
+    expectOutput(*session, {80.0f, 90.0f, 100.0f, 110.0f});
 }
 
 TEST(Onnx, SharedInitializers, WeightsAreReleasedWithTheirLastUser) {

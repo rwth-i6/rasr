@@ -286,6 +286,7 @@ std::optional<ExternalInitializer> parseTensor(ByteView view, std::filesystem::p
     ProtoReader                                  reader(view);
     ExternalInitializer                          initializer;
     std::unordered_map<std::string, std::string> externalData;
+    bool                                         isExternal = false;
 
     while (not reader.eof()) {
         uint64_t tag      = reader.readVarint();
@@ -311,13 +312,16 @@ std::optional<ExternalInitializer> parseTensor(ByteView view, std::filesystem::p
             auto entry = parseExternalData(reader.readBytes());
             externalData.insert(entry.begin(), entry.end());
         }
+        else if (field == 14 and wireType == 0) {
+            isExternal = reader.readVarint() == 1;  // data_location == EXTERNAL
+        }
         else {
             reader.skip(wireType);
         }
     }
 
     auto locationIter = externalData.find("location");
-    if (locationIter == externalData.end() or initializer.name.empty() or initializer.dataType == ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED) {
+    if (not isExternal or locationIter == externalData.end() or initializer.name.empty() or initializer.dataType == ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED) {
         return std::nullopt;
     }
 
@@ -361,7 +365,13 @@ std::vector<ExternalInitializer> parseExternalInitializers(std::filesystem::path
     MappedFileData modelData(modelFile, modelPath, 0ul, modelFile.size);
 
     std::vector<ExternalInitializer> initializers;
-    ProtoReader                      reader(ByteView(modelData.data, modelData.size));
+
+    // Models in ORT format are flatbuffers with this file identifier, they are left to ONNX Runtime
+    if (modelData.size >= 8ul and std::memcmp(modelData.data + 4, "ORTM", 4ul) == 0) {
+        return initializers;
+    }
+
+    ProtoReader reader(ByteView(modelData.data, modelData.size));
     while (not reader.eof()) {
         uint64_t tag      = reader.readVarint();
         uint32_t field    = static_cast<uint32_t>(tag >> 3);

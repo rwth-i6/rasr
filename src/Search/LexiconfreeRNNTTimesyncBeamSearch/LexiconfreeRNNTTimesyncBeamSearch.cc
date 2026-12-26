@@ -27,6 +27,7 @@
 #include <Search/Helpers.hh>
 #include <Search/StableDelayPruning.hh>
 #include <Search/TracebackHelper.hh>
+#include <Search/Types.hh>
 
 namespace Search {
 
@@ -54,8 +55,7 @@ LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis::LabelHypothesis()
           scaledScore(0.0),
           outputTokens(),
           outputTokensHash(0ul),
-          trace(Core::ref(new LatticeTrace(0, {0, 0}, {}))),
-          reachedSentenceEnd(false) {}
+          trace(Core::ref(new LatticeTrace(0, {0, 0}, {}))) {}
 
 LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
         LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis const&    base,
@@ -69,8 +69,7 @@ LexiconfreeRNNTTimesyncBeamSearch::LabelHypothesis::LabelHypothesis(
           scaledScore(),
           outputTokens(base.outputTokens),
           outputTokensHash(base.outputTokensHash),
-          trace(),
-          reachedSentenceEnd(base.reachedSentenceEnd or extension.transitionType == Nn::SENTENCE_END) {
+          trace() {
     // If a non-blank label was predicted, increment length, append the label to the predicted labels
     // and fold it into the running hash of them
     switch (extension.transitionType) {
@@ -174,7 +173,7 @@ const Core::ParameterInt LexiconfreeRNNTTimesyncBeamSearch::paramSentenceEndLabe
 
 const Core::ParameterBool LexiconfreeRNNTTimesyncBeamSearch::paramSentenceEndFallBack(
         "sentence-end-fall-back",
-        "Keep the beam as-is instead of producing an empty hypothesis if no hypothesis has reached sentence-end by the end of a segment.",
+        "Keep the beam as-is instead of producing an empty hypothesis if sentence-end has an infinite score for all hypotheses at the end of a segment.",
         true);
 
 const Core::ParameterInt LexiconfreeRNNTTimesyncBeamSearch::paramCacheCleanupInterval(
@@ -335,6 +334,19 @@ bool LexiconfreeRNNTTimesyncBeamSearch::setModelCombination(Speech::ModelCombina
             warning() << "SentenceEnd lemma exists in lexicon with id " << sentenceEndLemma_->id() << " but is overwritten by config parameter with value " << sentenceEndLabelIndex_;
         }
     }
+    if (useSentenceEnd_ and (not sentenceEndLemma_ or static_cast<Nn::LabelIndex>(sentenceEndLemma_->id()) != sentenceEndLabelIndex_)) {
+        // Retrieve sentenceEndLemma_ from the lexicon through its label index
+        sentenceEndLemma_ = nullptr;
+        for (auto lemmaIt = lemmas.first; lemmaIt != lemmas.second; ++lemmaIt) {
+            if (static_cast<Nn::LabelIndex>((*lemmaIt)->id()) == sentenceEndLabelIndex_) {
+                sentenceEndLemma_ = *lemmaIt;
+                break;
+            }
+        }
+        if (not sentenceEndLemma_) {
+            warning() << "Sentence-end label index " << sentenceEndLabelIndex_ << " has no lemma in the lexicon";
+        }
+    }
 
     return true;
 }
@@ -411,8 +423,11 @@ Core::Status LexiconfreeRNNTTimesyncBeamSearch::finishSegment() {
         return closeSearchStepsOnError(numSteps.error());
     }
     finalizeTime_.start();
-    finalizeHypotheses();
+    auto status = finalizeHypotheses();
     finalizeTime_.stop();
+    if (not status.ok()) {
+        return closeSearchStepsOnError(status);
+    }
     finishedSegment_ = true;
     closeSearchSteps();
     logStatistics();
@@ -795,16 +810,12 @@ void LexiconfreeRNNTTimesyncBeamSearch::logOwnStatistics() const {
 }
 
 Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex prevLabel, Nn::LabelIndex nextLabel) const {
-    bool prevIsBlank       = prevLabel == blankLabelIndex_;
-    bool nextIsBlank       = nextLabel == blankLabelIndex_;
-    bool nextIsSentenceEnd = (useSentenceEnd_ and nextLabel == sentenceEndLabelIndex_);
+    bool prevIsBlank = prevLabel == blankLabelIndex_;
+    bool nextIsBlank = nextLabel == blankLabelIndex_;
 
     if (prevLabel == Nn::invalidLabelIndex) {
         if (nextIsBlank) {
             return Nn::TransitionType::INITIAL_BLANK;
-        }
-        else if (nextIsSentenceEnd) {
-            return Nn::TransitionType::SENTENCE_END;
         }
         else {
             return Nn::TransitionType::INITIAL_LABEL;
@@ -815,9 +826,6 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
         if (nextIsBlank) {
             return Nn::TransitionType::BLANK_LOOP;
         }
-        else if (nextIsSentenceEnd) {
-            return Nn::TransitionType::SENTENCE_END;
-        }
         else {
             return Nn::TransitionType::BLANK_TO_LABEL;
         }
@@ -825,9 +833,6 @@ Nn::TransitionType LexiconfreeRNNTTimesyncBeamSearch::inferTransitionType(Nn::La
     else {
         if (nextIsBlank) {
             return Nn::TransitionType::LABEL_TO_BLANK;
-        }
-        else if (nextIsSentenceEnd) {
-            return Nn::TransitionType::SENTENCE_END;
         }
         else {
             return Nn::TransitionType::LABEL_TO_LABEL;
@@ -886,6 +891,11 @@ void LexiconfreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::option
             // Blank turns an inner hyp into an outer hyp (handled above)
             // it can't extend an inner hyp into another inner hyp, so skip it here
             if (tokenIdx == blankLabelIndex_) {
+                continue;
+            }
+
+            // Sentence-end is only scored at the end of the segment
+            if (useSentenceEnd_ and tokenIdx == sentenceEndLabelIndex_) {
                 continue;
             }
 
@@ -1226,20 +1236,60 @@ void LexiconfreeRNNTTimesyncBeamSearch::logStepStatistics() {
     closeStepStatistics();
 }
 
-void LexiconfreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
+Core::Status LexiconfreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
     if (not useSentenceEnd_) {
-        return;
+        return Core::Status();
     }
 
-    newBeam_.clear();
-    for (auto const& hyp : beam_) {
-        if (hyp.reachedSentenceEnd) {
-            newBeam_.push_back(hyp);
+    // Create sentence-end extensions for all hypotheses in beam
+    extensions_.clear();
+    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+        auto& hyp = beam_[hypIndex];
+        extensions_.push_back(
+                {.nextToken      = sentenceEndLabelIndex_,
+                 .pron           = sentenceEndLemma_ ? static_cast<Bliss::LemmaPronunciation const*>(sentenceEndLemma_->pronunciations().first) : nullptr,
+                 .score          = hyp.score,
+                 .timeframe      = hyp.trace->time,  // Sentence-end doesn't consume a frame
+                 .transitionType = Nn::TransitionType::SENTENCE_END,
+                 .baseHypIndex   = hypIndex});
+    }
+
+    // Score sentence-end with all label scorers
+    for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
+        auto const& labelScorer = labelScorers_[scorerIdx];
+        if (not labelScorer->scoresTransition(Nn::TransitionType::SENTENCE_END)) {
+            continue;
+        }
+
+        scoringContexts_.clear();
+        for (auto const& hyp : beam_) {
+            scoringContexts_.push_back(hyp.scoringContexts[scorerIdx]);
+        }
+        auto scoreAccessors = TRY(labelScorer->getScoreAccessors(scoringContexts_));
+
+        for (auto& ext : extensions_) {
+            // Acoustic label scorers have no frame left to score the sentence-end at
+            if (auto const& scoreAccessor = scoreAccessors[ext.baseHypIndex]) {
+                ext.score += (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+            }
         }
     }
 
-    if (newBeam_.empty()) {  // There was no valid final hypothesis in the beam
-        warning("No hypothesis has produced sentence-end by the end of the segment.");
+    newBeam_.clear();
+    for (auto const& ext : extensions_) {
+        if (isInfinite(ext.score)) {
+            continue;
+        }
+        auto const& baseHyp = beam_[ext.baseHypIndex];
+        // The scoring contexts are not updated as no further scoring is done afterwards
+        newBeam_.push_back({baseHyp, ext, baseHyp.scoringContexts, lengthNormScale_});
+    }
+
+    if (not newBeam_.empty()) {
+        beam_.swap(newBeam_);
+    }
+    else if (not beam_.empty()) {
+        warning("No hypothesis can be finished with sentence-end at the end of the segment.");
         if (sentenceEndFallback_) {
             log() << "Use sentence-end fallback";
             // Keep `beam_` as it is
@@ -1249,12 +1299,8 @@ void LexiconfreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
             newBeam_.front().trace->time          = beam_.front().trace->time;  // Retrieve the timeframe from any hyp in the old beam
             newBeam_.front().trace->pronunciation = nullptr;
             newBeam_.front().trace->predecessor   = Core::ref(new LatticeTrace(0, {0, 0}, {}));
-            newBeam_.front().reachedSentenceEnd   = true;
             beam_.swap(newBeam_);
         }
-    }
-    else {
-        newBeam_.swap(beam_);
     }
 
     numActiveHyps_ += beam_.size();
@@ -1276,6 +1322,7 @@ void LexiconfreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
         stepwiseStatisticsChannel_ << Core::XmlFull("worst-hyp-score", getWorstHypothesis().score);
         stepwiseStatisticsChannel_ << Core::XmlClose("final-beam-stats");
     }
+    return Core::Status();
 }
 
 void LexiconfreeRNNTTimesyncBeamSearch::maximumStableDelayPruning() {

@@ -102,15 +102,14 @@ protected:
      * Struct containing all information about a single hypothesis in the beam
      */
     struct LabelHypothesis {
-        std::vector<Nn::ScoringContextRef> scoringContexts;     // Contexts to compute scores based on this hypothesis, one per label scorer
-        Nn::LabelIndex                     currentToken;        // Most recent token in associated label sequence (useful to infer transition type)
-        size_t                             length;              // Number of tokens in hypothesis for length normalization
-        Score                              score;               // Full score of hypothesis
-        Score                              scaledScore;         // Length-normalized score of hypothesis
-        std::vector<Nn::LabelIndex>        outputTokens;        // Previously predicted non-blank output tokens of hypothesis
-        size_t                             outputTokensHash;    // Hash of `outputTokens`, updated incrementally on extension to avoid rehashing the full vector for recombination
-        Core::Ref<LatticeTrace>            trace;               // Associated trace for traceback or lattice building off of hypothesis
-        bool                               reachedSentenceEnd;  // Flag whether hypothesis trace contains a sentence end emission
+        std::vector<Nn::ScoringContextRef> scoringContexts;   // Contexts to compute scores based on this hypothesis, one per label scorer
+        Nn::LabelIndex                     currentToken;      // Most recent token in associated label sequence (useful to infer transition type)
+        size_t                             length;            // Number of tokens in hypothesis for length normalization
+        Score                              score;             // Full score of hypothesis
+        Score                              scaledScore;       // Length-normalized score of hypothesis
+        std::vector<Nn::LabelIndex>        outputTokens;      // Previously predicted non-blank output tokens of hypothesis
+        size_t                             outputTokensHash;  // Hash of `outputTokens`, updated incrementally on extension to avoid rehashing the full vector for recombination
+        Core::Ref<LatticeTrace>            trace;             // Associated trace for traceback or lattice building off of hypothesis
 
         LabelHypothesis();
         LabelHypothesis(LabelHypothesis const& base, ExtensionCandidate const& extension, std::vector<Nn::ScoringContextRef> const& newScoringContexts, float lengthNormScale);
@@ -272,10 +271,10 @@ private:
     void logStepStatistics();
 
     /*
-     * Prune away all hypotheses that have not reached sentence end.
+     * Score sentence-end with all label scorers for all hypotheses in the beam and drop those with an infinite score.
      * If no hypotheses would survive this, either construct an empty one or keep the beam intact if sentence-end fallback is enabled.
      */
-    void finalizeHypotheses();
+    Core::Status finalizeHypotheses();
 
     /*
      * Apply maximum-stable-delay-pruning to beam_

@@ -1493,7 +1493,7 @@ needed.
 Together with other label scorers, the search can then only follow the target sequence, and the score of the
 resulting hypothesis is the score that the other label scorers assign to this sequence. This allows scoring given
 label sequences with exactly the models and computations of the search, e.g. for rescoring or for comparing
-candidate outputs. Hypotheses with an infinite score cannot become the result.
+candidate outputs.
 
 The target sequence (label indices, without sentence end and nonwords) is set per segment from Python via
 ``ForcedSequenceLabelScorer.set_target_sequence`` before the features of the segment are passed (e.g. before
@@ -1507,13 +1507,18 @@ The output length limits of the search must allow the whole target sequence. In 
   (e.g. for CTC, a Viterbi-like score, not the sum over all alignments).
 * Only the ``sentence-end`` transition enforces that the whole target sequence is emitted, so a sentence end must be
   configured (``sentence-end-label-index`` or a sentence-end lemma in the lexicon). Otherwise a hypothesis that
-  emitted only a prefix of the target sequence can be the result. If no hypothesis can emit the whole target sequence
-  (e.g. not enough frames), the result has an infinite score.
+  emitted only a prefix of the target sequence can be the result.
+* If no hypothesis can emit the whole target sequence (e.g. not enough frames), there is no error and the result is an
+  incomplete sequence, whose score is not necessarily infinite. Compare the labels of the result with the target sequence
+  to detect this.
 
 Parameters:
 
 * ``infinity-score`` (float): score of labels that deviate from the target sequence. Default: the maximal score value,
-  which counts as infinite.
+  which counts as infinite, independent of the ``scale`` of the label scorer. With a finite value, deviating labels are
+  possible at this cost, but not if the label scorer is the first stage of ``lexiconfree-timesync-beam-search`` or
+  ``lexiconfree-labelsync-beam-search``, as these only consider the next label of the target sequence because of its
+  sparse scores.
 * ``tokenizer`` (sub-component, optional): tokenizer for ``set_target_text``, see :doc:`tokenizer`. Only created if
   ``tokenizer.type`` is set.
 * Default :ref:`transition-preset <Transition types and presets>`: ``all``.

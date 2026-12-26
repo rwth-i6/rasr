@@ -15,6 +15,7 @@
 #include "ForcedSequenceLabelScorer.hh"
 
 #include <algorithm>
+#include <limits>
 
 #include <Tokenizer/AbstractTokenizer.hh>
 #include <Tokenizer/Module.hh>
@@ -67,7 +68,9 @@ std::optional<ScoreSpan> ForcedSequenceScoreAccessor::getScores() const {
 const Core::ParameterFloat ForcedSequenceLabelScorer::paramInfinityScore(
         "infinity-score",
         "Score of labels that deviate from the target sequence (and of a sentence end before its end). The default, the "
-        "maximal score value, counts as infinite and hypotheses with such a score are pruned and cannot become the result.",
+        "maximal score value, counts as infinite, independent of the `scale` of the label scorer. A finite value only allows "
+        "deviating labels if the label scorer is not the first stage of a lexicon-free time- or label-synchronous search, "
+        "which only considers the next target label.",
         Core::Type<Score>::max);
 
 ForcedSequenceLabelScorer::ForcedSequenceLabelScorer(Core::Configuration const& config)
@@ -76,6 +79,11 @@ ForcedSequenceLabelScorer::ForcedSequenceLabelScorer(Core::Configuration const& 
           infinityScore_(paramInfinityScore(config)),
           targetSequence_(),
           tokenizer_() {
+    if (infinityScore_ >= Core::Type<Score>::max) {
+        // Unlike the maximal score value, infinity stays infinite if it is scaled
+        infinityScore_ = std::numeric_limits<Score>::infinity();
+    }
+
     // The tokenizer is optional: without it, the target sequence can only be set as label indices
     auto const& tokenizerFactory = Tokenizer::Module::instance().tokenizerFactory();
     auto        tokenizerConfig  = select("tokenizer");

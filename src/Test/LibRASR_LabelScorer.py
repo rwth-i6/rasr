@@ -198,6 +198,7 @@ FORCED_PARAMS = {
     "num-label-scorers": "2",
     "label-scorer-1.type": "python-test-scorer",
     "label-scorer-2.type": "forced-sequence",
+    "max-beam-size": "4 4",
 }
 # The best path without forcing is "A B"
 FORCED_FEATURES = ["A", "<blank>", "B", "B"]

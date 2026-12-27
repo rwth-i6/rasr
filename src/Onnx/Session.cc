@@ -153,7 +153,7 @@ Session::Session(Core::Configuration const& config)
             error() << "Execution provider for ONNX session not known.";
     }
 
-    auto sharedInitializers = SharedInitializers::create(file_, executionProviderType_, cudaDevice_, session_opts);
+    auto sharedInitializers = SharedInitializers::create(file_, deviceType(), deviceIndex(), session_opts);
     if (not sharedInitializers.has_value()) {
         criticalError() << "Failed to load the external initializers of ONNX model " << file_ << ": " << sharedInitializers.error().message();
     }

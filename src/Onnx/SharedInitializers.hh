@@ -25,7 +25,7 @@
 
 #include <Core/Expected.hh>
 
-#include "Session.hh"
+#include "Device.hh"
 
 namespace Onnx {
 
@@ -39,9 +39,9 @@ namespace Onnx {
  * .onnx file itself are left to ONNX Runtime and not shared.
  *
  * The tensors are handed to ONNX Runtime via `AddInitializer`. ONNX Runtime only uses them if they already reside on
- * the device where it plans to place the initializer, therefore they are created on the device of the execution
- * provider (CPU: memory-mapped from the external data file, CUDA: memory of the session's device). A tensor is
- * released once the last SharedInitializers object referring to it is destroyed.
+ * the device where it plans to place the initializer, therefore they are created on the device of the session (CPU:
+ * memory-mapped from the external data file, other devices: copied to the memory of the device). A tensor is released
+ * once the last SharedInitializers object referring to it is destroyed.
  */
 class SharedInitializers {
 public:
@@ -55,10 +55,10 @@ public:
     /*
      * Registers the external initializers of the model in the session options, reusing those already loaded for
      * other models. Returns nullptr if the model has no external initializers to share.
-     * `cudaDevice` is the device of the CUDA execution provider, which must be the current CUDA device; it is ignored
-     * on CPU. The returned object must outlive the session created with these options.
+     * `deviceType` and `deviceIndex` are the device of the session. The returned object must outlive the session created
+     * with these options.
      */
-    static Core::Expected<std::unique_ptr<SharedInitializers>> create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions);
+    static Core::Expected<std::unique_ptr<SharedInitializers>> create(std::string const& modelFile, DeviceType deviceType, int deviceIndex, Ort::SessionOptions& sessionOptions);
 
     ~SharedInitializers();
 

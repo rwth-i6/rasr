@@ -38,10 +38,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef MODULE_CUDA
-#include <cuda_runtime.h>
-#endif
-
 #include <Core/Protobuf.hh>
 
 namespace {
@@ -346,49 +342,38 @@ private:
     }
 };
 
-#ifdef MODULE_CUDA
-struct CudaBuffer {
-    void* ptr;
+// Copy of tensor data in the memory of a device
+struct DeviceBuffer {
+    Onnx::DeviceType type;
+    void*            ptr;
 
-    // Allocates the buffer on the current device and copies the data to it
-    static Core::Expected<std::unique_ptr<CudaBuffer>> copy(void const* hostData, size_t size) {
-        void* ptr = nullptr;
-        if (cudaMalloc(&ptr, size) != cudaSuccess) {
-            return makeError(Core::StatusCode::ResourceExhausted, "failed to allocate " + std::to_string(size) + " bytes of CUDA memory for shared initializer");
-        }
-        std::unique_ptr<CudaBuffer> buffer(new CudaBuffer(ptr));  // frees the memory also on errors
-        if (cudaMemcpy(ptr, hostData, size, cudaMemcpyHostToDevice) != cudaSuccess) {
-            return makeError(Core::StatusCode::Internal, "failed to copy shared initializer to CUDA device");
-        }
+    static Core::Expected<std::unique_ptr<DeviceBuffer>> copy(Onnx::DeviceType type, int deviceIndex, void const* hostData, size_t size) {
+        void*                         ptr = TRY(Onnx::allocateDeviceMemory(type, deviceIndex, size));
+        std::unique_ptr<DeviceBuffer> buffer(new DeviceBuffer(type, ptr));  // frees the memory also on errors
+        TRY(Onnx::copyHostToDevice(type, buffer->ptr, hostData, size));
         return buffer;
     }
 
-    CudaBuffer(CudaBuffer const&)            = delete;
-    CudaBuffer& operator=(CudaBuffer const&) = delete;
+    DeviceBuffer(DeviceBuffer const&)            = delete;
+    DeviceBuffer& operator=(DeviceBuffer const&) = delete;
 
-    ~CudaBuffer() {
-        cudaFree(ptr);
+    ~DeviceBuffer() {
+        Onnx::freeDeviceMemory(type, ptr);
     }
 
 private:
-    explicit CudaBuffer(void* ptr)
-            : ptr(ptr) {}
+    DeviceBuffer(Onnx::DeviceType type, void* ptr)
+            : type(type), ptr(ptr) {}
 };
-#endif
-
-bool isCuda(Onnx::ExecutionProviderType provider) {
-    return provider == Onnx::ExecutionProviderType::cuda;
-}
 
 Core::Status ortError(Ort::Exception const& e) {
     return Core::Status(Core::StatusCode::Internal, std::string("ONNX Runtime error: ") + e.what());
 }
 
-// Tensor using `buffer`, which is in the memory of the execution provider's device
-Core::Expected<Ort::Value> createTensor(ExternalInitializer const& initializer, void* buffer, Onnx::ExecutionProviderType provider, int cudaDevice) {
+// Tensor using `buffer`, which is in the memory of the given device
+Core::Expected<Ort::Value> createTensor(ExternalInitializer const& initializer, void* buffer, Onnx::DeviceType deviceType, int deviceIndex) {
     try {
-        auto memoryInfo = isCuda(provider) ? Ort::MemoryInfo("Cuda", OrtDeviceAllocator, cudaDevice, OrtMemTypeDefault)
-                                           : Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+        auto memoryInfo = Onnx::deviceMemoryInfo(deviceType, deviceIndex);
         return Ort::Value::CreateTensor(memoryInfo, buffer, initializer.bytes, initializer.shape.data(), initializer.shape.size(), initializer.dataType);
     }
     catch (Ort::Exception const& e) {
@@ -398,50 +383,43 @@ Core::Expected<Ort::Value> createTensor(ExternalInitializer const& initializer, 
 
 /*
  * One shared initializer tensor. On CPU the tensor points directly into the memory-mapped external data file
- * (data which is not aligned is copied), on CUDA it owns a device copy.
+ * (data which is not aligned is copied), for other devices it owns a copy in device memory.
  */
 struct SharedInitializer {
-    size_t                      bytes = 0ul;
-    std::shared_ptr<MappedData> hostData;  // only on CPU
-#ifdef MODULE_CUDA
-    std::unique_ptr<CudaBuffer> deviceData;
-#endif
-    Ort::Value value{nullptr};  // declared last so it is released before the buffer it refers to
+    size_t                        bytes = 0ul;
+    std::shared_ptr<MappedData>   hostData;        // only on CPU
+    std::unique_ptr<DeviceBuffer> deviceData;      // only on other devices
+    Ort::Value                    value{nullptr};  // declared last so it is released before the buffer it refers to
 
-    // On CUDA, the buffer is allocated on the current device, which must be `cudaDevice`
-    static Core::Expected<std::shared_ptr<SharedInitializer>> load(ExternalInitializer const& initializer, OpenFile const& file, Onnx::ExecutionProviderType provider, int cudaDevice) {
+    static Core::Expected<std::shared_ptr<SharedInitializer>> load(ExternalInitializer const& initializer, OpenFile const& file, Onnx::DeviceType deviceType, int deviceIndex) {
         auto result      = std::make_shared<SharedInitializer>();
         result->bytes    = initializer.bytes;
         result->hostData = TRY(MappedFileData::map(file, initializer.location, initializer.offset, initializer.bytes));
 
         void* buffer = nullptr;
-        if (isCuda(provider)) {
-#ifdef MODULE_CUDA
-            result->hostData->willNeed();
-            result->deviceData = TRY(CudaBuffer::copy(result->hostData->data, result->bytes));
-            buffer             = result->deviceData->ptr;
-            result->hostData.reset();
-#else
-            return makeError(Core::StatusCode::FailedPrecondition, "CUDA shared initializers require RASR to be compiled with MODULE_CUDA");
-#endif
-        }
-        else {
+        if (deviceType == Onnx::DeviceType::CPU) {
             if (reinterpret_cast<uintptr_t>(result->hostData->data) % initializerAlignment != 0ul) {
                 result->hostData = TRY(AlignedCopyData::copy(*result->hostData));
             }
             buffer = const_cast<uint8_t*>(result->hostData->data);
         }
-        result->value = TRY(createTensor(initializer, buffer, provider, cudaDevice));
+        else {
+            result->hostData->willNeed();
+            result->deviceData = TRY(DeviceBuffer::copy(deviceType, deviceIndex, result->hostData->data, result->bytes));
+            buffer             = result->deviceData->ptr;
+            result->hostData.reset();
+        }
+        result->value = TRY(createTensor(initializer, buffer, deviceType, deviceIndex));
         return result;
     }
 };
 
 /*
- * With the CUDA execution provider small integer tensors are typically shape information consumed on the CPU,
- * so a CUDA copy would not be used by ONNX Runtime anyway.
+ * Small integer tensors are typically shape information, which is consumed on the CPU also by sessions running on another
+ * device, so a copy on that device would not be used by ONNX Runtime anyway.
  */
-bool isShareable(ExternalInitializer const& initializer, Onnx::ExecutionProviderType provider) {
-    if (isCuda(provider)) {
+bool isShareable(ExternalInitializer const& initializer, Onnx::DeviceType deviceType) {
+    if (deviceType != Onnx::DeviceType::CPU) {
         switch (initializer.dataType) {
             case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
             case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
@@ -455,12 +433,12 @@ bool isShareable(ExternalInitializer const& initializer, Onnx::ExecutionProvider
 }
 
 struct InitializerKey {
-    Onnx::ExecutionProviderType provider;
-    int                         cudaDevice;
-    FileId                      file;
-    uint64_t                    offset;
-    ONNXTensorElementDataType   dataType;
-    std::vector<int64_t>        shape;
+    Onnx::DeviceType          deviceType;
+    int                       deviceIndex;
+    FileId                    file;
+    uint64_t                  offset;
+    ONNXTensorElementDataType dataType;
+    std::vector<int64_t>      shape;
 
     auto operator<=>(InitializerKey const&) const = default;
 };
@@ -469,7 +447,7 @@ struct InitializerKey {
 struct Registry {
     std::mutex                                                 mutex;
     std::map<InitializerKey, std::weak_ptr<SharedInitializer>> initializers;
-    std::map<std::tuple<Onnx::ExecutionProviderType, int, std::vector<FileId>>,
+    std::map<std::tuple<Onnx::DeviceType, int, std::vector<FileId>>,
              std::weak_ptr<Ort::PrepackedWeightsContainer>>
             prepackedWeightsContainers;
 };
@@ -499,11 +477,8 @@ SharedInitializers::SharedInitializers()
 
 SharedInitializers::~SharedInitializers() = default;
 
-Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions) {
+Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(std::string const& modelFile, DeviceType deviceType, int deviceIndex, Ort::SessionOptions& sessionOptions) {
     auto externalInitializers = TRY(parseExternalInitializers(modelFile));
-    if (not isCuda(provider)) {
-        cudaDevice = 0;
-    }
 
     std::unique_ptr<SharedInitializers>                        result(new SharedInitializers());
     Impl&                                                      impl = *result->impl_;
@@ -518,7 +493,7 @@ Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(s
     removeExpired(reg.prepackedWeightsContainers);
 
     for (auto const& initializer : externalInitializers) {
-        if (not isShareable(initializer, provider) or not addedNames.insert(initializer.name).second) {
+        if (not isShareable(initializer, deviceType) or not addedNames.insert(initializer.name).second) {
             continue;
         }
 
@@ -527,14 +502,14 @@ Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(s
             file = TRY(OpenFile::open(initializer.location));
         }
 
-        auto& entry  = reg.initializers[{provider, cudaDevice, file->id, initializer.offset, initializer.dataType, initializer.shape}];
+        auto& entry  = reg.initializers[{deviceType, deviceIndex, file->id, initializer.offset, initializer.dataType, initializer.shape}];
         auto  shared = entry.lock();
         if (shared) {
             impl.statistics.sharedInitializers += 1ul;
             impl.statistics.sharedBytes += shared->bytes;
         }
         else {
-            shared = TRY(SharedInitializer::load(initializer, *file, provider, cudaDevice));
+            shared = TRY(SharedInitializer::load(initializer, *file, deviceType, deviceIndex));
             entry  = shared;
             impl.statistics.newInitializers += 1ul;
             impl.statistics.newBytes += shared->bytes;
@@ -550,7 +525,7 @@ Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(s
 
     std::sort(files.begin(), files.end());
     files.erase(std::unique(files.begin(), files.end()), files.end());
-    auto& container = reg.prepackedWeightsContainers[{provider, cudaDevice, std::move(files)}];
+    auto& container = reg.prepackedWeightsContainers[{deviceType, deviceIndex, std::move(files)}];
 
     // Register the initializers only once all of them were loaded, so a failure to load one leaves the session options unchanged
     try {

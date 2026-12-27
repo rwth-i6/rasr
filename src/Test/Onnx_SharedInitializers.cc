@@ -45,7 +45,7 @@ std::unique_ptr<Onnx::Session> createSession(std::string const& name, std::strin
 
 Core::Expected<std::unique_ptr<Onnx::SharedInitializers>> shareFile(std::string const& file) {
     Ort::SessionOptions options;
-    return Onnx::SharedInitializers::create(file, Onnx::ExecutionProviderType::cpu, 0, options);
+    return Onnx::SharedInitializers::create(file, Onnx::DeviceType::CPU, 0, options);
 }
 
 std::unique_ptr<Onnx::SharedInitializers> share(std::string const& name) {

@@ -6,6 +6,7 @@ add_executable(
     Bliss_VocabTextLexiconParser.cc
     Core_Configuration.cc
     Core_Expected.cc
+    Core_Protobuf.cc
     Core_Status.cc
     Core_StringUtilities.cc
     Core_Thread.cc
@@ -57,6 +58,11 @@ endif()
 
 if(${MODULE_PYTHON})
     target_sources(unit-test PRIVATE Tokenizer_HuggingFaceTokenizer.cc)
+endif()
+
+if(${MODULE_ONNX})
+    target_sources(unit-test PRIVATE Onnx_SharedInitializers.cc)
+    target_link_libraries(unit-test PRIVATE RasrOnnx)
 endif()
 
 if(${MODULE_ONNX} AND ${MODULE_PYTHON})

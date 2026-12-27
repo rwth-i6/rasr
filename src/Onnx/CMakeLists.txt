@@ -14,6 +14,7 @@ add_library(
     OnnxInitUpdateScoreBundle.cc
     OnnxLstmStateManager.cc
     Session.cc
+    SharedInitializers.cc
     StateManager.cc
     Value.cc
 )

@@ -15,8 +15,7 @@
 
 #include "SentencePieceTokenizer.hh"
 
-#include <string_view>
-
+#include <Core/Protobuf.hh>
 #include <Core/StringUtilities.hh>
 
 #include "Text.hh"
@@ -28,64 +27,6 @@ std::string const whitespace = "\u2581";
 
 bool endsWith(std::string const& text, std::string const& suffix) {
     return text.size() >= suffix.size() and text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-// Field of a protobuf message, see https://protobuf.dev/programming-guides/encoding
-struct ProtobufField {
-    u32              number;
-    u32              wireType;
-    u64              varint;  // Value of varint fields (wire type 0)
-    std::string_view bytes;   // Value of length-delimited fields (wire type 2)
-};
-
-bool readVarint(std::string_view data, size_t& position, u64& value) {
-    value = 0u;
-    for (u32 shift = 0u; shift < 64u and position < data.size(); shift += 7u) {
-        u8 byte = static_cast<u8>(data[position++]);
-        value |= static_cast<u64>(byte & 0x7fu) << shift;
-        if ((byte & 0x80u) == 0u) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Calls `visit` for each field of the message, returns false for malformed messages
-template<typename Visit>
-bool forEachProtobufField(std::string_view message, Visit visit) {
-    size_t position = 0ul;
-    while (position < message.size()) {
-        u64 key;
-        if (not readVarint(message, position, key)) {
-            return false;
-        }
-        ProtobufField field{static_cast<u32>(key >> 3u), static_cast<u32>(key & 7u), 0u, {}};
-        u64           length = 0u;
-        switch (field.wireType) {
-            case 0u:
-                if (not readVarint(message, position, field.varint)) {
-                    return false;
-                }
-                break;
-            case 1u: length = 8u; break;
-            case 2u:
-                if (not readVarint(message, position, length)) {
-                    return false;
-                }
-                break;
-            case 5u: length = 4u; break;
-            default: return false;
-        }
-        if (length > message.size() - position) {
-            return false;
-        }
-        if (field.wireType == 2u) {
-            field.bytes = message.substr(position, length);
-        }
-        position += length;
-        visit(field);
-    }
-    return true;
 }
 
 // Field numbers and piece types of sentencepiece_model.proto
@@ -194,27 +135,29 @@ Core::Status SentencePieceTokenizer::load() {
     }
 
     // The piece types and the option `treat_whitespace_as_suffix` are read from the model, see sentencepiece_model.proto
-    std::string model       = processor_.serialized_model_proto();
-    bool        nestedValid = true;
-    bool        valid       = forEachProtobufField(model, [&](ProtobufField const& field) {
+    std::string  model       = processor_.serialized_model_proto();
+    Core::Status parseStatus = Core::forEachProtobufField(model, [&](Core::ProtobufField const& field) -> Core::Status {
         if (field.number == modelPiecesField and field.wireType == 2u) {
             u64 type = normalPieceType;
-            nestedValid &= forEachProtobufField(field.bytes, [&](ProtobufField const& pieceField) {
+            TRY(Core::forEachProtobufField(field.bytes, [&](Core::ProtobufField const& pieceField) {
                 if (pieceField.number == pieceTypeField and pieceField.wireType == 0u) {
                     type = pieceField.varint;
                 }
-            });
+                return Core::Status();
+            }));
             standalonePieces_.push_back(type == unknownPieceType or type == controlPieceType or type == userDefinedPieceType);
         }
         else if (field.number == modelTrainerSpecField and field.wireType == 2u) {
-            nestedValid &= forEachProtobufField(field.bytes, [&](ProtobufField const& trainerField) {
+            TRY(Core::forEachProtobufField(field.bytes, [&](Core::ProtobufField const& trainerField) {
                 if (trainerField.number == trainerWhitespaceAsSuffixField and trainerField.wireType == 0u) {
                     whitespaceAsSuffix_ = trainerField.varint != 0u;
                 }
-            });
+                return Core::Status();
+            }));
         }
+        return {};
     });
-    if (not valid or not nestedValid or standalonePieces_.size() != static_cast<size_t>(processor_.GetPieceSize())) {
+    if (not parseStatus.ok() or standalonePieces_.size() != static_cast<size_t>(processor_.GetPieceSize())) {
         return Core::Status(Core::StatusCode::InvalidFileFormat, "Failed to read the pieces of SentencePiece model '" + modelFile + "'");
     }
 

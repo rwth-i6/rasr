@@ -6,6 +6,7 @@ add_executable(
     Bliss_VocabTextLexiconParser.cc
     Core_Configuration.cc
     Core_Expected.cc
+    Core_Protobuf.cc
     Core_Status.cc
     Core_StringUtilities.cc
     Core_Thread.cc

@@ -23,6 +23,8 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <Core/Expected.hh>
+
 #include "Session.hh"
 
 namespace Onnx {
@@ -40,8 +42,6 @@ namespace Onnx {
  * the device where it plans to place the initializer, therefore they are created on the device of the execution
  * provider (CPU: memory-mapped from the external data file, CUDA: memory of the session's device). A tensor is
  * released once the last SharedInitializers object referring to it is destroyed.
- *
- * Errors are reported by exceptions, like the ONNX Runtime C++ API used here does.
  */
 class SharedInitializers {
 public:
@@ -58,7 +58,7 @@ public:
      * `cudaDevice` is the device of the CUDA execution provider, which must be the current CUDA device; it is ignored
      * on CPU. The returned object must outlive the session created with these options.
      */
-    static std::unique_ptr<SharedInitializers> create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions);
+    static Core::Expected<std::unique_ptr<SharedInitializers>> create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions);
 
     ~SharedInitializers();
 

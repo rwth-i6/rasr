@@ -13,6 +13,8 @@
  *  limitations under the License.
  */
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +22,7 @@
 #include <Onnx/Session.hh>
 #include <Onnx/SharedInitializers.hh>
 #include <Onnx/Value.hh>
+#include <Test/Expected.hh>
 #include <Test/File.hh>
 #include <Test/UnitTest.hh>
 
@@ -40,9 +43,17 @@ std::unique_ptr<Onnx::Session> createSession(std::string const& name, std::strin
     return std::make_unique<Onnx::Session>(Core::Configuration(config, "session"));
 }
 
-std::unique_ptr<Onnx::SharedInitializers> share(std::string const& name) {
+Core::Expected<std::unique_ptr<Onnx::SharedInitializers>> shareFile(std::string const& file) {
     Ort::SessionOptions options;
-    return Onnx::SharedInitializers::create(modelFile(name), Onnx::ExecutionProviderType::cpu, 0, options);
+    return Onnx::SharedInitializers::create(file, Onnx::ExecutionProviderType::cpu, 0, options);
+}
+
+std::unique_ptr<Onnx::SharedInitializers> share(std::string const& name) {
+    return ::Test::expectValue(shareFile(modelFile(name)));
+}
+
+void writeFile(std::string const& path, std::string const& content) {
+    std::ofstream(path, std::ios::binary) << content;
 }
 
 std::vector<f32> run(Onnx::Session& session) {
@@ -133,4 +144,29 @@ TEST(Onnx, SharedInitializers, WeightsAreReleasedWithTheirLastUser) {
     auto b3 = share("b");
     EXPECT_EQ(0ul, b3->statistics().sharedInitializers);
     EXPECT_EQ(2ul, b3->statistics().newInitializers);
+}
+
+TEST(Onnx, SharedInitializers, MissingOrTruncatedWeightsFileIsAnError) {
+    ::Test::Directory dir;
+    std::string       model   = Core::joinPaths(dir.path(), "d.onnx");
+    std::string       weights = Core::joinPaths(dir.path(), "weights.bin");
+    std::filesystem::copy_file(modelFile("d"), model);
+    EXPECT_TRUE(::Test::errorCode(shareFile(model)) == Core::StatusCode::NotFound);
+
+    writeFile(weights, "too short");
+    EXPECT_TRUE(::Test::errorCode(shareFile(model)) == Core::StatusCode::OutOfRange);
+
+    // The failed attempts leave nothing behind
+    std::filesystem::copy_file(::Test::dataFile("onnx_shared_weights/weights.bin"), weights, std::filesystem::copy_options::overwrite_existing);
+    auto d = ::Test::expectValue(shareFile(model));
+    EXPECT_EQ(1ul, d->statistics().newInitializers);
+}
+
+TEST(Onnx, SharedInitializers, MissingOrMalformedModelIsAnError) {
+    ::Test::Directory dir;
+    std::string       model = Core::joinPaths(dir.path(), "model.onnx");
+    EXPECT_TRUE(::Test::errorCode(shareFile(model)) == Core::StatusCode::NotFound);
+
+    writeFile(model, "not a model");
+    EXPECT_TRUE(::Test::errorCode(shareFile(model)) == Core::StatusCode::InvalidFileFormat);
 }

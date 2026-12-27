@@ -16,6 +16,8 @@
 #include "SharedInitializers.hh"
 
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -24,7 +26,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -40,73 +42,13 @@
 #include <cuda_runtime.h>
 #endif
 
+#include <Core/Protobuf.hh>
+
 namespace {
 
-using ByteView = std::pair<uint8_t const*, size_t>;
-
-struct ProtoReader {
-    uint8_t const* cur;
-    uint8_t const* end;
-
-    explicit ProtoReader(ByteView view)
-            : cur(view.first), end(view.first + view.second) {}
-
-    bool eof() const {
-        return cur == end;
-    }
-
-    uint64_t readVarint() {
-        uint64_t value = 0;
-        for (int shift = 0; shift < 64; shift += 7) {
-            if (cur == end) {
-                throw std::runtime_error("unexpected end of protobuf varint");
-            }
-            uint8_t byte = *cur++;
-            value |= uint64_t(byte & 0x7f) << shift;
-            if ((byte & 0x80) == 0) {
-                return value;
-            }
-        }
-        throw std::runtime_error("invalid protobuf varint");
-    }
-
-    ByteView readBytes() {
-        uint64_t length = readVarint();
-        if (static_cast<uint64_t>(end - cur) < length) {
-            throw std::runtime_error("unexpected end of protobuf bytes field");
-        }
-        ByteView view(cur, static_cast<size_t>(length));
-        cur += length;
-        return view;
-    }
-
-    void skip(uint32_t wireType) {
-        switch (wireType) {
-            case 0:
-                readVarint();
-                break;
-            case 1:
-                requireBytes(8);
-                cur += 8;
-                break;
-            case 2:
-                readBytes();
-                break;
-            case 5:
-                requireBytes(4);
-                cur += 4;
-                break;
-            default:
-                throw std::runtime_error("unsupported protobuf wire type");
-        }
-    }
-
-    void requireBytes(size_t n) const {
-        if (static_cast<size_t>(end - cur) < n) {
-            throw std::runtime_error("unexpected end of protobuf fixed field");
-        }
-    }
-};
+std::unexpected<Core::Status> makeError(Core::StatusCode code, std::string message) {
+    return std::unexpected(Core::Status(code, std::move(message)));
+}
 
 struct MappedData {
     uint8_t const* data = nullptr;
@@ -129,22 +71,24 @@ struct FileId {
 };
 
 struct OpenFile {
-    int      fd = -1;
+    int      fd;
     FileId   id;
-    uint64_t size = 0ul;
+    uint64_t size;
 
-    explicit OpenFile(std::filesystem::path const& path)
-            : fd(open(path.c_str(), O_RDONLY)) {
+    static Core::Expected<std::unique_ptr<OpenFile>> open(std::filesystem::path const& path) {
+        int fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0) {
-            throw std::runtime_error("failed to open ONNX data file " + path.string());
+            return makeError(Core::StatusCode::NotFound, "failed to open ONNX data file " + path.string() + ": " + std::strerror(errno));
         }
+        std::unique_ptr<OpenFile> file(new OpenFile(fd));  // closes the file also on errors
+
         struct stat statBuffer;
         if (fstat(fd, &statBuffer) != 0 or statBuffer.st_size < 0) {
-            close(fd);
-            throw std::runtime_error("failed to determine size of ONNX data file " + path.string());
+            return makeError(Core::StatusCode::Internal, "failed to determine size of ONNX data file " + path.string());
         }
-        id   = {statBuffer.st_dev, statBuffer.st_ino};
-        size = static_cast<uint64_t>(statBuffer.st_size);
+        file->id   = {statBuffer.st_dev, statBuffer.st_ino};
+        file->size = static_cast<uint64_t>(statBuffer.st_size);
+        return file;
     }
 
     OpenFile(OpenFile const&)            = delete;
@@ -153,34 +97,36 @@ struct OpenFile {
     ~OpenFile() {
         close(fd);
     }
+
+private:
+    explicit OpenFile(int fd)
+            : fd(fd), id(), size(0ul) {}
 };
 
 struct MappedFileData : MappedData {
-    void*  mapping       = MAP_FAILED;
-    size_t mappingLength = 0;
+    void*  mapping;
+    size_t mappingLength;
 
     // The mapping keeps its own reference to the file, so the file may be closed afterwards
-    MappedFileData(OpenFile const& file, std::filesystem::path const& path, uint64_t offset, uint64_t length) {
+    static Core::Expected<std::unique_ptr<MappedFileData>> map(OpenFile const& file, std::filesystem::path const& path, uint64_t offset, uint64_t length) {
         if (offset > file.size or length > file.size - offset) {
-            throw std::runtime_error("data at offset " + std::to_string(offset) + " with length " + std::to_string(length) +
-                                     " exceeds ONNX data file " + path.string());
+            return makeError(Core::StatusCode::OutOfRange, "data at offset " + std::to_string(offset) + " with length " + std::to_string(length) +
+                                                                   " exceeds ONNX data file " + path.string());
         }
 
         long pageSize = sysconf(_SC_PAGESIZE);
         if (pageSize <= 0) {
-            throw std::runtime_error("failed to determine page size for mmap");
+            return makeError(Core::StatusCode::Internal, "failed to determine page size for mmap");
         }
 
-        uint64_t pageOffset = offset % static_cast<uint64_t>(pageSize);
-        uint64_t mapOffset  = offset - pageOffset;
-        mappingLength       = static_cast<size_t>(length + pageOffset);
-        mapping             = mmap(nullptr, mappingLength, PROT_READ, MAP_PRIVATE, file.fd, static_cast<off_t>(mapOffset));
+        uint64_t pageOffset    = offset % static_cast<uint64_t>(pageSize);
+        uint64_t mapOffset     = offset - pageOffset;
+        size_t   mappingLength = static_cast<size_t>(length + pageOffset);
+        void*    mapping       = mmap(nullptr, mappingLength, PROT_READ, MAP_PRIVATE, file.fd, static_cast<off_t>(mapOffset));
         if (mapping == MAP_FAILED) {
-            throw std::runtime_error("failed to mmap ONNX data file " + path.string());
+            return makeError(Core::StatusCode::Internal, "failed to mmap ONNX data file " + path.string() + ": " + std::strerror(errno));
         }
-
-        data = static_cast<uint8_t const*>(mapping) + pageOffset;
-        size = static_cast<size_t>(length);
+        return std::unique_ptr<MappedFileData>(new MappedFileData(mapping, mappingLength, pageOffset, static_cast<size_t>(length)));
     }
 
     MappedFileData(MappedFileData const&)            = delete;
@@ -197,9 +143,14 @@ struct MappedFileData : MappedData {
     }
 
     ~MappedFileData() override {
-        if (mapping != MAP_FAILED) {
-            munmap(mapping, mappingLength);
-        }
+        munmap(mapping, mappingLength);
+    }
+
+private:
+    MappedFileData(void* mapping, size_t mappingLength, size_t dataOffset, size_t dataSize)
+            : mapping(mapping), mappingLength(mappingLength) {
+        data = static_cast<uint8_t const*>(mapping) + dataOffset;
+        size = dataSize;
     }
 };
 
@@ -212,10 +163,6 @@ struct ExternalInitializer {
     uint64_t                  offset = 0ul;
     size_t                    bytes  = 0ul;
 };
-
-std::string bytesToString(ByteView view) {
-    return std::string(reinterpret_cast<char const*>(view.first), view.second);
-}
 
 size_t elementSize(ONNXTensorElementDataType type) {
     switch (type) {
@@ -244,145 +191,126 @@ size_t elementSize(ONNXTensorElementDataType type) {
     }
 }
 
-size_t tensorByteSize(ExternalInitializer const& initializer) {
+Core::Expected<size_t> tensorByteSize(ExternalInitializer const& initializer) {
     size_t elems = 1;
     for (int64_t dim : initializer.shape) {
         if (dim < 0) {
-            throw std::runtime_error("initializer " + initializer.name + " has a negative dimension");
+            return makeError(Core::StatusCode::InvalidFileFormat, "initializer " + initializer.name + " has a negative dimension");
         }
         elems *= static_cast<size_t>(dim);
     }
     return elems * elementSize(initializer.dataType);
 }
 
-std::unordered_map<std::string, std::string> parseExternalData(ByteView view) {
-    std::unordered_map<std::string, std::string> result;
-    ProtoReader                                  reader(view);
-    std::string                                  key;
-    std::string                                  value;
-
-    while (not reader.eof()) {
-        uint64_t tag      = reader.readVarint();
-        uint32_t field    = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 0x7);
-        if (wireType == 2 and field == 1) {
-            key = bytesToString(reader.readBytes());
+// Entry of the external data description of a tensor, e.g. ("offset", "4096")
+Core::Expected<std::pair<std::string, std::string>> parseExternalDataEntry(std::string_view message) {
+    std::pair<std::string, std::string> entry;
+    TRY(Core::forEachProtobufField(message, [&](Core::ProtobufField const& field) {
+        if (field.number == 1 and field.wireType == 2) {
+            entry.first = field.bytes;
         }
-        else if (wireType == 2 and field == 2) {
-            value = bytesToString(reader.readBytes());
+        else if (field.number == 2 and field.wireType == 2) {
+            entry.second = field.bytes;
         }
-        else {
-            reader.skip(wireType);
-        }
-    }
-
-    if (not key.empty()) {
-        result.emplace(std::move(key), std::move(value));
-    }
-    return result;
+        return Core::Status();
+    }));
+    return entry;
 }
 
-std::optional<ExternalInitializer> parseTensor(ByteView view, std::filesystem::path const& modelDir) {
-    ProtoReader                                  reader(view);
+// Number stored as text in the external data description of an initializer
+Core::Expected<uint64_t> parseNumber(ExternalInitializer const& initializer, std::string const& text) {
+    uint64_t number        = 0ul;
+    auto const [end, code] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (code != std::errc() or end != text.data() + text.size()) {
+        return makeError(Core::StatusCode::InvalidFileFormat, "initializer " + initializer.name + " has an invalid external offset or length '" + text + "'");
+    }
+    return number;
+}
+
+// Returns no initializer if the tensor is not stored in an external data file or can't be shared
+Core::Expected<std::optional<ExternalInitializer>> parseTensor(std::string_view message, std::filesystem::path const& modelDir) {
     ExternalInitializer                          initializer;
     std::unordered_map<std::string, std::string> externalData;
     bool                                         isExternal = false;
 
-    while (not reader.eof()) {
-        uint64_t tag      = reader.readVarint();
-        uint32_t field    = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 0x7);
-
-        if (field == 1 and wireType == 0) {
-            initializer.shape.push_back(static_cast<int64_t>(reader.readVarint()));
+    TRY(Core::forEachProtobufField(message, [&](Core::ProtobufField const& field) -> Core::Status {
+        if (field.number == 1 and field.wireType == 0) {
+            initializer.shape.push_back(static_cast<int64_t>(field.varint));
         }
-        else if (field == 1 and wireType == 2) {
-            ProtoReader packed(reader.readBytes());
-            while (not packed.eof()) {
-                initializer.shape.push_back(static_cast<int64_t>(packed.readVarint()));
+        else if (field.number == 1 and field.wireType == 2) {
+            size_t position = 0ul;
+            while (position < field.bytes.size()) {
+                u64 dim;
+                if (not Core::readProtobufVarint(field.bytes, position, dim)) {
+                    return Core::Status(Core::StatusCode::InvalidFileFormat, "malformed tensor shape");
+                }
+                initializer.shape.push_back(static_cast<int64_t>(dim));
             }
         }
-        else if (field == 2 and wireType == 0) {
-            initializer.dataType = static_cast<ONNXTensorElementDataType>(reader.readVarint());
+        else if (field.number == 2 and field.wireType == 0) {
+            initializer.dataType = static_cast<ONNXTensorElementDataType>(field.varint);
         }
-        else if (field == 8 and wireType == 2) {
-            initializer.name = bytesToString(reader.readBytes());
+        else if (field.number == 8 and field.wireType == 2) {
+            initializer.name = field.bytes;
         }
-        else if (field == 13 and wireType == 2) {
-            auto entry = parseExternalData(reader.readBytes());
-            externalData.insert(entry.begin(), entry.end());
+        else if (field.number == 13 and field.wireType == 2) {
+            externalData.insert(TRY(parseExternalDataEntry(field.bytes)));
         }
-        else if (field == 14 and wireType == 0) {
-            isExternal = reader.readVarint() == 1;  // data_location == EXTERNAL
+        else if (field.number == 14 and field.wireType == 0) {
+            isExternal = field.varint == 1;  // data_location == EXTERNAL
         }
-        else {
-            reader.skip(wireType);
-        }
-    }
+        return {};
+    }));
 
     auto locationIter = externalData.find("location");
     if (not isExternal or locationIter == externalData.end() or initializer.name.empty() or initializer.dataType == ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED) {
         return std::nullopt;
     }
 
-    initializer.bytes = tensorByteSize(initializer);
+    initializer.bytes = TRY(tensorByteSize(initializer));
     if (initializer.bytes == 0) {
         return std::nullopt;
     }
 
     initializer.location = modelDir / locationIter->second;
     if (auto iter = externalData.find("offset"); iter != externalData.end()) {
-        initializer.offset = std::stoull(iter->second);
+        initializer.offset = TRY(parseNumber(initializer, iter->second));
     }
-    if (auto iter = externalData.find("length"); iter != externalData.end() and std::stoull(iter->second) != initializer.bytes) {
-        throw std::runtime_error("initializer " + initializer.name + " has " + iter->second + " bytes but shape and dtype imply " +
-                                 std::to_string(initializer.bytes));
+    if (auto iter = externalData.find("length"); iter != externalData.end() and TRY(parseNumber(initializer, iter->second)) != initializer.bytes) {
+        return makeError(Core::StatusCode::InvalidFileFormat, "initializer " + initializer.name + " has " + iter->second +
+                                                                      " bytes but shape and dtype imply " + std::to_string(initializer.bytes));
     }
 
     return initializer;
 }
 
-void parseGraph(ByteView view, std::filesystem::path const& modelDir, std::vector<ExternalInitializer>& initializers) {
-    ProtoReader reader(view);
-    while (not reader.eof()) {
-        uint64_t tag      = reader.readVarint();
-        uint32_t field    = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 0x7);
-        if (field == 5 and wireType == 2) {
-            auto initializer = parseTensor(reader.readBytes(), modelDir);
-            if (initializer) {
-                initializers.push_back(std::move(*initializer));
-            }
-        }
-        else {
-            reader.skip(wireType);
-        }
-    }
-}
-
-std::vector<ExternalInitializer> parseExternalInitializers(std::filesystem::path const& modelPath) {
-    OpenFile       modelFile(modelPath);
-    MappedFileData modelData(modelFile, modelPath, 0ul, modelFile.size);
+Core::Expected<std::vector<ExternalInitializer>> parseExternalInitializers(std::filesystem::path const& modelPath) {
+    auto             modelFile = TRY(OpenFile::open(modelPath));
+    auto             modelData = TRY(MappedFileData::map(*modelFile, modelPath, 0ul, modelFile->size));
+    std::string_view model(reinterpret_cast<char const*>(modelData->data), modelData->size);
 
     std::vector<ExternalInitializer> initializers;
 
     // Models in ORT format are flatbuffers with this file identifier, they are left to ONNX Runtime
-    if (modelData.size >= 8ul and std::memcmp(modelData.data + 4, "ORTM", 4ul) == 0) {
+    if (model.substr(0ul, 8ul).ends_with("ORTM")) {
         return initializers;
     }
 
-    ProtoReader reader(ByteView(modelData.data, modelData.size));
-    while (not reader.eof()) {
-        uint64_t tag      = reader.readVarint();
-        uint32_t field    = static_cast<uint32_t>(tag >> 3);
-        uint32_t wireType = static_cast<uint32_t>(tag & 0x7);
-        if (field == 7 and wireType == 2) {
-            parseGraph(reader.readBytes(), modelPath.parent_path(), initializers);
+    auto visitGraph = [&](Core::ProtobufField const& field) -> Core::Status {
+        if (field.number == 5 and field.wireType == 2) {
+            auto initializer = TRY(parseTensor(field.bytes, modelPath.parent_path()));
+            if (initializer) {
+                initializers.push_back(std::move(*initializer));
+            }
         }
-        else {
-            reader.skip(wireType);
+        return {};
+    };
+    TRY(Core::forEachProtobufField(model, [&](Core::ProtobufField const& field) -> Core::Status {
+        if (field.number == 7 and field.wireType == 2) {
+            return Core::forEachProtobufField(field.bytes, visitGraph);
         }
-    }
+        return {};
+    }));
     return initializers;
 }
 
@@ -394,15 +322,14 @@ constexpr size_t initializerAlignment = 64ul;
 
 // Aligned copy of tensor data, used on CPU for data which cannot be used in place
 struct AlignedCopyData : MappedData {
-    explicit AlignedCopyData(MappedData const& source) {
+    static Core::Expected<std::unique_ptr<AlignedCopyData>> copy(MappedData const& source) {
         size_t allocationSize = (source.size + initializerAlignment - 1ul) / initializerAlignment * initializerAlignment;
         void*  buffer         = std::aligned_alloc(initializerAlignment, allocationSize);
         if (buffer == nullptr) {
-            throw std::runtime_error("failed to allocate " + std::to_string(allocationSize) + " bytes for shared initializer");
+            return makeError(Core::StatusCode::ResourceExhausted, "failed to allocate " + std::to_string(allocationSize) + " bytes for shared initializer");
         }
         std::memcpy(buffer, source.data, source.size);
-        data = static_cast<uint8_t const*>(buffer);
-        size = source.size;
+        return std::unique_ptr<AlignedCopyData>(new AlignedCopyData(static_cast<uint8_t const*>(buffer), source.size));
     }
 
     AlignedCopyData(AlignedCopyData const&)            = delete;
@@ -411,32 +338,41 @@ struct AlignedCopyData : MappedData {
     ~AlignedCopyData() override {
         std::free(const_cast<uint8_t*>(data));
     }
+
+private:
+    AlignedCopyData(uint8_t const* buffer, size_t bufferSize) {
+        data = buffer;
+        size = bufferSize;
+    }
 };
 
 #ifdef MODULE_CUDA
 struct CudaBuffer {
-    void* ptr = nullptr;
+    void* ptr;
 
-    CudaBuffer(void const* hostData, size_t size) {
+    // Allocates the buffer on the current device and copies the data to it
+    static Core::Expected<std::unique_ptr<CudaBuffer>> copy(void const* hostData, size_t size) {
+        void* ptr = nullptr;
         if (cudaMalloc(&ptr, size) != cudaSuccess) {
-            ptr = nullptr;
-            throw std::runtime_error("failed to allocate " + std::to_string(size) + " bytes of CUDA memory for shared initializer");
+            return makeError(Core::StatusCode::ResourceExhausted, "failed to allocate " + std::to_string(size) + " bytes of CUDA memory for shared initializer");
         }
+        std::unique_ptr<CudaBuffer> buffer(new CudaBuffer(ptr));  // frees the memory also on errors
         if (cudaMemcpy(ptr, hostData, size, cudaMemcpyHostToDevice) != cudaSuccess) {
-            cudaFree(ptr);
-            ptr = nullptr;
-            throw std::runtime_error("failed to copy shared initializer to CUDA device");
+            return makeError(Core::StatusCode::Internal, "failed to copy shared initializer to CUDA device");
         }
+        return buffer;
     }
 
     CudaBuffer(CudaBuffer const&)            = delete;
     CudaBuffer& operator=(CudaBuffer const&) = delete;
 
     ~CudaBuffer() {
-        if (ptr != nullptr) {
-            cudaFree(ptr);
-        }
+        cudaFree(ptr);
     }
+
+private:
+    explicit CudaBuffer(void* ptr)
+            : ptr(ptr) {}
 };
 #endif
 
@@ -444,11 +380,20 @@ bool isCuda(Onnx::ExecutionProviderType provider) {
     return provider == Onnx::ExecutionProviderType::cuda;
 }
 
-Ort::MemoryInfo createMemoryInfo(Onnx::ExecutionProviderType provider, int cudaDevice) {
-    if (isCuda(provider)) {
-        return Ort::MemoryInfo("Cuda", OrtDeviceAllocator, cudaDevice, OrtMemTypeDefault);
+Core::Status ortError(Ort::Exception const& e) {
+    return Core::Status(Core::StatusCode::Internal, std::string("ONNX Runtime error: ") + e.what());
+}
+
+// Tensor using `buffer`, which is in the memory of the execution provider's device
+Core::Expected<Ort::Value> createTensor(ExternalInitializer const& initializer, void* buffer, Onnx::ExecutionProviderType provider, int cudaDevice) {
+    try {
+        auto memoryInfo = isCuda(provider) ? Ort::MemoryInfo("Cuda", OrtDeviceAllocator, cudaDevice, OrtMemTypeDefault)
+                                           : Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+        return Ort::Value::CreateTensor(memoryInfo, buffer, initializer.bytes, initializer.shape.data(), initializer.shape.size(), initializer.dataType);
     }
-    return Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+    catch (Ort::Exception const& e) {
+        return std::unexpected(ortError(e));
+    }
 }
 
 /*
@@ -456,36 +401,38 @@ Ort::MemoryInfo createMemoryInfo(Onnx::ExecutionProviderType provider, int cudaD
  * (data which is not aligned is copied), on CUDA it owns a device copy.
  */
 struct SharedInitializer {
-    size_t                      bytes;
+    size_t                      bytes = 0ul;
     std::shared_ptr<MappedData> hostData;  // only on CPU
 #ifdef MODULE_CUDA
     std::unique_ptr<CudaBuffer> deviceData;
 #endif
-    Ort::Value value;  // declared last so it is released before the buffer it refers to
+    Ort::Value value{nullptr};  // declared last so it is released before the buffer it refers to
 
     // On CUDA, the buffer is allocated on the current device, which must be `cudaDevice`
-    SharedInitializer(ExternalInitializer const& initializer, OpenFile const& file, Onnx::ExecutionProviderType provider, int cudaDevice)
-            : bytes(initializer.bytes),
-              hostData(std::make_shared<MappedFileData>(file, initializer.location, initializer.offset, initializer.bytes)),
-              value(nullptr) {
+    static Core::Expected<std::shared_ptr<SharedInitializer>> load(ExternalInitializer const& initializer, OpenFile const& file, Onnx::ExecutionProviderType provider, int cudaDevice) {
+        auto result      = std::make_shared<SharedInitializer>();
+        result->bytes    = initializer.bytes;
+        result->hostData = TRY(MappedFileData::map(file, initializer.location, initializer.offset, initializer.bytes));
+
         void* buffer = nullptr;
         if (isCuda(provider)) {
 #ifdef MODULE_CUDA
-            hostData->willNeed();
-            deviceData = std::make_unique<CudaBuffer>(hostData->data, bytes);
-            buffer     = deviceData->ptr;
-            hostData.reset();
+            result->hostData->willNeed();
+            result->deviceData = TRY(CudaBuffer::copy(result->hostData->data, result->bytes));
+            buffer             = result->deviceData->ptr;
+            result->hostData.reset();
 #else
-            throw std::runtime_error("CUDA shared initializers require RASR to be compiled with MODULE_CUDA");
+            return makeError(Core::StatusCode::FailedPrecondition, "CUDA shared initializers require RASR to be compiled with MODULE_CUDA");
 #endif
         }
         else {
-            if (reinterpret_cast<uintptr_t>(hostData->data) % initializerAlignment != 0ul) {
-                hostData = std::make_shared<AlignedCopyData>(*hostData);
+            if (reinterpret_cast<uintptr_t>(result->hostData->data) % initializerAlignment != 0ul) {
+                result->hostData = TRY(AlignedCopyData::copy(*result->hostData));
             }
-            buffer = const_cast<uint8_t*>(hostData->data);
+            buffer = const_cast<uint8_t*>(result->hostData->data);
         }
-        value = Ort::Value::CreateTensor(createMemoryInfo(provider, cudaDevice), buffer, bytes, initializer.shape.data(), initializer.shape.size(), initializer.dataType);
+        result->value = TRY(createTensor(initializer, buffer, provider, cudaDevice));
+        return result;
     }
 };
 
@@ -552,8 +499,8 @@ SharedInitializers::SharedInitializers()
 
 SharedInitializers::~SharedInitializers() = default;
 
-std::unique_ptr<SharedInitializers> SharedInitializers::create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions) {
-    auto externalInitializers = parseExternalInitializers(modelFile);
+Core::Expected<std::unique_ptr<SharedInitializers>> SharedInitializers::create(std::string const& modelFile, ExecutionProviderType provider, int cudaDevice, Ort::SessionOptions& sessionOptions) {
+    auto externalInitializers = TRY(parseExternalInitializers(modelFile));
     if (not isCuda(provider)) {
         cudaDevice = 0;
     }
@@ -577,7 +524,7 @@ std::unique_ptr<SharedInitializers> SharedInitializers::create(std::string const
 
         auto& file = openFiles[initializer.location];
         if (not file) {
-            file = std::make_unique<OpenFile>(initializer.location);
+            file = TRY(OpenFile::open(initializer.location));
         }
 
         auto& entry  = reg.initializers[{provider, cudaDevice, file->id, initializer.offset, initializer.dataType, initializer.shape}];
@@ -587,7 +534,7 @@ std::unique_ptr<SharedInitializers> SharedInitializers::create(std::string const
             impl.statistics.sharedBytes += shared->bytes;
         }
         else {
-            shared = std::make_shared<SharedInitializer>(initializer, *file, provider, cudaDevice);
+            shared = TRY(SharedInitializer::load(initializer, *file, provider, cudaDevice));
             entry  = shared;
             impl.statistics.newInitializers += 1ul;
             impl.statistics.newBytes += shared->bytes;
@@ -601,18 +548,24 @@ std::unique_ptr<SharedInitializers> SharedInitializers::create(std::string const
         return nullptr;
     }
 
-    // Register the initializers only once all of them were loaded, so a failure to load one leaves the session options unchanged
-    for (size_t i = 0ul; i < names.size(); ++i) {
-        sessionOptions.AddInitializer(names[i]->c_str(), impl.initializers[i]->value);
-    }
-
     std::sort(files.begin(), files.end());
     files.erase(std::unique(files.begin(), files.end()), files.end());
-    auto& container                = reg.prepackedWeightsContainers[{provider, cudaDevice, std::move(files)}];
-    impl.prepackedWeightsContainer = container.lock();
-    if (not impl.prepackedWeightsContainer) {
-        impl.prepackedWeightsContainer = std::make_shared<Ort::PrepackedWeightsContainer>();
-        container                      = impl.prepackedWeightsContainer;
+    auto& container = reg.prepackedWeightsContainers[{provider, cudaDevice, std::move(files)}];
+
+    // Register the initializers only once all of them were loaded, so a failure to load one leaves the session options unchanged
+    try {
+        for (size_t i = 0ul; i < names.size(); ++i) {
+            sessionOptions.AddInitializer(names[i]->c_str(), impl.initializers[i]->value);
+        }
+
+        impl.prepackedWeightsContainer = container.lock();
+        if (not impl.prepackedWeightsContainer) {
+            impl.prepackedWeightsContainer = std::make_shared<Ort::PrepackedWeightsContainer>();
+            container                      = impl.prepackedWeightsContainer;
+        }
+    }
+    catch (Ort::Exception const& e) {
+        return std::unexpected(ortError(e));
     }
 
     return result;

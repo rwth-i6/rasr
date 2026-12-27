@@ -5,7 +5,6 @@
 
 #include <chrono>
 #include <cstdlib>
-#include <exception>
 #include <unordered_set>
 
 #ifdef MODULE_CUDA
@@ -154,13 +153,11 @@ Session::Session(Core::Configuration const& config)
             error() << "Execution provider for ONNX session not known.";
     }
 
-    // SharedInitializers reports errors by exceptions, like the ONNX Runtime C++ API it uses
-    try {
-        sharedInitializers_ = SharedInitializers::create(file_, executionProviderType_, cudaDevice_, session_opts);
+    auto sharedInitializers = SharedInitializers::create(file_, executionProviderType_, cudaDevice_, session_opts);
+    if (not sharedInitializers.has_value()) {
+        criticalError() << "Failed to load the external initializers of ONNX model " << file_ << ": " << sharedInitializers.error().message();
     }
-    catch (std::exception const& e) {
-        criticalError() << "Failed to load the external initializers of ONNX model " << file_ << ": " << e.what();
-    }
+    sharedInitializers_ = *std::move(sharedInitializers);
     if (sharedInitializers_) {
         constexpr double gib        = 1024.0 * 1024.0 * 1024.0;
         auto const&      statistics = sharedInitializers_->statistics();

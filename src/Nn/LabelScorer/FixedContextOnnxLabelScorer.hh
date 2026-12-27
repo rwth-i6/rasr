@@ -16,6 +16,7 @@
 #ifndef FIXED_CONTEXT_ONNX_LABEL_SCORER_HH
 #define FIXED_CONTEXT_ONNX_LABEL_SCORER_HH
 
+#include <Onnx/DeviceCachedValue.hh>
 #include <Onnx/Model.hh>
 
 #include "BufferedLabelScorer.hh"
@@ -105,8 +106,9 @@ private:
     bool usesAllFeatures_;     // "encoder-states" (optionally with "encoder-states-size"): the whole segment, so the buffer is kept and scoring waits for its end
 
     // Store the onnx values with all encoder states and lengths inside so that it doesn't have to be recomputed every time
-    Onnx::Value encoderStatesValue_;
-    Onnx::Value encoderStatesSizeValue_;
+    // The encoder states are passed to the session runs as views to avoid copies (and copied only once to the device of a session on a device, e.g. CUDA)
+    Onnx::DeviceCachedValue encoderStatesValue_;
+    Onnx::Value             encoderStatesSizeValue_;
 
     Core::StopWatch onnxSessionTime_;
     // Building the batched session inputs (incl. encoder states) and copying the resulting scores into the cache

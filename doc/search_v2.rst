@@ -375,12 +375,13 @@ it for that timestep) or the per-timestep label limit is reached.
 * ``blank-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search`` above,
   except blank is not optional here -- this algorithm cannot function without a blank label.
 * ``sentence-end-label-index`` (int): same meaning and inference as for ``lexiconfree-timesync-beam-search``
-  above. Unlike ``lexiconfree-labelsync-beam-search``, sentence-end here is scored inline like any other
-  vocabulary token and does not stop a hypothesis from being extended further -- reaching it only sets a
-  per-hypothesis flag, consulted by ``sentence-end-fall-back`` at the very end of the segment.
-* ``sentence-end-fall-back`` (bool): only relevant if ``sentence-end-label-index`` is set. If no hypothesis has
-  emitted sentence-end by the end of the segment, controls what happens instead of failing: keep the beam as-is
-  if enabled, or produce an empty hypothesis if disabled. Default ``true``.
+  above. Also like there, sentence-end is never emitted within the segment. Instead, all label scorers score it
+  once for every hypothesis at the end of the segment. Label scorers that have no frame left at that point, i.e.
+  usually the acoustic ones, don't contribute a sentence-end score.
+* ``sentence-end-fall-back`` (bool): only relevant if ``sentence-end-label-index`` is set. Hypotheses with an
+  infinite sentence-end score are dropped at the end of the segment. If this applies to all of them, controls what
+  happens instead of failing: keep the beam as-is if enabled, or produce an empty hypothesis if disabled.
+  Default ``true``.
 * ``recombination-mode`` (``off``/``sum``/``viterbi``): whether hypotheses that reach the same label scorer
   state get recombined into one instead of surviving the beam separately, and how their scores are combined if
   so. ``sum`` also requires the same output token history and merges scores via log-sum-exp. ``viterbi`` ignores
@@ -415,8 +416,8 @@ Order of operations for one time-synchronous decoding step, assuming two label s
    #. Extend each active hypothesis with blank. Add the ``L_2`` score contribution to these blank extensions,
       add the results to this timestep's pool of finished hypotheses, and recombine equivalent ones (unless
       ``recombination-mode = off``).
-   #. Extend each active hypothesis with every non-blank vocabulary token and prune the results with
-      score-threshold ``s_1`` and max-beam-size ``b_1``.
+   #. Extend each active hypothesis with every non-blank vocabulary token (excluding sentence-end) and prune the
+      results with score-threshold ``s_1`` and max-beam-size ``b_1``.
    #. Add the ``L_2`` score contribution to the surviving non-blank extensions and prune them with
       score-threshold ``s_2``.
    #. Prune the surviving extensions with max-beam-size ``b_2`` (also dropping any that could no longer beat the

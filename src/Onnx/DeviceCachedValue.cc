@@ -36,7 +36,7 @@ bool DeviceCachedValue::empty() const {
 }
 
 void DeviceCachedValue::set(Value&& value) {
-    verify(not value.isOnDevice());
+    require(not value.isOnDevice());
     host_     = std::move(value);
     uploaded_ = false;
 }
@@ -47,7 +47,7 @@ void DeviceCachedValue::clear() {
 }
 
 Core::Expected<Value> DeviceCachedValue::view(DeviceType deviceType, int deviceIndex) {
-    verify(not empty());
+    require(not empty());
     if (deviceType == DeviceType::CPU) {
         return host_.view();
     }

@@ -84,9 +84,11 @@ protected:
         Recording*              curRecording_;
 
         CustomCorpusGuide(SegmentOrderingVisitor* parent, Corpus* rootCorpus);
-        ~CustomCorpusGuide();
         void showSegment(Segment* segment);
         void showSegmentByName(const std::string& segmentName);
+        // Leave the open recording and corpora. Call this after the segment loop, not from a destructor:
+        // the leave callbacks may throw (e.g. Python exceptions from LibRASR visitors).
+        void finish();
     };
 
     typedef Core::StringHashMap<Segment*>            SegmentMap;

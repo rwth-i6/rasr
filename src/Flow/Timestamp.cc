@@ -21,6 +21,11 @@ Timestamp::Timestamp(const Datatype* dt)
           start_(0),
           end_(0) {}
 
+Timestamp::Timestamp(const Datatype* dt, Time start, Time end)
+        : Data(dt),
+          start_(start),
+          end_(end) {}
+
 Timestamp::Timestamp(Time start, Time end)
         : Data(type()),
           start_(start),

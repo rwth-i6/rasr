@@ -685,11 +685,17 @@ void Network::reset() {
     for (std::vector<Port>::iterator inputPort = inputs_.begin();
          inputPort != inputs_.end(); ++inputPort) {
         inputPort->node()->eraseOutputAttributes();
-        inputPort->link()->clear();
+        // an input that no node reads from has no link
+        if (inputPort->link()) {
+            inputPort->link()->clear();
+        }
     }
     for (std::vector<Port>::iterator outputPort = outputs_.begin();
          outputPort != outputs_.end(); ++outputPort) {
-        configureOutputPort(*outputPort);
+        // an output that no node writes to is not connected, and configureOutputPort requires a connected one
+        if (outputPort->linkConnected()) {
+            configureOutputPort(*outputPort);
+        }
     }
 }
 

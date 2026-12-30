@@ -19,6 +19,7 @@
 
 #include <Core/Hash.hh>
 #include <Core/XmlBuilder.hh>
+#include <unordered_set>
 #include "Lexicon.hh"
 
 namespace Bliss {
@@ -105,8 +106,8 @@ public:
 class LexiconParser {
 public:
     virtual ~LexiconParser() {}
-    virtual bool     parseFile(const std::string& filename) = 0;
-    virtual Lexicon* lexicon() const                        = 0;
+    virtual Core::Status parseFile(const std::string& filename) = 0;
+    virtual Lexicon*     lexicon() const                        = 0;
 };
 
 /**
@@ -128,8 +129,8 @@ private:
 
 public:
     XmlLexiconParser(const Core::Configuration& c, Lexicon*);
-    bool     parseFile(const std::string& filename) override;
-    Lexicon* lexicon() const override {
+    Core::Status parseFile(const std::string& filename) override;
+    Lexicon*     lexicon() const override {
         return lexicon_;
     }
 };
@@ -137,7 +138,11 @@ public:
 struct XmlLexiconFormat : public Core::FormatSet::Format<Lexicon> {
     bool read(const std::string& filename, Lexicon& lexicon) const override {
         XmlLexiconParser parser(lexicon.getConfiguration(), &lexicon);
-        return parser.parseFile(filename);
+        Core::Status     status = parser.parseFile(filename);
+        if (!status.ok()) {
+            lexicon.error("%s", status.message().c_str());
+        }
+        return status.ok();
     }
 
     bool write(const std::string& filename, Lexicon const& lexicon) const override {
@@ -152,15 +157,27 @@ struct XmlLexiconFormat : public Core::FormatSet::Format<Lexicon> {
  */
 class VocabTextLexiconParser : public LexiconParser {
 private:
-    Core::Ref<Lexicon>          lexicon_;
-    Core::Ref<PhonemeInventory> phonemeInventory_;
-    void                        createPhoneme(const std::string& line);
-    void                        createLemmata();
+    static const Core::ParameterString       paramSpecialLemmaBlank;
+    static const Core::ParameterString       paramSpecialLemmaSilence;
+    static const Core::ParameterString       paramSpecialLemmaUnknown;
+    static const Core::ParameterString       paramSpecialLemmaSentenceBegin;
+    static const Core::ParameterString       paramSpecialLemmaSentenceEnd;
+    static const Core::ParameterString       paramSpecialLemmaSentenceBoundary;
+    static const Core::ParameterStringVector paramEmptyEvalTokens;
+    static const Core::ParameterStringVector paramEmptySyntTokens;
+
+    Core::Ref<Lexicon>                               lexicon_;
+    Core::Ref<PhonemeInventory>                      phonemeInventory_;
+    std::vector<std::pair<std::string, std::string>> specialLemmas_;  // (special lemma name, token)
+    std::unordered_set<std::string>                  emptyEval_;
+    std::unordered_set<std::string>                  emptySynt_;
+    void                                             createPhoneme(const std::string& line);
+    Core::Status                                     createLemmata();
 
 public:
     VocabTextLexiconParser(Lexicon*);
-    bool     parseFile(const std::string& filename) override;
-    Lexicon* lexicon() const override {
+    Core::Status parseFile(const std::string& filename) override;
+    Lexicon*     lexicon() const override {
         return lexicon_.get();
     }
 };
@@ -168,7 +185,11 @@ public:
 struct VocabTextLexiconFormat : public Core::FormatSet::Format<Lexicon> {
     bool read(const std::string& filename, Lexicon& lexicon) const override {
         VocabTextLexiconParser parser(&lexicon);
-        return parser.parseFile(filename);
+        Core::Status           status = parser.parseFile(filename);
+        if (!status.ok()) {
+            lexicon.error("%s", status.message().c_str());
+        }
+        return status.ok();
     }
 
     bool write(const std::string& filename, Lexicon const& lexicon) const override {

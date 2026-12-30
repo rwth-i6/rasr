@@ -15,9 +15,10 @@
 #ifndef _CART_DECISION_TREE_HH
 #define _CART_DECISION_TREE_HH
 
+#include <memory>
+
 #include <Core/Assertions.hh>
 #include <Core/Component.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Core/Types.hh>
 #include <Core/XmlStream.hh>
 
@@ -51,7 +52,7 @@ typedef std::vector<Answer> AnswerList;
  *   </question>
  * </for-each-key>
  */
-class Question : public Core::ReferenceCounted {
+class Question {
 public:
     typedef PropertyMap::Index KeyIndex;
     typedef PropertyMap::Index ValueIndex;
@@ -83,8 +84,8 @@ public:
     void write(std::ostream& out, const Answer& a) const;
 };
 
-typedef Core::Ref<const Question> QuestionRef;
-typedef std::vector<QuestionRef>  QuestionRefList;
+typedef std::shared_ptr<const Question> QuestionRef;
+typedef std::vector<QuestionRef>        QuestionRefList;
 
 void write(std::ostream& out, const QuestionRefList& questionRefs);
 void writeXml(Core::XmlWriter& xml, const QuestionRefList& questionRefs);

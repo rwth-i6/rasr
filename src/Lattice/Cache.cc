@@ -18,7 +18,7 @@
 namespace Lattice {
 
 ConstWordLatticeRef cache(ConstWordLatticeRef l, u32 maxAge) {
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(l->wordBoundaries());
     for (size_t i = 0; i < l->nParts(); ++i) {
         result->setFsa(Fsa::cache(l->part(i), maxAge), l->name(i));

@@ -37,14 +37,14 @@ bool ScaleUpdate::setMap(const Core::Configuration& c) {
             c, scaleMap, "model-combination", "model", "name", "scale");
     parser.parseFile(filename.c_str());
 
-    ScaleMap* extendedMap = new ScaleMap;
+    auto extendedMap = std::make_shared<ScaleMap>();
     for (ScaleMap::const_iterator scale = scaleMap.begin(); scale != scaleMap.end(); ++scale) {
         std::string extendedKey = c.getSelection();
         if (!scale->first.empty())
             extendedKey = c.prepareResourceName(extendedKey, scale->first);
         (*extendedMap)[extendedKey] = scale->second;
     }
-    setMap(Core::Ref<const ScaleMap>(extendedMap));
+    setMap(extendedMap);
     return true;
 }
 

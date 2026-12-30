@@ -16,6 +16,7 @@
 #define _SEARCH_TYPES_HH
 
 #include <Core/Types.hh>
+#include <Math/Utilities.hh>
 
 namespace Search {
 
@@ -26,6 +27,13 @@ static constexpr TimeframeIndex InvalidTimeframeIndex = Core::Type<u32>::max;
 typedef u32                Index;
 typedef std::vector<Index> IndexVector;
 static const Index         noIndex = Core::Type<Index>::max;
+
+/*
+ * Whether a score is non-finite, i.e. infinite or at least the maximum representable score
+ */
+inline bool isInfinite(Score score) {
+    return Math::isinf(score) or score >= Core::Type<Score>::max;
+}
 
 }  // namespace Search
 

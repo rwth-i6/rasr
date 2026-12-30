@@ -216,8 +216,11 @@ void OnnxFeatureScorer::computeScoresInternal() {
 
         auto t_start = std::chrono::steady_clock::now();
 
-        std::vector<Value> output;
-        session_.run(std::move(inputs), output_names, output);
+        auto result = session_.run(std::move(inputs), output_names);
+        if (not result) {
+            criticalError() << result.error().message();
+        }
+        std::vector<Value> output = std::move(*result);
         output[0].get<>(0, *scores_);  // output scores
 
         // get new states

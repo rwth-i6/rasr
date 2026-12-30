@@ -70,7 +70,7 @@ template<class T>
 class MatrixMultiplicationNode : public Flow::StringExpressionNode {
 private:
     typedef Math::RefernceCountedMatrix<T> Matrix;
-    typedef Core::Ref<Matrix>              MatrixRef;
+    typedef std::shared_ptr<Matrix>        MatrixRef;
     typedef Core::StringHashMap<MatrixRef> MatrixCache;
 
 private:
@@ -310,7 +310,7 @@ typename MatrixMultiplicationNode<T>::MatrixRef MatrixMultiplicationNode<T>::loa
         error() << "Matrix filename is empty.";
     }
     else {
-        result = Core::ref(new Matrix());
+        result = std::make_shared<Matrix>();
         if (!Math::Module::instance().formats().read(filename, *result)) {
             error("Failed to read matrix from file '%s'.", filename.c_str());
             result.reset();

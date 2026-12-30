@@ -525,8 +525,8 @@ Core::Ref<const LatticeAdaptor> AdvancedTreeSearchManager::buildLatticeForTrace(
         warning("Cannot create word lattice.");
         // should not abort, as it can be fixed by incremental decoding
         // just create a dummy lattice with only an epsilon arc and correct length
-        Core::Ref<Lattice::StandardWordLattice> result(new Lattice::StandardWordLattice(lexicon_));
-        Core::Ref<Lattice::WordBoundaries>      wordBoundaries(new Lattice::WordBoundaries);
+        auto result         = std::make_shared<Lattice::StandardWordLattice>(lexicon_);
+        auto wordBoundaries = std::make_shared<Lattice::WordBoundaries>();
         wordBoundaries->set((Fsa::StateId) /* WARNING: this looses a few bits */ (long)result->initialState(), Lattice::WordBoundary(0));
         Fsa::State* finalState = result->newState();
         wordBoundaries->set(finalState->id(), Lattice::WordBoundary(time_));
@@ -536,9 +536,9 @@ Core::Ref<const LatticeAdaptor> AdvancedTreeSearchManager::buildLatticeForTrace(
         return Core::ref(new Lattice::WordLatticeAdaptor(result));
     }
 
-    Core::Ref<Lattice::StandardWordLattice> result(new Lattice::StandardWordLattice(lexicon_));
-    Core::Ref<Lattice::WordBoundaries>      wordBoundaries(new Lattice::WordBoundaries);
-    TsRef<Trace>                            initialTrace;
+    auto         result         = std::make_shared<Lattice::StandardWordLattice>(lexicon_);
+    auto         wordBoundaries = std::make_shared<Lattice::WordBoundaries>();
+    TsRef<Trace> initialTrace;
 
     std::unordered_map<const Trace*, Fsa::State*, Core::conversion<const Trace*, size_t>> state;
     state[trace.get()] = result->finalState();

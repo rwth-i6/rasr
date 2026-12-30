@@ -9,8 +9,11 @@
 #include <Math/FastMatrix.hh>
 #include <Math/FastVector.hh>
 
+#include "Device.hh"
+
 namespace Onnx {
 
+class DeviceCachedValue;
 class Session;
 
 enum class ValueType : int {
@@ -29,6 +32,7 @@ enum class ValueDataType : int {
     EMPTY = -1,
 
     FLOAT      = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+    UINT8      = ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8,
     INT8       = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8,
     UINT16     = ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16,
     INT16      = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16,
@@ -45,8 +49,16 @@ enum class ValueDataType : int {
     BFLOAT16   = ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16,
 };
 
+// Where the data of a tensor is (or should be) stored
+enum class MemoryLocation : int {
+    DEFAULT,  // decided by the callee, see `Session::run`
+    HOST,
+    DEVICE,  // CUDA device memory
+};
+
 class Value {
 public:
+    friend DeviceCachedValue;
     friend Session;
 
     template<typename... Args>
@@ -179,6 +191,36 @@ public:
     template<typename T>
     void save(std::string const& path) const;
 
+    /* -------------------- Memory location -------------------- */
+
+    // Whether the tensor data is in device memory (of any device other than the host)
+    bool isOnDevice() const;
+
+    // Whether the tensor data is in memory of the given device (for CPU: in host memory)
+    bool isOnDevice(DeviceType deviceType, int deviceIndex = 0) const;
+
+    // Copy of the tensor in host memory (a plain copy for host tensors)
+    Value toHost() const;
+
+    // Tensor over the same data (host or device memory) without copying it and without taking ownership
+    // This value must stay alive and unchanged as long as the view is used
+    Value view() const;
+
+    // Raw data pointer regardless of the memory location, i.e. a device pointer for tensors on the device
+    template<typename T>
+    T* rawData();
+
+    template<typename T>
+    T const* rawData() const;
+
+    /*
+     * Wrap existing memory of the given device as a tensor, without taking ownership.
+     * The memory must stay valid as long as the returned value is used (including session runs with it).
+     * To use it as a session input, pass the session's device (`Session::deviceType()` and `Session::deviceIndex()`).
+     */
+    template<typename T>
+    static Value wrapDeviceMemory(T* data, std::vector<int64_t> const& dim, DeviceType deviceType, int deviceIndex = 0);
+
 protected:
     Ort::Value value_;
 
@@ -186,6 +228,9 @@ protected:
 
     template<typename T>
     void copyFrom(Ort::Value const& v);
+
+    // Aborts with a clear message if the tensor data is in device memory
+    void requireOnHost() const;
 
     Ort::Value const* rawValue() const;
 };

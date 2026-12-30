@@ -50,23 +50,23 @@ public:
     virtual ~TransitionLabelScorer() = default;
 
     // No op
-    void signalNoMoreFeatures() override;
+    Core::Status signalNoMoreFeatures() override;
 
     // Return dummy-context
-    ScoringContextRef getInitialScoringContext() override;
+    Core::Expected<ScoringContextRef> getInitialScoringContext() override;
 
     // Return dummy-context
-    ScoringContextRef extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
+    Core::Expected<ScoringContextRef> extendedScoringContext(ScoringContextRef scoringContext, LabelIndex nextToken, TransitionType transitionType) override;
 
     // No op
-    void addInput(DataView const& input) override;
+    Core::Status addInput(DataView const& input) override;
 
 protected:
     // No op
     void resetInternal() override;
 
     // Return transition score based on transition type of the request
-    std::optional<ScoreAccessorRef> computeScoreAccessor(ScoringContextRef scoringContext) override;
+    Core::Expected<std::optional<ScoreAccessorRef>> computeScoreAccessor(ScoringContextRef scoringContext) override;
 
 private:
     Core::Ref<FixedTransitionScoreAccessor> transitionScoreAccessor_;

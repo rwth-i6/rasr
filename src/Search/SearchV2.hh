@@ -18,6 +18,7 @@
 #include <Am/AcousticModel.hh>
 #include <Bliss/CorpusDescription.hh>
 #include <Bliss/Lexicon.hh>
+#include <Core/Expected.hh>
 #include <Nn/LabelScorer/LabelScorer.hh>
 #include <Nn/Types.hh>
 #include <Search/LatticeAdaptor.hh>
@@ -46,6 +47,9 @@ namespace Search {
  *  7. Call `finishSegment` to signal that all features have been passed and finalize the search with all the segment features.
  *  8. Retrieve the final result via `getCurrentBestTraceback` or `getCurrentBestWordLattice`.
  *  9. Continue again at step 3.
+ *
+ * Methods that may run a model return a `Core::Status` or a `Core::Expected`. After an error, the current segment can't be
+ * continued.
  */
 class SearchAlgorithmV2 : public virtual Core::Component {
 public:
@@ -66,16 +70,16 @@ public:
 
     // Signal the beginning of a new audio segment.
     // Cleans up buffers, hypotheses, flags etc. from the previous segment recognition.
-    virtual void enterSegment(Bliss::SpeechSegment const* = nullptr) = 0;
+    virtual Core::Status enterSegment(Bliss::SpeechSegment const* = nullptr) = 0;
 
     // Signal that all features of the current segment have been passed.
-    virtual void finishSegment() = 0;
+    virtual Core::Status finishSegment() = 0;
 
     // Pass a single feature vector.
-    virtual void putFeature(Nn::DataView const& feature) = 0;
+    virtual Core::Status putFeature(Nn::DataView const& feature) = 0;
 
     // Pass feature vectors for multiple time steps.
-    virtual void putFeatures(Nn::DataView const& features, size_t nTimesteps) = 0;
+    virtual Core::Status putFeatures(Nn::DataView const& features, size_t nTimesteps) = 0;
 
     // Return the current best traceback of TracebackItem. May contain unstable results.
     virtual Core::Ref<const Traceback> getCurrentBestTraceback() const = 0;
@@ -89,17 +93,32 @@ public:
     // Return common prefix of all active traces.
     virtual Core::Ref<const LatticeTrace> getCommonPrefix() const = 0;
 
-    // Try to decode one more step. Return bool indicates whether a step could be made.
-    virtual bool decodeStep() = 0;
-
-    // Decode as much as possible given the currently available features. Return number of successfull steps.
-    virtual unsigned decodeManySteps() {
-        unsigned count = 0u;
-        while (decodeStep()) {
-            count++;
+    // Drop the history before `trace` to keep it bounded in long segments. `trace` must be a common prefix of all
+    // current hypotheses, e.g. the result of `getCommonPrefix`. Afterwards, tracebacks and word lattices of the current
+    // segment start at `trace`: lattices lose the alternatives recombined before the cut, and lattices converted to Flf
+    // (e.g. for n-best lists) have their times shifted by the time of `trace`. Does nothing if `trace` is empty.
+    // Searches whose hypotheses carry recombination siblings override this to also drop the siblings from their
+    // hypotheses back to `trace` (see `cutHistoryBefore`), otherwise the history stays reachable through them.
+    virtual void cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+        if (not trace) {
+            return;
         }
+        // The traces belong to the search, which only hands them out as const
+        auto& cutTrace = const_cast<LatticeTrace&>(*trace);
+        cutTrace.predecessor.reset();
+        cutTrace.sibling.reset();
+    }
 
-        return count;
+    // Try to decode one more step. Returns whether a step could be made.
+    virtual Core::Expected<bool> decodeStep() = 0;
+
+    // Decode as much as possible given the currently available features. Returns the number of successful steps.
+    virtual Core::Expected<unsigned> decodeManySteps() {
+        unsigned numSteps = 0u;
+        while (TRY(decodeStep())) {
+            ++numSteps;
+        }
+        return numSteps;
     }
 };
 

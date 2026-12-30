@@ -15,10 +15,11 @@
 #ifndef _CART_EXAMPLE_HH
 #define _CART_EXAMPLE_HH
 
+#include <memory>
+
 #include <Core/Assertions.hh>
 #include <Core/Component.hh>
 #include <Core/Parameter.hh>
-#include <Core/ReferenceCounting.hh>
 #include <Core/Types.hh>
 #include <Core/Vector.hh>
 #include <Core/XmlStream.hh>
@@ -454,7 +455,7 @@ public:
  * to compute the score of an example/ a collection
  * of examples.
  */
-class Example : public Core::ReferenceCounted {
+class Example {
 public:
     Properties* properties;
     FloatBox*   values;
@@ -477,9 +478,9 @@ public:
     void write(std::ostream& os) const;
     void writeXml(Core::XmlWriter& os) const;
 };
-typedef Core::Ref<Example>           ExampleRef;
-typedef Core::Ref<const Example>     ConstExampleRef;
-typedef std::vector<ConstExampleRef> ConstExampleRefList;
+typedef std::shared_ptr<Example>       ExampleRef;
+typedef std::shared_ptr<const Example> ConstExampleRef;
+typedef std::vector<ConstExampleRef>   ConstExampleRefList;
 
 // ============================================================================
 

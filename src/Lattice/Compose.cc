@@ -24,7 +24,7 @@ ConstWordLatticeRef composeMatching(
         Fsa::ConstAutomatonRef left,
         ConstWordLatticeRef    right,
         bool                   reportUnknowns) {
-    Core::Ref<WordLattice> wordLattice(new WordLattice);
+    auto                   wordLattice = std::make_shared<WordLattice>();
     Fsa::ConstAutomatonRef composed;
     for (size_t i = 0; i < right->nParts(); ++i) {
         composed = Fsa::composeMatching(
@@ -35,7 +35,7 @@ ConstWordLatticeRef composeMatching(
         wordLattice->setFsa(f, right->name(i));
     }
     if (right->wordBoundaries()) {
-        wordLattice->setWordBoundaries(Core::ref(new WordBoundaries));
+        wordLattice->setWordBoundaries(std::make_shared<WordBoundaries>());
         return resolveMorphism(
                 wordLattice,
                 right->wordBoundaries(),
@@ -50,7 +50,7 @@ ConstWordLatticeRef composeMatching(
         ConstWordLatticeRef    left,
         Fsa::ConstAutomatonRef right,
         bool                   reportUnknowns) {
-    Core::Ref<WordLattice> wordLattice(new WordLattice);
+    auto                   wordLattice = std::make_shared<WordLattice>();
     Fsa::ConstAutomatonRef composed;
     for (size_t i = 0; i < left->nParts(); ++i) {
         composed = Fsa::composeMatching(
@@ -61,7 +61,7 @@ ConstWordLatticeRef composeMatching(
         wordLattice->setFsa(f, left->name(i));
     }
     if (left->wordBoundaries()) {
-        wordLattice->setWordBoundaries(Core::ref(new WordBoundaries));
+        wordLattice->setWordBoundaries(std::make_shared<WordBoundaries>());
         return resolveMorphism(
                 wordLattice,
                 left->wordBoundaries(),
@@ -77,8 +77,8 @@ ConstWordLatticeRef composeLm(
         Core::Ref<const Lm::ScaledLanguageModel> right,
         f32                                      pronunciationScale) {
     require(left->wordBoundaries());
-    Core::Ref<WordLattice> wordLattice(new WordLattice);
-    wordLattice->setWordBoundaries(Core::ref(new WordBoundaries));
+    auto wordLattice = std::make_shared<WordLattice>();
+    wordLattice->setWordBoundaries(std::make_shared<WordBoundaries>());
     if (left->nParts() == 0)
         return wordLattice;
     Core::Ref<const Lm::ComposeAutomaton> compose =

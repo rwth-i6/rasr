@@ -112,7 +112,7 @@ void MinimumBayesRiskSearchNode::processWordLattice(Lattice::ConstWordLatticeRef
     }
     search_->performSearch(fsa);
 
-    Core::Ref<Lattice::WordLattice> result(new Lattice::WordLattice);
+    auto result = std::make_shared<Lattice::WordLattice>();
     result->setFsa(search_->getBestAutomaton(), Lattice::WordLattice::totalFsa);
     Precursor::processWordLattice(result, s);
 }

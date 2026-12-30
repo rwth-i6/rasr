@@ -20,7 +20,7 @@ namespace Lattice {
 ConstWordLatticeRef staticCopy(ConstWordLatticeRef             l,
                                const std::vector<std::string>& names) {
     require(names.size() == l->nParts());
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(l->wordBoundaries());
     for (size_t i = 0; i < l->nParts(); ++i) {
         result->setFsa(Fsa::staticCopy(l->part(i)), names[i]);

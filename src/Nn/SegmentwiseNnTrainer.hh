@@ -178,9 +178,9 @@ protected:
                                            T&                           objectiveFunction,
                                            bool                         objectiveFunctionOnly) = 0;
     // pass over lattice and collect statistics (depth first search)
-    virtual void accumulateStatisticsOnLattice(Fsa::ConstAutomatonRef                   posterior,
-                                               Core::Ref<const Lattice::WordBoundaries> wb,
-                                               Mm::Weight                               factor);
+    virtual void accumulateStatisticsOnLattice(Fsa::ConstAutomatonRef                         posterior,
+                                               std::shared_ptr<const Lattice::WordBoundaries> wb,
+                                               Mm::Weight                                     factor);
 
     // create lattice accumulator (which passes over lattice)
     virtual NnAccumulator* createAccumulator(Mm::Weight factor, Mm::Weight weightThreshold) const;

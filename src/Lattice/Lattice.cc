@@ -167,8 +167,8 @@ private:
 
 public:
     MaximumTimeDfsState(
-            Fsa::ConstAutomatonRef          fsa,
-            Core::Ref<const WordBoundaries> wordBoundaries)
+            Fsa::ConstAutomatonRef                fsa,
+            std::shared_ptr<const WordBoundaries> wordBoundaries)
             : maxTime_(0) {
         fsa_            = fsa;
         wordBoundaries_ = wordBoundaries;
@@ -224,7 +224,7 @@ StandardWordLattice::StandardWordLattice(Core::Ref<const Bliss::Lexicon> lexicon
     fsas_.push_back(acoustic_);
     fsas_.push_back(lm_);
 
-    wordBoundaries_ = Core::ref(new WordBoundaries);
+    wordBoundaries_ = std::make_shared<WordBoundaries>();
 
     initialState_ = acoustic_->newState();
     acoustic_->setInitialStateId(initialState_->id());
@@ -319,11 +319,11 @@ private:
     /**
      * Word boundaries of input word lattice.
      */
-    Core::Ref<const WordBoundaries> wordBoundaries_;
+    std::shared_ptr<const WordBoundaries> wordBoundaries_;
     /**
      * Word boundaries of time conditioned word lattice.
      */
-    mutable Core::Ref<WordBoundaries> timeConditionedWordBoundaries_;
+    mutable std::shared_ptr<WordBoundaries> timeConditionedWordBoundaries_;
 
     struct ByInputAndTarget {
         bool operator()(const Fsa::Arc& a, const Fsa::Arc& b) const {
@@ -392,7 +392,7 @@ public:
     virtual size_t getMemoryUsed() const {
         return Fsa::SlaveAutomaton::fsa_->getMemoryUsed() + states_.getMemoryUsed() + stateMap_.getMemoryUsed();
     }
-    Core::Ref<const WordBoundaries> wordBoundaries() const {
+    std::shared_ptr<const WordBoundaries> wordBoundaries() const {
         return timeConditionedWordBoundaries_;
     }
 };

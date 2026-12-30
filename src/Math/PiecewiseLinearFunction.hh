@@ -22,8 +22,8 @@ namespace Math {
 
 class PiecewiseLinearFunction : public UnaryAnalyticFunction {
 private:
-    Core::Ref<PiecewiseConstantFunction> a_;
-    Core::Ref<PiecewiseConstantFunction> b_;
+    std::shared_ptr<PiecewiseConstantFunction> a_;
+    std::shared_ptr<PiecewiseConstantFunction> b_;
 
 private:
     void append(Argument limit, Argument a, Argument b);

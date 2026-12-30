@@ -23,7 +23,7 @@ namespace Speech {
 
 /** Text Dependent Lda Estimator */
 class TextDependentScatterMatricesEstimator : public AcousticModelTrainer {
-    typedef Core::Ref<Signal::ScatterMatricesEstimator> EstimatorRef;
+    typedef std::shared_ptr<Signal::ScatterMatricesEstimator> EstimatorRef;
 
 protected:
     EstimatorRef estimator_;
@@ -40,7 +40,7 @@ protected:
 
 public:
     TextDependentScatterMatricesEstimator(const Core::Configuration&);
-    TextDependentScatterMatricesEstimator(const Core::Configuration&, Core::Ref<Signal::ScatterMatricesEstimator>);
+    TextDependentScatterMatricesEstimator(const Core::Configuration&, std::shared_ptr<Signal::ScatterMatricesEstimator>);
     virtual ~TextDependentScatterMatricesEstimator() {}
 
     EstimatorRef getEstimator() const {
@@ -50,7 +50,7 @@ public:
 
 /** Text Independent Lda Estimator */
 class TextIndependentScatterMatricesEstimator : public LabeledFeatureProcessor {
-    typedef Core::Ref<Signal::ScatterMatricesEstimator> EstimatorRef;
+    typedef std::shared_ptr<Signal::ScatterMatricesEstimator> EstimatorRef;
 
 protected:
     EstimatorRef estimator_;
@@ -73,7 +73,7 @@ protected:
 
 public:
     TextIndependentScatterMatricesEstimator(const Core::Configuration& configuration);
-    TextIndependentScatterMatricesEstimator(const Core::Configuration& configuration, Core::Ref<Signal::ScatterMatricesEstimator>);
+    TextIndependentScatterMatricesEstimator(const Core::Configuration& configuration, std::shared_ptr<Signal::ScatterMatricesEstimator>);
     virtual ~TextIndependentScatterMatricesEstimator() {}
 
     EstimatorRef getEstimator() const {

@@ -28,7 +28,7 @@ ConstWordLatticeRef transpose(ConstWordLatticeRef l, bool progress, WordBoundary
             if (!final.valid()) {
                 final = l->wordBoundaries()->getFinalWordBoundary();
             }
-            Core::Ref<WordBoundaries> wordBoundaries(new WordBoundaries(*(l->wordBoundaries())));
+            auto wordBoundaries = std::make_shared<WordBoundaries>(*(l->wordBoundaries()));
             wordBoundaries->set(transposed->initialStateId(), final);
             result = new WordLattice();
             result->setWordBoundaries(wordBoundaries);
@@ -47,11 +47,11 @@ ConstWordLatticeRef unite(ConstWordLatticeRef l1, ConstWordLatticeRef l2) {
 
 ConstWordLatticeRef unite(const Core::Vector<ConstWordLatticeRef>& lattices) {
     if (lattices.size() > 0) {
-        bool                                          hasWordBoundaries = true;
-        const u32                                     nParts            = lattices.front()->nParts();
-        Core::Vector<Core::Ref<const WordBoundaries>> wordBoundaries(lattices.size());
-        Core::Vector<Fsa::ConstMappingRef>            morphisms(lattices.size());
-        Core::Ref<WordLattice>                        result(new WordLattice());
+        bool                                                hasWordBoundaries = true;
+        const u32                                           nParts            = lattices.front()->nParts();
+        Core::Vector<std::shared_ptr<const WordBoundaries>> wordBoundaries(lattices.size());
+        Core::Vector<Fsa::ConstMappingRef>                  morphisms(lattices.size());
+        auto                                                result = std::make_shared<WordLattice>();
         for (size_t i = 0; i < nParts; ++i) {
             Core::Vector<Fsa::ConstAutomatonRef> tmp(lattices.size());
             const std::string                    latticeName = lattices.front()->name(i);
@@ -71,7 +71,7 @@ ConstWordLatticeRef unite(const Core::Vector<ConstWordLatticeRef>& lattices) {
             }
         }
         if (hasWordBoundaries) {
-            result->setWordBoundaries(Core::ref(new WordBoundaries()));
+            result->setWordBoundaries(std::make_shared<WordBoundaries>());
             return resolveNaryMorphism(result, wordBoundaries, morphisms);
         }
         else {

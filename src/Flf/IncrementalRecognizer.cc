@@ -1427,10 +1427,10 @@ protected:
         handler->setLexicon(Lexicon::us());
         if (la->empty())
             return ConstLatticeRef();
-        ::Lattice::ConstWordLatticeRef             lattice    = la->wordLattice(handler);
-        Core::Ref<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
-        Fsa::ConstAutomatonRef                     amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
-        Fsa::ConstAutomatonRef                     lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
+        ::Lattice::ConstWordLatticeRef                   lattice    = la->wordLattice(handler);
+        std::shared_ptr<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
+        Fsa::ConstAutomatonRef                           amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
+        Fsa::ConstAutomatonRef                           lmFsa      = lattice->part(::Lattice::WordLattice::lmFsa);
         require_(Fsa::isAcyclic(amFsa) && Fsa::isAcyclic(lmFsa));
 
         StaticBoundariesRef b = StaticBoundariesRef(new StaticBoundaries);
@@ -1774,11 +1774,11 @@ public:
 
         Speech::TimeframeIndex startTime;
         {
-            Flf::LatticeHandler*                       handler    = Module::instance().createLatticeHandler(config);
-            ::Lattice::ConstWordLatticeRef             lattice    = la->wordLattice(handler);
-            Core::Ref<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
-            Fsa::ConstAutomatonRef                     amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
-            startTime                                             = (*boundaries)[amFsa->initialStateId()].time();
+            Flf::LatticeHandler*                             handler    = Module::instance().createLatticeHandler(config);
+            ::Lattice::ConstWordLatticeRef                   lattice    = la->wordLattice(handler);
+            std::shared_ptr<const ::Lattice::WordBoundaries> boundaries = lattice->wordBoundaries();
+            Fsa::ConstAutomatonRef                           amFsa      = lattice->part(::Lattice::WordLattice::acousticFsa);
+            startTime                                                   = (*boundaries)[amFsa->initialStateId()].time();
         }
 
         ConstLatticeRef partialLattice = buildLattice(la, true);

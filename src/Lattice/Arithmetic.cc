@@ -36,7 +36,7 @@ ConstWordLatticeRef multiply(ConstWordLatticeRef l, Fsa::Weight value) {
 ConstWordLatticeRef multiply(ConstWordLatticeRef lattice, const std::vector<Fsa::Weight>& values) {
     require(lattice->nParts() == values.size());
     if (lattice) {
-        Core::Ref<WordLattice> l(new WordLattice);
+        auto l = std::make_shared<WordLattice>();
         l->setWordBoundaries(lattice->wordBoundaries());
         for (u32 i = 0; i < lattice->nParts(); ++i) {
             l->setFsa(Fsa::multiply(lattice->part(i), values[i]), lattice->name(i));
@@ -107,7 +107,7 @@ ConstWordLatticeRef linearCombination(
 ConstWordLatticeRef linearCombination(
         ConstWordLatticeRef                                  lattice,
         const Core::StringHashMap<std::vector<Fsa::Weight>>& outputs) {
-    Core::Ref<WordLattice> result(new WordLattice);
+    auto result = std::make_shared<WordLattice>();
     result->setWordBoundaries(lattice->wordBoundaries());
     Core::StringHashMap<std::vector<Fsa::Weight>>::const_iterator it = outputs.begin();
     for (; it != outputs.end(); ++it) {

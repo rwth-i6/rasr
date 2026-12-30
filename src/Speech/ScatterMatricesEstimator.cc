@@ -21,11 +21,11 @@ using namespace Speech;
 TextDependentScatterMatricesEstimator::TextDependentScatterMatricesEstimator(const Core::Configuration& c)
         : Component(c),
           AcousticModelTrainer(c, Am::AcousticModel::noEmissions | Am::AcousticModel::noStateTransition),
-          estimator_(new Signal::ScatterMatricesEstimator(c)) {
+          estimator_(std::make_shared<Signal::ScatterMatricesEstimator>(c)) {
     estimator_->setNumberOfClasses(acousticModel()->nEmissions());
 }
 
-TextDependentScatterMatricesEstimator::TextDependentScatterMatricesEstimator(const Core::Configuration& c, Core::Ref<Signal::ScatterMatricesEstimator> estimator)
+TextDependentScatterMatricesEstimator::TextDependentScatterMatricesEstimator(const Core::Configuration& c, std::shared_ptr<Signal::ScatterMatricesEstimator> estimator)
         : Component(c),
           AcousticModelTrainer(c, Am::AcousticModel::noEmissions | Am::AcousticModel::noStateTransition),
           estimator_(estimator) {
@@ -43,9 +43,9 @@ void TextDependentScatterMatricesEstimator::setFeatureDescription(const Mm::Feat
 TextIndependentScatterMatricesEstimator::TextIndependentScatterMatricesEstimator(const Core::Configuration& c)
         : Component(c),
           LabeledFeatureProcessor(c),
-          estimator_(new Signal::ScatterMatricesEstimator(c)) {}
+          estimator_(std::make_shared<Signal::ScatterMatricesEstimator>(c)) {}
 
-TextIndependentScatterMatricesEstimator::TextIndependentScatterMatricesEstimator(const Core::Configuration& c, Core::Ref<Signal::ScatterMatricesEstimator> estimator)
+TextIndependentScatterMatricesEstimator::TextIndependentScatterMatricesEstimator(const Core::Configuration& c, std::shared_ptr<Signal::ScatterMatricesEstimator> estimator)
         : Component(c),
           LabeledFeatureProcessor(c),
           estimator_(estimator) {}

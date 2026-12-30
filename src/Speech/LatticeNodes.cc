@@ -30,8 +30,8 @@ namespace Speech {
 
 class ToWordBoundariesDfs : public Fsa::DfsState {
 private:
-    Flf::ConstBoundariesRef            boundaries_;
-    Core::Ref<Lattice::WordBoundaries> wordBoundaries_;
+    Flf::ConstBoundariesRef                  boundaries_;
+    std::shared_ptr<Lattice::WordBoundaries> wordBoundaries_;
 
 public:
     ToWordBoundariesDfs(Fsa::ConstAutomatonRef f, Flf::ConstBoundariesRef boundaries)
@@ -46,15 +46,15 @@ public:
                 std::make_pair(transit.final, transit.initial));
         wordBoundaries_->set(s, wordBoundary);
     }
-    Core::Ref<const Lattice::WordBoundaries> getWordBoundaries() {
+    std::shared_ptr<const Lattice::WordBoundaries> getWordBoundaries() {
         dfs();
         return wordBoundaries_;
     }
 };
 
 Lattice::ConstWordLatticeRef toWordLattice(Flf::ConstLatticeRef l) {
-    Core::Ref<Lattice::WordLattice>     result(new Lattice::WordLattice);
-    std::vector<Fsa::ConstAutomatonRef> fsas = Flf::toFsaVector(l);
+    auto                                result = std::make_shared<Lattice::WordLattice>();
+    std::vector<Fsa::ConstAutomatonRef> fsas   = Flf::toFsaVector(l);
     require(!fsas.empty());
     ToWordBoundariesDfs s(fsas.front(), l->getBoundaries());
     result->setWordBoundaries(s.getWordBoundaries());
@@ -66,8 +66,8 @@ Lattice::ConstWordLatticeRef toWordLattice(Flf::ConstLatticeRef l) {
 
 class FromWordBoundariesDfs : public Fsa::DfsState {
 private:
-    Flf::StaticBoundaries*                   boundaries_;
-    Core::Ref<const Lattice::WordBoundaries> wordBoundaries_;
+    Flf::StaticBoundaries*                         boundaries_;
+    std::shared_ptr<const Lattice::WordBoundaries> wordBoundaries_;
 
 public:
     FromWordBoundariesDfs(Lattice::ConstWordLatticeRef lattice)

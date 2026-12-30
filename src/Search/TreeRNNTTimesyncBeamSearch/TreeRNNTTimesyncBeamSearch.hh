@@ -31,6 +31,7 @@
 #include <Search/PersistentStateTree.hh>
 #include <Search/SearchV2.hh>
 #include <Search/Traceback.hh>
+#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -48,6 +49,7 @@ public:
     static const Core::ParameterFloatVector paramScoreThresholds;
     static const Core::ParameterFloat       paramWordEndScoreThreshold;
     static const Core::ParameterInt         paramNumHistogramBins;
+    static const Core::ParameterBool        paramEnableHistogramPruning;
     static const Core::ParameterFloat       paramLengthNormScale;
     static const Core::ParameterInt         paramMaxLabelsPerFrame;
     static const Core::ParameterBool        paramSentenceEndFallBack;
@@ -64,17 +66,18 @@ public:
     Speech::ModelCombination::Mode requiredModelCombination() const override;
     Am::AcousticModel::Mode        requiredAcousticModel() const override;
     bool                           setModelCombination(Speech::ModelCombination const& modelCombination) override;
-    void                           enterSegment(Bliss::SpeechSegment const* = nullptr) override;
-    void                           finishSegment() override;
-    void                           putFeature(Nn::DataView const& feature) override;
-    void                           putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
+    Core::Status                   enterSegment(Bliss::SpeechSegment const* = nullptr) override;
+    Core::Status                   finishSegment() override;
+    Core::Status                   putFeature(Nn::DataView const& feature) override;
+    Core::Status                   putFeatures(Nn::DataView const& features, size_t nTimesteps) override;
 
     Core::Ref<const Traceback>      getCurrentBestTraceback() const override;
     Core::Ref<const LatticeAdaptor> getCurrentBestWordLattice() const override;
     Core::Ref<const LatticeTrace>   getCurrentBestLatticeTrace() const override;
     Core::Ref<const LatticeTrace>   getCommonPrefix() const override;
+    void                            cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) override;
 
-    bool decodeStep() override;
+    Core::Expected<bool> decodeStep() override;
 
 protected:
     /*
@@ -94,11 +97,12 @@ protected:
     };
 
     struct WordEndExtensionCandidate {
-        Bliss::LemmaPronunciation const* pron;            // Proposed lemma pronunciation
-        StateId                          rootState;       // Proposed root-state to transition to
-        Score                            score;           // Would-be total score of the full hypothesis after LM score contribution
-        Nn::TransitionType               transitionType;  // Type of transition toward `rootState`
-        size_t                           baseHypIndex;    // Index of base hypothesis
+        Bliss::LemmaPronunciation const* pron;             // Proposed lemma pronunciation
+        StateId                          rootState;        // Proposed root-state to transition to
+        Score                            score;            // Would-be total score of the full hypothesis after LM score contribution
+        Nn::TransitionType               transitionType;   // Type of transition toward `rootState`
+        size_t                           baseHypIndex;     // Index of base hypothesis
+        Lm::History                      lmPrefixHistory;  // LM history of the base hypothesis extended by all but the last syntactic token of `pron`
 
         bool operator<(WordEndExtensionCandidate const& other) const {
             return score < other.score;
@@ -146,6 +150,7 @@ private:
     std::vector<Score>  scoreThresholds_;
     Score               wordEndScoreThreshold_;
     Histogram           scoreHistogram_;
+    bool                histogramPruningEnabled_;
     float               lengthNormScale_;
     size_t              maxLabelsPerFrame_;
     Nn::LabelIndex      blankLabelIndex_;
@@ -171,6 +176,7 @@ private:
     Core::Ref<const Am::AcousticModel>      acousticModel_;
     Core::Ref<Lm::ScaledLanguageModel>      languageModel_;
     std::vector<LabelHypothesis>            beam_;
+    mutable CommonPrefixCache               commonPrefixCache_;
 
     std::vector<LabelHypothesis> innerHyps_;  // Hyps that are active at the current timestep, so which can still be extended
     std::vector<LabelHypothesis> outerHyps_;  // Hyps that are finished for this timestep are waiting for the next timestep (ended with blank)
@@ -225,6 +231,7 @@ private:
 
     size_t currentSearchStep_;
     bool   finishedSegment_;
+    bool   searchStepsOpen_;  // Whether the `search-steps` element of the current segment is open
 
     LabelHypothesis const& getBestHypothesis() const;
     LabelHypothesis const& getWorstHypothesis() const;
@@ -258,18 +265,18 @@ private:
      * Returns false if one of these label scorers can't score any of the needed contexts yet, e.g. because it
      * hasn't received enough input. Then the timestep has to be redone later.
      */
-    bool scoreAndPruneWithRemainingLabelScorers(bool countStatistics);
+    Core::Expected<bool> scoreAndPruneWithRemainingLabelScorers(bool countStatistics);
 
     /*
      * Append a new hypothesis to `hyps` for every extension in `extensions_` on top of its base hyp in `innerHyps_`
      */
-    void buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps);
+    Core::Status buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps);
 
     /*
      * Expand the hyps in `hyps` that are at a word end to word-end hypotheses by applying the language model,
      * prune them and append them to `hyps` (without recombination)
      */
-    void expandWordEnds(std::vector<LabelHypothesis>& hyps);
+    Core::Status expandWordEnds(std::vector<LabelHypothesis>& hyps);
 
     /*
      * Helper function for pruning to a given score-threshold/max-beam-size, approximated via
@@ -294,6 +301,16 @@ private:
     void closeStepStatistics();
 
     /*
+     * The `search-steps` element wraps the step statistics of one segment in the stepwise statistics channel.
+     * `closeSearchSteps` does nothing if the element isn't open.
+     */
+    void openSearchSteps();
+    void closeSearchSteps();
+
+    // A segment with a failed step can't be continued, so close its `search-steps` element. Returns `status`.
+    Core::Status closeSearchStepsOnError(Core::Status status);
+
+    /*
      * Log the per-step statistics and debug output for the current beam.
      */
     void logStepStatistics();
@@ -308,7 +325,7 @@ private:
      * If no such hypotheses exist, use sentence-end fallback or construct an empty hypothesis.
      * Score sentence-end with all label scorers and the LM for all final hypotheses.
      */
-    void finalizeHypotheses();
+    Core::Status finalizeHypotheses();
 
     /*
      * Apply maximum-stable-delay-pruning to beam_

@@ -706,12 +706,13 @@ the next word or blank in the same timestep. Right after leaving the blank lemma
 so a run of blank frames between words is one blank lemma in the result, which is treated as pause in maximum-stable-delay
 pruning. A word ends at the frame of its last label, the blank lemma one frame after its last blank.
 
-* ``max-beam-size``, ``score-threshold``, ``num-histogram-bins``, ``length-norm-scale``,
+* ``max-beam-size``, ``score-threshold``, ``num-histogram-bins``, ``enable-histogram-pruning``, ``length-norm-scale``,
   ``max-labels-per-timeframe``, ``recombination-mode``: same meaning as for
   ``lexiconfree-rnnt-timesync-beam-search`` above. In ``sum`` mode, recombined hypotheses additionally need the
   same word sequence, LM history and tree state.
 * ``max-word-end-beam-size``, ``word-end-score-threshold``: applied to the word-end hypotheses created in each
-  symbol step, otherwise same meaning as for ``tree-timesync-beam-search`` above.
+  symbol step, otherwise same meaning as for ``tree-timesync-beam-search`` above. ``enable-histogram-pruning`` also
+  applies to ``max-word-end-beam-size``.
 * ``sentence-end-fall-back``, ``cache-cleanup-interval``, ``maximum-stable-delay``,
   ``maximum-stable-delay-pruning-interval``, ``tree-builder-type``: same meaning as for
   ``tree-timesync-beam-search`` above. Sentence-end is scored at the end of the segment as there.

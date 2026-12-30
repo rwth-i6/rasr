@@ -28,7 +28,6 @@
 #include <Search/Helpers.hh>
 #include <Search/Module.hh>
 #include <Search/StableDelayPruning.hh>
-#include <Search/TracebackHelper.hh>
 
 namespace Search {
 
@@ -178,6 +177,11 @@ const Core::ParameterInt TreeRNNTTimesyncBeamSearch::paramNumHistogramBins(
         100,
         2);
 
+const Core::ParameterBool TreeRNNTTimesyncBeamSearch::paramEnableHistogramPruning(
+        "enable-histogram-pruning",
+        "Use histogram pruning for max-beam-size. If false, exactly the max-beam-size best hypotheses are kept.",
+        true);
+
 const Core::ParameterFloat TreeRNNTTimesyncBeamSearch::paramLengthNormScale(
         "length-norm-scale",
         "Exponent of length for the hypothesis length normalization. Scaled scores are computed as score / length^length_norm_scale.",
@@ -232,6 +236,7 @@ TreeRNNTTimesyncBeamSearch::TreeRNNTTimesyncBeamSearch(Core::Configuration const
           maxWordEndBeamSize_(paramMaxWordEndBeamSize(config)),
           wordEndScoreThreshold_(paramWordEndScoreThreshold(config)),
           scoreHistogram_(paramNumHistogramBins(config)),
+          histogramPruningEnabled_(paramEnableHistogramPruning(config)),
           lengthNormScale_(paramLengthNormScale(config)),
           maxLabelsPerFrame_(paramMaxLabelsPerFrame(config)),
           blankLabelIndex_(Nn::invalidLabelIndex),
@@ -267,7 +272,8 @@ TreeRNNTTimesyncBeamSearch::TreeRNNTTimesyncBeamSearch(Core::Configuration const
           numHypsAfterPruning_("num-hyps-after-pruning"),
           numActiveHyps_("num-active-hyps"),
           currentSearchStep_(0ul),
-          finishedSegment_(false) {
+          finishedSegment_(false),
+          searchStepsOpen_(false) {
     auto maxBeamSizes = paramMaxBeamSizes(config);
     maxBeamSizes_.insert(maxBeamSizes_.begin(), maxBeamSizes.begin(), maxBeamSizes.end());
 
@@ -383,7 +389,10 @@ bool TreeRNNTTimesyncBeamSearch::setModelCombination(Speech::ModelCombination co
     return true;
 }
 
-void TreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+Core::Status TreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segment) {
+    // A previous segment that failed or was never finished may have left its element open
+    closeSearchSteps();
+
     initializationTime_.reset();
     featureProcessingTime_.reset();
     recognitionTime_.reset();
@@ -418,11 +427,18 @@ void TreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segmen
         languageModel_->setSegment(segment);
     }
 
+    commonPrefixCache_.reset();
+
     // Reset beam to a single empty hypothesis
     beam_.clear();
     beam_.push_back(LabelHypothesis());
     for (auto& labelScorer : labelScorers_) {
-        beam_.front().scoringContexts.push_back(labelScorer->getInitialScoringContext());
+        auto initialContext = labelScorer->getInitialScoringContext();
+        if (not initialContext) {
+            initializationTime_.stop();
+            return initialContext.error();
+        }
+        beam_.front().scoringContexts.push_back(*initialContext);
     }
     beam_.front().currentState = network_->rootState;
     beam_.front().lmHistory    = languageModel_->startHistory();
@@ -433,42 +449,56 @@ void TreeRNNTTimesyncBeamSearch::enterSegment(Bliss::SpeechSegment const* segmen
 
     initializationTime_.stop();
 
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
-    }
+    openSearchSteps();
+    return Core::Status();
 }
 
-void TreeRNNTTimesyncBeamSearch::finishSegment() {
+Core::Status TreeRNNTTimesyncBeamSearch::finishSegment() {
     featureProcessingTime_.start();
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->signalNoMoreFeatures();
+        auto status = labelScorer->signalNoMoreFeatures();
+        if (not status.ok()) {
+            featureProcessingTime_.stop();
+            return closeSearchStepsOnError(status);
+        }
     }
     featureProcessingTime_.stop();
-    decodeManySteps();
+    auto numSteps = decodeManySteps();
+    if (not numSteps) {
+        return closeSearchStepsOnError(numSteps.error());
+    }
     finalizeTime_.start();
-    finalizeHypotheses();
+    auto status = finalizeHypotheses();
     finalizeTime_.stop();
+    if (not status.ok()) {
+        return closeSearchStepsOnError(status);
+    }
     finishedSegment_ = true;
-    if (stepwiseStatisticsChannel_.isOpen()) {
-        stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
-    }
+    closeSearchSteps();
     logStatistics();
+    return Core::Status();
 }
 
-void TreeRNNTTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
-    featureProcessingTime_.start();
+Core::Status TreeRNNTTimesyncBeamSearch::putFeature(Nn::DataView const& feature) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInput(feature);
+        auto status = labelScorer->addInput(feature);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
-void TreeRNNTTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
-    featureProcessingTime_.start();
+Core::Status TreeRNNTTimesyncBeamSearch::putFeatures(Nn::DataView const& features, size_t nTimesteps) {
+    Core::StopWatch::Scope timer(featureProcessingTime_);
     for (auto& labelScorer : labelScorers_) {
-        labelScorer->addInputs(features, nTimesteps);
+        auto status = labelScorer->addInputs(features, nTimesteps);
+        if (not status.ok()) {
+            return closeSearchStepsOnError(status);
+        }
     }
-    featureProcessingTime_.stop();
+    return Core::Status();
 }
 
 Core::Ref<const Traceback> TreeRNNTTimesyncBeamSearch::getCurrentBestTraceback() const {
@@ -502,15 +532,27 @@ Core::Ref<const LatticeTrace> TreeRNNTTimesyncBeamSearch::getCommonPrefix() cons
     }
 
     // The head trace of a hypothesis is its last word end, which is never replaced
-    RootTraceSearcher searcher(traces, true);
-    if (not searcher.rootTrace()) {
+    auto prefix = commonPrefixCache_.commonPrefix(traces, true);
+    if (not prefix) {
         warning("Common prefix of all traces is a sentinel value");
     }
 
-    return Core::Ref<const LatticeTrace>(searcher.rootTrace());
+    return prefix;
 }
 
-bool TreeRNNTTimesyncBeamSearch::decodeStep() {
+void TreeRNNTTimesyncBeamSearch::cutTracesBefore(Core::Ref<const LatticeTrace> const& trace) {
+    if (not trace) {
+        return;
+    }
+    std::vector<Core::Ref<LatticeTrace>> traces(beam_.size());
+    for (size_t hypIndex = 0ul; hypIndex < beam_.size(); ++hypIndex) {
+        traces[hypIndex] = beam_[hypIndex].trace;
+    }
+    // The traces belong to the search, which only hands them out as const
+    cutHistoryBefore(const_cast<LatticeTrace&>(*trace), traces);
+}
+
+Core::Expected<bool> TreeRNNTTimesyncBeamSearch::decodeStep() {
     if (finishedSegment_) {
         return false;
     }
@@ -522,15 +564,18 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
 
     recognitionTime_.start();
 
-    // Discard the partial work of this timestep if a label scorer can't score it yet. `beam_` stays intact,
+    // Discard the partial work of this timestep if a label scorer can't score it yet or failed. `beam_` stays intact,
     // so the timestep is redone from scratch once the label scorers have received more input
-    auto postponeTimestep = [this](bool symbolStepStatisticsOpen) {
+    auto postponeTimestep = [this](bool symbolStepStatisticsOpen, Core::Status status = Core::Status()) -> Core::Expected<bool> {
         if (symbolStepStatisticsOpen and stepwiseStatisticsChannel_.isOpen()) {
             stepwiseStatisticsChannel_ << Core::XmlClose("symbol-step-stats");
         }
         outerHyps_.clear();
         closeStepStatistics();
         recognitionTime_.stop();
+        if (not status.ok()) {
+            return std::unexpected(closeSearchStepsOnError(std::move(status)));
+        }
         return false;
     };
 
@@ -560,7 +605,11 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
         {
             Core::StopWatch::Scope scoreAndPruneTimer(scoreAndPruneExtensionsTimes_.front());
             Core::StopWatch::Scope scoringTimer(scoringTimes_.front());
-            scoreAccessors = labelScorers_.front()->getScoreAccessors(scoringContexts_);
+            auto                   result = labelScorers_.front()->getScoreAccessors(scoringContexts_);
+            if (not result) {
+                return postponeTimestep(false, result.error());
+            }
+            scoreAccessors = std::move(*result);
         }
 
         bool anyScored = std::any_of(scoreAccessors.begin(), scoreAccessors.end(),
@@ -592,19 +641,26 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
         }
 
         // Blank extensions are not pruned after the first label scorer, there is at most one per inner hyp
-        if (not scoreAndPruneWithRemainingLabelScorers(false)) {
-            return postponeTimestep(true);
+        auto scored = scoreAndPruneWithRemainingLabelScorers(false);
+        if (not scored or not *scored) {
+            return postponeTimestep(true, scored ? Core::Status() : scored.error());
         }
 
         buildNewBeamTime_.start();
         newBeam_.clear();
-        buildHypsFromExtensions(newBeam_);
+        auto status = buildHypsFromExtensions(newBeam_);
         buildNewBeamTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         // Hyps in the blank lemma also exit it to the root
         wordEndExpansionTime_.start();
-        expandWordEnds(newBeam_);
+        status = expandWordEnds(newBeam_);
         wordEndExpansionTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         outerHyps_.insert(outerHyps_.end(), std::make_move_iterator(newBeam_.begin()), std::make_move_iterator(newBeam_.end()));
 
@@ -649,8 +705,9 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
             stepwiseStatisticsChannel_ << Core::XmlFull("num-hyps-after-intermediate-pruning", extensions_.size()) + Core::XmlAttribute("scorer", 1);
         }
 
-        if (not scoreAndPruneWithRemainingLabelScorers(true)) {
-            return postponeTimestep(true);
+        scored = scoreAndPruneWithRemainingLabelScorers(true);
+        if (not scored or not *scored) {
+            return postponeTimestep(true, scored ? Core::Status() : scored.error());
         }
 
         // Prune extension candidates down to maxBeamSize based on the raw score
@@ -660,8 +717,11 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
 
         buildNewBeamTime_.start();
         newBeam_.clear();
-        buildHypsFromExtensions(newBeam_);
+        status = buildHypsFromExtensions(newBeam_);
         buildNewBeamTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         recombinationTime_.start();
         recombination(newBeam_);
@@ -669,8 +729,11 @@ bool TreeRNNTTimesyncBeamSearch::decodeStep() {
 
         // Word-end hyps can continue with the next word or blank in this timestep
         wordEndExpansionTime_.start();
-        expandWordEnds(newBeam_);
+        status = expandWordEnds(newBeam_);
         wordEndExpansionTime_.stop();
+        if (not status.ok()) {
+            return postponeTimestep(true, status);
+        }
 
         // If there are already more than maxBeamSize outer hyps,
         // remove all inner hyps with a score that is worse than the worst score of the max-beam-size best outer hyps
@@ -873,8 +936,8 @@ void TreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::
             continue;
         }
 
-        auto denseScores = (*scoreAccessor)->getDenseScores();
-        auto scoreTime   = (*scoreAccessor)->getTime();
+        auto scoreSpan = (*scoreAccessor)->getScores();
+        auto scoreTime = (*scoreAccessor)->getTime();
 
         for (size_t i = stateSuccessorsOffset_[hyp.currentState]; i < stateSuccessorsOffset_[hyp.currentState + 1]; ++i) {
             StateId        successorState = stateSuccessors_[i];
@@ -888,9 +951,7 @@ void TreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::
             auto  transitionType = inferTransitionType(hyp.currentToken, tokenIdx);
             Score extScore       = hyp.score;
             if (labelScorers_.front()->scoresTransition(transitionType)) {
-                extScore += (denseScores and tokenIdx < denseScores->size())
-                                    ? (*denseScores)[tokenIdx]
-                                    : (*scoreAccessor)->getScore(transitionType, tokenIdx);
+                extScore += Nn::lookupScore(scoreSpan, *scoreAccessor, transitionType, tokenIdx);
             }
 
             // Pre-prune based on score before creating extension instance and appending to list
@@ -910,7 +971,7 @@ void TreeRNNTTimesyncBeamSearch::createExtensions(std::vector<std::optional<Nn::
     }
 }
 
-bool TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool countStatistics) {
+Core::Expected<bool> TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool countStatistics) {
     for (size_t scorerIdx = 1ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
         Core::StopWatch::Scope scoreAndPruneTimer(scoreAndPruneExtensionsTimes_[scorerIdx]);
         auto const&            labelScorer = labelScorers_[scorerIdx];
@@ -928,7 +989,7 @@ bool TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool cou
         std::vector<std::optional<Nn::ScoreAccessorRef>> scoreAccessors;
         {
             Core::StopWatch::Scope scoringTimer(scoringTimes_[scorerIdx]);
-            scoreAccessors = labelScorer->getScoreAccessors(scoringContexts_);
+            scoreAccessors = TRY(labelScorer->getScoreAccessors(scoringContexts_));
         }
 
         // Without this check, all extensions would be pruned as unscorable below and the timestep would end
@@ -942,12 +1003,12 @@ bool TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool cou
         {
             Core::StopWatch::Scope readoutTimer(scoreReadoutTimes_[scorerIdx]);
 
-            std::vector<std::optional<Nn::DenseScoreSpan>> denseScoreSpans(scoreAccessors.size(), std::nullopt);
-            std::vector<Nn::TimeframeIndex>                scoreTimes(scoreAccessors.size(), 0);
+            std::vector<std::optional<Nn::ScoreSpan>> scoreSpans(scoreAccessors.size(), std::nullopt);
+            std::vector<Nn::TimeframeIndex>           scoreTimes(scoreAccessors.size(), 0);
             for (size_t accessorIdx = 0ul; accessorIdx < scoreAccessors.size(); ++accessorIdx) {
                 if (scoreAccessors[accessorIdx]) {
-                    denseScoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getDenseScores();
-                    scoreTimes[accessorIdx]      = (*scoreAccessors[accessorIdx])->getTime();
+                    scoreSpans[accessorIdx] = (*scoreAccessors[accessorIdx])->getScores();
+                    scoreTimes[accessorIdx] = (*scoreAccessors[accessorIdx])->getTime();
                 }
             }
 
@@ -964,10 +1025,8 @@ bool TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool cou
                     continue;
                 }
 
-                auto const& denseScores = denseScoreSpans[contextIdx];
-                ext.score += (denseScores and ext.nextToken < denseScores->size())
-                                     ? (*denseScores)[ext.nextToken]
-                                     : (*scoreAccessor)->getScore(ext.transitionType, ext.nextToken);
+                auto const& scoreSpan = scoreSpans[contextIdx];
+                ext.score += Nn::lookupScore(scoreSpan, *scoreAccessor, ext.transitionType, ext.nextToken);
                 ext.timeframe = std::max(ext.timeframe, scoreTimes[contextIdx]);
             }
         }
@@ -988,24 +1047,22 @@ bool TreeRNNTTimesyncBeamSearch::scoreAndPruneWithRemainingLabelScorers(bool cou
     return true;
 }
 
-void TreeRNNTTimesyncBeamSearch::buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps) {
+Core::Status TreeRNNTTimesyncBeamSearch::buildHypsFromExtensions(std::vector<LabelHypothesis>& hyps) {
     for (auto const& extension : extensions_) {
         auto const& baseHyp = innerHyps_[extension.baseHypIndex];
 
         std::vector<Nn::ScoringContextRef> newScoringContexts;
         newScoringContexts.reserve(labelScorers_.size());
         for (size_t scorerIdx = 0ul; scorerIdx < labelScorers_.size(); ++scorerIdx) {
-            newScoringContexts.push_back(labelScorers_[scorerIdx]->extendedScoringContext(
-                    baseHyp.scoringContexts[scorerIdx],
-                    extension.nextToken,
-                    extension.transitionType));
+            newScoringContexts.push_back(TRY(labelScorers_[scorerIdx]->extendedScoringContext(baseHyp.scoringContexts[scorerIdx], extension.nextToken, extension.transitionType)));
         }
 
         hyps.push_back({baseHyp, extension, newScoringContexts, lengthNormScale_});
     }
+    return Core::Status();
 }
 
-void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hyps) {
+Core::Status TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hyps) {
     wordEndExtensions_.clear();
 
     for (size_t hypIndex = 0ul; hypIndex < hyps.size(); ++hypIndex) {
@@ -1019,12 +1076,9 @@ void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hy
             auto const* lemmaPron = lexicon_->lemmaPronunciation(exit.pronunciation);
             auto const* lemma     = lemmaPron->lemma();
 
-            Score       lmScore = 0;
-            auto const& sts     = lemma->syntacticTokenSequence();
-            if (sts.size() != 0) {
-                require(sts.size() == 1);
-                lmScore = languageModel_->score(hyp.lmHistory, sts.front());
-            }
+            // The last token is only appended to the LM history after pruning
+            Lm::History lmPrefixHistory;
+            Score       lmScore = languageModel_->scoreTokenSequence(hyp.lmHistory, lemma->syntacticTokenSequence(), lmPrefixHistory);
 
             auto transitionType = lemma == blankLemma_ ? Nn::TransitionType::BLANK_EXIT : Nn::TransitionType::WORD_EXIT;
 
@@ -1035,7 +1089,7 @@ void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hy
                 }
                 auto& scoreAccessor = wordEndScoreAccessors_[scorerIdx];
                 if (not scoreAccessor) {
-                    auto fetched = labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx]);
+                    std::optional<Nn::ScoreAccessorRef> fetched = TRY(labelScorers_[scorerIdx]->getScoreAccessor(hyp.scoringContexts[scorerIdx]));
                     if (not fetched) {
                         continue;
                     }
@@ -1045,11 +1099,12 @@ void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hy
             }
 
             wordEndExtensions_.push_back({
-                    .pron           = lemmaPron,
-                    .rootState      = exit.transitState,
-                    .score          = hyp.score + lmScore + penalty,
-                    .transitionType = transitionType,
-                    .baseHypIndex   = hypIndex,
+                    .pron            = lemmaPron,
+                    .rootState       = exit.transitState,
+                    .score           = hyp.score + lmScore + penalty,
+                    .transitionType  = transitionType,
+                    .baseHypIndex    = hypIndex,
+                    .lmPrefixHistory = lmPrefixHistory,
             });
         }
     }
@@ -1058,11 +1113,13 @@ void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hy
 
     wordEndHypotheses_.clear();
     for (auto const& extension : wordEndExtensions_) {
-        auto const& baseHyp      = hyps[extension.baseHypIndex];
-        auto        newLmHistory = baseHyp.lmHistory;
+        auto const& baseHyp = hyps[extension.baseHypIndex];
+
+        // The preceding syntactic tokens have already been appended during scoring
+        auto        newLmHistory = extension.lmPrefixHistory;
         auto const& sts          = extension.pron->lemma()->syntacticTokenSequence();
         if (sts.size() != 0) {
-            newLmHistory = languageModel_->extendedHistory(newLmHistory, sts.front());
+            newLmHistory = languageModel_->extendedHistory(newLmHistory, sts[sts.size() - 1]);
         }
         wordEndHypotheses_.push_back({baseHyp, extension, newLmHistory, blankLemma_, lengthNormScale_});
     }
@@ -1075,6 +1132,7 @@ void TreeRNNTTimesyncBeamSearch::expandWordEnds(std::vector<LabelHypothesis>& hy
 
     numWordEndHyps_ += wordEndHypotheses_.size();
     hyps.insert(hyps.end(), wordEndHypotheses_.begin(), wordEndHypotheses_.end());
+    return Core::Status();
 }
 
 template<typename Element, typename ScoreFn>
@@ -1084,11 +1142,17 @@ void TreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& elements, Sc
             std::remove_if(
                     elements.begin(),
                     elements.end(),
-                    [](auto const& elem) { return Math::isinf(elem.score) or elem.score >= Core::Type<Score>::max; }),
+                    [](auto const& elem) { return isInfinite(elem.score); }),
             elements.end());
 
     if (elements.empty()) {
         return;
+    }
+
+    if (not histogramPruningEnabled_ and elements.size() > maxBeamSize) {
+        // Plain max beam size pruning: keep exactly the maxBeamSize best elements
+        std::nth_element(elements.begin(), elements.begin() + maxBeamSize, elements.end(), [&scoreFn](auto const& a, auto const& b) { return scoreFn(a) < scoreFn(b); });
+        elements.resize(maxBeamSize);
     }
 
     if (elements.size() <= maxBeamSize and relativeThreshold == Core::Type<Score>::max) {
@@ -1118,7 +1182,7 @@ void TreeRNNTTimesyncBeamSearch::scorePruning(std::vector<Element>& elements, Sc
         absoluteThreshold = lowerScore + relativeThreshold;
     }
 
-    // Prune by max beam size, approximated via a histogram instead of an exact nth_element
+    // Prune by max beam size, approximated via a histogram (unless enable-histogram-pruning is false, see above)
     if (elements.size() > maxBeamSize) {
         scoreHistogram_.clear();
         scoreHistogram_.setLimits(lowerScore, upperScore);
@@ -1253,6 +1317,28 @@ void TreeRNNTTimesyncBeamSearch::closeStepStatistics() {
     stepStatisticsOpen_ = false;
 }
 
+void TreeRNNTTimesyncBeamSearch::openSearchSteps() {
+    if (stepwiseStatisticsChannel_.isOpen()) {
+        stepwiseStatisticsChannel_ << Core::XmlOpen("search-steps");
+        searchStepsOpen_ = true;
+    }
+}
+
+void TreeRNNTTimesyncBeamSearch::closeSearchSteps() {
+    if (not searchStepsOpen_) {
+        return;
+    }
+    stepwiseStatisticsChannel_ << Core::XmlClose("search-steps");
+    searchStepsOpen_ = false;
+}
+
+Core::Status TreeRNNTTimesyncBeamSearch::closeSearchStepsOnError(Core::Status status) {
+    if (not status.ok()) {
+        closeSearchSteps();
+    }
+    return status;
+}
+
 void TreeRNNTTimesyncBeamSearch::logStepStatistics() {
     if (debugChannel_.isOpen()) {
         std::stringstream ss;
@@ -1304,7 +1390,7 @@ void TreeRNNTTimesyncBeamSearch::createSuccessorLookups() {
     stateExitsOffset_[numStates]      = stateExits_.size();
 }
 
-void TreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
+Core::Status TreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
     innerHyps_.clear();
     for (auto const& hyp : beam_) {
         if (network_->finalStates.contains(hyp.currentState)) {
@@ -1343,7 +1429,7 @@ void TreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
                 scoringContexts_.push_back(hyp.scoringContexts[scorerIdx]);
             }
 
-            auto scoreAccessors = labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_);
+            auto scoreAccessors = TRY(labelScorers_[scorerIdx]->getScoreAccessors(scoringContexts_));
             for (size_t extensionIdx = 0ul; extensionIdx < extensions_.size(); ++extensionIdx) {
                 auto const& scoreAccessor = scoreAccessors[extensionIdx];
                 if (not scoreAccessor) {
@@ -1406,6 +1492,7 @@ void TreeRNNTTimesyncBeamSearch::finalizeHypotheses() {
         ss << "\n";
         debugChannel_ << ss.str();
     }
+    return Core::Status();
 }
 
 void TreeRNNTTimesyncBeamSearch::maximumStableDelayPruning() {

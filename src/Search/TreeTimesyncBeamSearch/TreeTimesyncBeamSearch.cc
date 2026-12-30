@@ -416,6 +416,22 @@ bool TreeTimesyncBeamSearch::setModelCombination(Speech::ModelCombination const&
         useSilence_        = false;
     }
 
+    nonWordLabelIndices_.clear();
+    for (auto const* lemma : nonWordLemmas_) {
+        if (lemma->nPronunciations() == 0 or lemma->pronunciations().first->pronunciation()->length() == 0) {
+            warning() << "Nonword lemma \"" << lemma->symbol() << "\" has no pronunciation and is ignored for the nonword transition types";
+            continue;
+        }
+        auto const*             pron = lemma->pronunciations().first->pronunciation();
+        Am::Allophone           allo(acousticModel_->phonology()->allophone(*pron, 0),
+                                     Am::Allophone::isInitialPhone | Am::Allophone::isFinalPhone);
+        Am::AllophoneStateIndex alloStateIdx = acousticModel_->allophoneStateAlphabet()->index(&allo, 0);
+        nonWordLabelIndices_.push_back(acousticModel_->emissionIndex(alloStateIdx));
+    }
+    // Several nonword lemmas can share a label
+    std::sort(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end());
+    nonWordLabelIndices_.erase(std::unique(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end()), nonWordLabelIndices_.end());
+
     sentenceEndLemma_ = lexicon_->specialLemma("sentence-end");
     if (not sentenceEndLemma_) {
         sentenceEndLemma_ = lexicon_->specialLemma("sentence-boundary");
@@ -832,6 +848,9 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
     bool prevIsSilence = (useSilence_ and prevLabel == silenceLabelIndex_);
     bool nextIsSilence = (useSilence_ and nextLabel == silenceLabelIndex_);
 
+    bool prevIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), prevLabel);
+    bool nextIsNonWord = std::binary_search(nonWordLabelIndices_.begin(), nonWordLabelIndices_.end(), nextLabel);
+
     if (isSameState) {
         if (prevIsBlank) {
             return Nn::TransitionType::BLANK_LOOP;
@@ -840,7 +859,7 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
             return Nn::TransitionType::SILENCE_LOOP;
         }
         else if (collapseRepeatedLabels_) {
-            return Nn::TransitionType::LABEL_LOOP;
+            return prevIsNonWord ? Nn::TransitionType::NONWORD_LOOP : Nn::TransitionType::LABEL_LOOP;
         }
     }
 
@@ -851,6 +870,9 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
         else if (nextIsSilence) {
             return Nn::TransitionType::INITIAL_SILENCE;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::INITIAL_NONWORD;
+        }
         else {
             return Nn::TransitionType::INITIAL_LABEL;
         }
@@ -860,6 +882,9 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
         if (nextIsBlank) {
             return Nn::TransitionType::BLANK_LOOP;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::BLANK_TO_NONWORD;
+        }
         else {
             return Nn::TransitionType::BLANK_TO_LABEL;
         }
@@ -868,8 +893,25 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
         if (nextIsSilence) {
             return Nn::TransitionType::SILENCE_LOOP;
         }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::SILENCE_TO_NONWORD;
+        }
         else {
             return Nn::TransitionType::SILENCE_TO_LABEL;
+        }
+    }
+    else if (prevIsNonWord) {
+        if (nextIsBlank) {
+            return Nn::TransitionType::NONWORD_TO_BLANK;
+        }
+        else if (nextIsSilence) {
+            return Nn::TransitionType::NONWORD_TO_SILENCE;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::NONWORD_TO_NONWORD;
+        }
+        else {
+            return Nn::TransitionType::NONWORD_TO_LABEL;
         }
     }
     else {
@@ -878,6 +920,9 @@ Nn::TransitionType TreeTimesyncBeamSearch::inferTransitionType(Nn::LabelIndex pr
         }
         else if (nextIsSilence) {
             return Nn::TransitionType::LABEL_TO_SILENCE;
+        }
+        else if (nextIsNonWord) {
+            return Nn::TransitionType::LABEL_TO_NONWORD;
         }
         else {
             // Assume that we can only have a label-loop if the state in the search tree didn't change

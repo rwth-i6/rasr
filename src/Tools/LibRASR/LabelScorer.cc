@@ -106,7 +106,16 @@ void bindLabelScorer(py::module_& module) {
             .value("NONWORD_EXIT", Nn::TransitionType::NONWORD_EXIT)
             .value("SILENCE_EXIT", Nn::TransitionType::SILENCE_EXIT)
             .value("BLANK_EXIT", Nn::TransitionType::BLANK_EXIT)
-            .value("SENTENCE_END", Nn::TransitionType::SENTENCE_END);
+            .value("SENTENCE_END", Nn::TransitionType::SENTENCE_END)
+            .value("LABEL_TO_NONWORD", Nn::TransitionType::LABEL_TO_NONWORD)
+            .value("BLANK_TO_NONWORD", Nn::TransitionType::BLANK_TO_NONWORD)
+            .value("SILENCE_TO_NONWORD", Nn::TransitionType::SILENCE_TO_NONWORD)
+            .value("NONWORD_TO_LABEL", Nn::TransitionType::NONWORD_TO_LABEL)
+            .value("NONWORD_TO_BLANK", Nn::TransitionType::NONWORD_TO_BLANK)
+            .value("NONWORD_TO_SILENCE", Nn::TransitionType::NONWORD_TO_SILENCE)
+            .value("NONWORD_TO_NONWORD", Nn::TransitionType::NONWORD_TO_NONWORD)
+            .value("NONWORD_LOOP", Nn::TransitionType::NONWORD_LOOP)
+            .value("INITIAL_NONWORD", Nn::TransitionType::INITIAL_NONWORD);
 
     // Specify `Python::LabelScorer` as trampoline class and `Core::Ref<Nn::LabelScorer>` as holder type
     py::class_<Nn::LabelScorer, Python::PythonLabelScorer, Core::Ref<Nn::LabelScorer>> pyLabelScorer(

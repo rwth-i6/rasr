@@ -54,9 +54,36 @@ TransitionLabelScorer::TransitionLabelScorer(Core::Configuration const& config)
         : Core::Component(config),
           Precursor(config, TransitionPresetType::ALL),
           transitionScoreAccessor_(new FixedTransitionScoreAccessor()) {
+    // The nonword transitions default to the score of the corresponding label transition, so that nonwords are scored
+    // like labels unless configured otherwise
+    auto labelCounterpart = [](TransitionType transitionType) -> std::optional<TransitionType> {
+        switch (transitionType) {
+            case LABEL_TO_NONWORD:
+            case NONWORD_TO_LABEL:
+            case NONWORD_TO_NONWORD:
+                return LABEL_TO_LABEL;
+            case BLANK_TO_NONWORD:
+                return BLANK_TO_LABEL;
+            case SILENCE_TO_NONWORD:
+                return SILENCE_TO_LABEL;
+            case NONWORD_TO_BLANK:
+                return LABEL_TO_BLANK;
+            case NONWORD_TO_SILENCE:
+                return LABEL_TO_SILENCE;
+            case NONWORD_LOOP:
+                return LABEL_LOOP;
+            case INITIAL_NONWORD:
+                return INITIAL_LABEL;
+            default:
+                return std::nullopt;
+        }
+    };
+    // The label transitions come before the nonword transitions in `TransitionTypeArray`
     for (auto const& [stringIdentifier, enumValue] : TransitionTypeArray) {
-        auto paramName = std::string(stringIdentifier) + "-score";
-        transitionScoreAccessor_->setScore(enumValue, Core::ParameterFloat(paramName.c_str(), "", 0.0)(config));
+        auto  paramName    = std::string(stringIdentifier) + "-score";
+        auto  counterpart  = labelCounterpart(enumValue);
+        Score defaultScore = counterpart ? transitionScoreAccessor_->getScore(*counterpart) : 0.0;
+        transitionScoreAccessor_->setScore(enumValue, Core::ParameterFloat(paramName.c_str(), "", defaultScore)(config));
     }
 }
 

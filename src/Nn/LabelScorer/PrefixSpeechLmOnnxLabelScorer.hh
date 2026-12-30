@@ -16,6 +16,7 @@
 #ifndef PREFIX_SPEECH_LM_ONNX_LABEL_SCORER_HH
 #define PREFIX_SPEECH_LM_ONNX_LABEL_SCORER_HH
 
+#include <optional>
 #include <unordered_map>
 
 #include <Core/FIFOCache.hh>
@@ -30,6 +31,24 @@ class AbstractTokenizer;
 }  // namespace Tokenizer
 
 namespace Nn {
+
+/*
+ * Scores of only some labels, sorted by label: the top-k labels that the step model selects itself
+ * (`topk-scores` / `topk-indices` outputs)
+ */
+struct PrefixSpeechLmSparseScores {
+    std::vector<LabelIndex> labels;
+    std::vector<Score>      scores;
+};
+
+/*
+ * Scores of one scoring context: either the full distribution (initializer model, or step model without top-k
+ * outputs) or only the top-k labels selected by the step model
+ */
+struct PrefixSpeechLmCachedScores {
+    std::shared_ptr<std::vector<Score>>               dense;
+    std::shared_ptr<PrefixSpeechLmSparseScores const> sparse;
+};
 
 /*
  * Scoring context for prefix speech LMs.
@@ -50,7 +69,7 @@ struct PrefixSpeechLmScoringContext : public ScoringContext {
 
     // Set where the scores can't be recomputed: for the initial context, whose prefill inputs are freed afterwards,
     // and once the parent is cut
-    mutable std::shared_ptr<std::vector<Score>> scores;
+    mutable std::optional<PrefixSpeechLmCachedScores> scores;
 
     PrefixSpeechLmScoringContext();
     PrefixSpeechLmScoringContext(std::vector<LabelIndex>&& labelSeq, Core::Ref<PrefixSpeechLmScoringContext const> parent);
@@ -72,6 +91,9 @@ typedef Core::Ref<PrefixSpeechLmScoringContext const> PrefixSpeechLmScoringConte
  * to produce the initial states and score distribution and one which takes a new token and
  * existing states to output updated states and scores after incorporating the token.
  * The states are managed with a StateManager.
+ *
+ * If the step model has the optional outputs `topk-scores` and `topk-indices`, only these labels are read after each
+ * step instead of the full distribution and provided as sparse scores (see `ScoreSpan`).
  */
 class PrefixSpeechLmOnnxLabelScorer : public BufferedLabelScorer {
 public:
@@ -131,6 +153,8 @@ private:
     std::string stepTokenLengthName_;
     std::string stepPrefixLengthName_;
     std::string stepScoresName_;
+    std::string stepTopkScoresName_;
+    std::string stepTopkIndicesName_;
 
     PrefixSpeechLmScoringContextRef initialContext_;
 
@@ -141,8 +165,8 @@ private:
     Core::StopWatch stateMarshallingTime_;
     Core::StopWatch contextPreparationTime_;
 
-    Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<std::vector<Score>>, ScoringContextHash, ScoringContextEq> scoreCache_;
-    Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq>       stateCache_;
+    Core::FIFOCache<PrefixSpeechLmScoringContextRef, PrefixSpeechLmCachedScores, ScoringContextHash, ScoringContextEq>    scoreCache_;
+    Core::FIFOCache<PrefixSpeechLmScoringContextRef, std::shared_ptr<HistoryState>, ScoringContextHash, ScoringContextEq> stateCache_;
 
     // Get the token ids of a prompt from either its text parameter (tokenized with `tokenizer`) or its label parameter.
     // `tokenizer` may be null if the text parameter is not set.
@@ -162,8 +186,8 @@ private:
     // Scores and states needed within one `computeScoreAccessors` call. They are held here from when they are looked up
     // or computed, since `FIFOCache::put` can evict cache entries before they are read back.
     struct ResolvedEntry {
-        std::shared_ptr<std::vector<Score>> scores;
-        std::shared_ptr<HistoryState>       state;
+        PrefixSpeechLmCachedScores    scores;
+        std::shared_ptr<HistoryState> state;
     };
     using ResolvedEntryMap = std::unordered_map<PrefixSpeechLmScoringContextRef, ResolvedEntry, ScoringContextHash, ScoringContextEq>;
 

@@ -1255,8 +1255,8 @@ Two ONNX models are required:
   ``scores`` (output). Everything except ``encoder-states`` and ``scores`` is optional. The state outputs
   are the ones declared as state variables in the step model.
 * ``step-model.*`` : extends the cached states by one token. Logical I/O names: ``token``, ``token-length``,
-  ``prefix-length`` and ``scores``, plus the state variables declared in its metadata (see
-  :ref:`State variables in the ONNX metadata`).
+  ``prefix-length``, ``scores`` and the optional ``topk-scores`` / ``topk-indices`` (see below), plus the state
+  variables declared in its metadata (see :ref:`State variables in the ONNX metadata`).
 
 The models have to follow these conventions:
 
@@ -1275,6 +1275,15 @@ The models have to follow these conventions:
   ``int32``; ``encoder-states`` is ``float`` ``[1, T, D]`` with ``D`` the LM's embedding dimension.
 * There is no separate start label: a start token the model expects before the first hypothesis token goes at the
   end of the suffix prompt.
+
+**Top-k outputs:** if the step model outputs the best labels of each step, e.g. by a ``TopK`` node on the
+scores, and both ``topk-scores`` (``float``, ``[B, 1, K]``, negative log-probabilities) and ``topk-indices``
+(``int64``, ``[B, 1, K]``, label indices) are mapped, only these ``K`` scores are read after each step instead of the
+full distribution. They are provided as :ref:`sparse scores <Label scorers>`, so the lexicon-free searches only extend
+a hypothesis by these labels. Negative indices are ignored (e.g. as padding); a label listed twice keeps its best
+score. A label that is not among them, including the sentence end, gets an infinite score, a hypothesis can only end
+if the sentence-end label is among the top-k labels of its step. The first step after the prefill still uses the full
+distribution of the initializer model.
 
 The prompts are given either as text or directly as token ids:
 
@@ -1312,6 +1321,9 @@ The prompts are given either as text or directly as token ids:
     state-manager.type             = transformer
     initial-prompt                 = <|im_start|>user\n
     suffix-prompt                  = Transcribe the audio.<|im_end|>\n<|im_start|>assistant\n
+    # Optional: read only the top-k outputs of the step model
+    step-model.io-map.topk-scores  = topk_scores
+    step-model.io-map.topk-indices = topk_indices
 
     [*.search-algorithm.label-scorer.decoder.tokenizer]
     type                          = huggingface
